@@ -85,4 +85,39 @@ fingerprint shown there on first connection. Detach with Ctrl+B then D; the agen
 ## Background limits on phones
 Phones suspend background web pages and close their WebSockets. Alerts are delivered only
 while the app is open; when you return, it reconnects and fetches everything missed from its
-saved cursor. No push service (APNs/FCM) is used.
+saved cursor. hostd runs no push service (APNs/FCM) of its own.
+
+To be alerted while the app is closed, set `notifications.webhook_url` and let a chat app
+you already have on the phone deliver the alert (see below). This tells you an agent is
+waiting; acting on it still needs one of the routes above to reach hostd.
+
+## Alerts through a chat webhook (optional)
+hostd POSTs a small JSON message to one https URL when an agent needs approval or input,
+completes or fails, and on host threshold alerts. Only the task title and the kind of event
+leave the computer (host alerts carry the metric numbers); commands, paths and agent output
+never do.
+
+```json
+{"type": "message", "title": "Fix login test", "text": "Needs your approval to use Bash",
+ "severity": "warning", "event_type": "agent.permission_requested", "task_id": "…",
+ "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "content": {…}}]}
+```
+
+Microsoft Teams (Power Automate / Workflows), not yet tested against a real tenant:
+1. Create a flow with the trigger *When a Teams webhook request is received* and the action
+   *Post message (or card) in a chat or channel*, posting **as Flow bot** to a chat with
+   yourself. Messages you post as yourself do not notify you.
+2. Either post the card from `attachments` (what the stock webhook templates do) or build
+   the message from the `title` and `text` fields.
+3. Copy the flow's URL into `~/.personal-ai-workspace/config.yaml`:
+   ```yaml
+   notifications:
+     webhook_url: "https://…"
+   ```
+   The URL is a secret (anyone holding it can post to your chat): `chmod 600` the file and
+   never paste the URL into chats or tickets.
+4. Run `hostd notify-test`, check the phone, then restart hostd.
+
+Delivery is retried a few times on network errors, HTTP 429 and 5xx, then dropped (the
+Inbox still has the entry). Events from before hostd started are not sent. Check that your
+organisation allows this before pointing a work computer at a chat tenant.

@@ -36,7 +36,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 | `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser |
 | `approval` | Permission Manager: requests, validation, delivery to waiting provider hooks |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
-| `notification` | Inbox derived from important events |
+| `notification` | Inbox derived from important events; optional outbound webhook for alerts |
 | `resource` | Resource Monitor: CPU/memory/disk/load, thresholds, history |
 | `usage` | Usage Tracker: provider-reported tokens/cost only |
 | `security` | Tokens, lockout, audit log, log redaction, filesystem boundaries |
@@ -97,13 +97,16 @@ SQL files in `migrations/`, applied in order once.
 ## Extension points
 
 `agent.Provider` (new agents), `command.Command` (new tools, e.g. GitLab), `event.Hook`
-(new notification sinks), `resource.Counter`. Multi-host, cloud sync, PostgreSQL and push
-services are intentionally not implemented.
+(Inbox entries), `resource.Counter`. `notification.Webhook` forwards attention events to an
+optional outbound webhook: it reads the bus as a subscriber (never inside the event
+transaction) and replays from its cursor when it falls behind. Multi-host, cloud sync,
+PostgreSQL and a push service of hostd's own are intentionally not implemented.
 
 ## Known limitations
 
 - Mobile browsers suspend background tabs: real-time alerts arrive only while the app is
-  open; missed events are fetched on return. No push service is used (by design).
+  open; missed events are fetched on return. With `notifications.webhook_url` set, a chat
+  app can alert the phone instead (see [connectivity.md](connectivity.md)).
 - Token usage for interactive Claude sessions comes from the transcript path reported by
   hooks and is held in memory; if the daemon restarts mid-session, usage for that session
   is not collected. Cost is reported only by headless runs.

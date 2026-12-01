@@ -4,6 +4,7 @@
 //	hostd token create|list|revoke|rotate manage client tokens
 //	hostd backup --out FILE               consistent copy of the database
 //	hostd restore --from FILE             replace the database (daemon stopped)
+//	hostd notify-test                     send a sample message to notifications.webhook_url
 //	hostd --self-test FILE.json           scripted end-to-end check in a sandbox
 //	hostd --screenshot FILE.png           render the dashboard from a sandbox run
 //
@@ -29,6 +30,7 @@ import (
 	"personal-ai-workspace/internal/agent/mock"
 	"personal-ai-workspace/internal/app"
 	"personal-ai-workspace/internal/config"
+	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/selftest"
 	"personal-ai-workspace/internal/session"
@@ -72,6 +74,8 @@ func run(args []string) int {
 		return backup(args)
 	case "restore":
 		return restore(args)
+	case "notify-test":
+		return notifyTest(args)
 	case "run-agent":
 		fs := flag.NewFlagSet("run-agent", flag.ExitOnError)
 		spec := fs.String("spec", "", "launch spec file")
@@ -89,7 +93,7 @@ func run(args []string) int {
 		fmt.Println("hostd", version)
 		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q (serve, token, backup, restore, version)\n", cmd)
+		fmt.Fprintf(os.Stderr, "unknown command %q (serve, token, backup, restore, notify-test, version)\n", cmd)
 		return 2
 	}
 }
@@ -174,6 +178,25 @@ func serve(args []string) int {
 		log.Error("hostd stopped", "err", err)
 		return 1
 	}
+	return 0
+}
+
+// notifyTest sends one sample message so the webhook can be verified without an agent run.
+func notifyTest(args []string) int {
+	cfg, err := parseConfig("notify-test", args, nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "hostd: configuration:", err)
+		return 2
+	}
+	if cfg.Notifications.WebhookURL == "" {
+		fmt.Fprintln(os.Stderr, "hostd: notifications.webhook_url is not set in the configuration file")
+		return 2
+	}
+	if err := notification.SendTest(context.Background(), cfg.Notifications.WebhookURL); err != nil {
+		fmt.Fprintln(os.Stderr, "hostd: test notification failed:", err)
+		return 1
+	}
+	fmt.Println("Test notification accepted by the webhook. Check that it arrived on your phone.")
 	return 0
 }
 

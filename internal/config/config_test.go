@@ -31,6 +31,9 @@ func TestRemoteExposureRules(t *testing.T) {
 		{"lan with tls", "server: {bind_address: 192.168.1.10, allow_remote: true, tls: {cert_file: c, key_file: k}}", ""},
 		{"tailscale cgnat with tls", "server: {bind_address: 100.101.102.103, allow_remote: true, tls: {cert_file: c, key_file: k}}", ""},
 		{"bad prefix", "tmux: {session_prefix: 'a:b'}", "session_prefix"},
+		{"webhook over http", "notifications: {webhook_url: 'http://example.com/hook'}", "https"},
+		{"webhook not a url", "notifications: {webhook_url: 'teams'}", "https"},
+		{"webhook over https", "notifications: {webhook_url: 'https://example.com/hook?sig=1'}", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -64,3 +64,11 @@ logging:
 terminal:
   web_input_enabled: true      # let authenticated clients type into managed sessions
   ssh_port: 22                 # shown to clients for SSH attach
+
+notifications:
+  # Optional. An https URL that receives a JSON POST when an agent needs approval or
+  # input, completes or fails, and on host threshold alerts — e.g. a Teams workflow
+  # that posts to a chat, so the phone is alerted while the web app is closed.
+  # Only the task title and the kind of event are sent; never commands or output.
+  # The URL is a secret: keep this file private (chmod 600). Test: hostd notify-test
+  webhook_url: ""

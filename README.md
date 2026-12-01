@@ -34,6 +34,7 @@ open http://127.0.0.1:8080
 | Event bus, WebSocket replay/reconnect/ack, Inbox | working, tested |
 | Chat commands (English + Vietnamese), validation, confirmations | working, tested |
 | Resource monitor + threshold alerts, usage tracker | working, tested |
+| Alerts to a chat webhook while the app is closed (e.g. Teams) | working, tested locally; **not yet tested against a real Teams flow** |
 | Mobile client | **phone-first web app** (Flutter SDK was not available; see below) |
 
 See [docs/product-requirements.md](docs/product-requirements.md) for the full status against the
@@ -53,6 +54,7 @@ hostd token create --name phone         issue a client token (shown once)
 hostd token list | revoke ID | rotate ID
 hostd backup --out FILE                 consistent database copy
 hostd restore --from FILE               restore (stop hostd first)
+hostd notify-test                       send a sample alert to notifications.webhook_url
 hostd --self-test report.json           sandboxed end-to-end check (mock agent)
 hostd --screenshot shot.png             render the Work tab from a sandbox run
 ```

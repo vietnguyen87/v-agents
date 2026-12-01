@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,8 @@ type Config struct {
 	Events    EventConfig     `yaml:"events"`
 	Logging   LoggingConfig   `yaml:"logging"`
 	Terminal  TerminalConfig  `yaml:"terminal"`
+	// Notifications configures delivery outside the app (off by default).
+	Notifications NotificationsConfig `yaml:"notifications"`
 }
 
 type ServerConfig struct {
@@ -116,6 +119,13 @@ type TerminalConfig struct {
 	// WebInputEnabled lets authenticated clients send keys to managed tmux sessions.
 	WebInputEnabled bool `yaml:"web_input_enabled"`
 	SSHPort         int  `yaml:"ssh_port"`
+}
+
+type NotificationsConfig struct {
+	// WebhookURL receives a JSON POST when an agent needs attention, finishes or fails,
+	// so a chat app can alert the phone while the web app is closed. Treat it as a
+	// secret: anyone holding it can post to the destination.
+	WebhookURL string `yaml:"webhook_url"`
 }
 
 // DefaultDataDir is ~/.personal-ai-workspace, resolved at runtime (never hardcoded).
@@ -238,6 +248,13 @@ func (c Config) Validate() error {
 	}
 	if strings.TrimSpace(c.Tmux.SessionPrefix) == "" || strings.ContainsAny(c.Tmux.SessionPrefix, ":. ") {
 		return errors.New("tmux.session_prefix must be non-empty and contain no ':', '.' or spaces")
+	}
+	if raw := c.Notifications.WebhookURL; raw != "" {
+		// The URL is a secret, so errors describe the problem without echoing it.
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return errors.New("notifications.webhook_url must be an https:// URL")
+		}
 	}
 	if c.Approvals.TimeoutSeconds < 5 {
 		return errors.New("approvals.timeout_seconds must be at least 5")
