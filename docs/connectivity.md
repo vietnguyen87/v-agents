@@ -103,20 +103,29 @@ never do.
  "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "content": {…}}]}
 ```
 
-Microsoft Teams (Power Automate / Workflows), not yet tested against a real tenant:
-1. Create a flow with the trigger *When a Teams webhook request is received* and the action
-   *Post message (or card) in a chat or channel*, posting **as Flow bot** to a chat with
-   yourself. Messages you post as yourself do not notify you.
-2. Either post the card from `attachments` (what the stock webhook templates do) or build
-   the message from the `title` and `text` fields.
-3. Copy the flow's URL into `~/.personal-ai-workspace/config.yaml`:
+Microsoft Teams (Power Automate / Workflows), verified with `hostd notify-test` on an iPhone:
+1. Create a flow with exactly two steps:
+   - Trigger *When a Teams webhook request is received*, *Who can trigger the flow*: **Anyone**.
+     No JSON schema is needed.
+   - Action *Post message in a chat or channel*: *Post as* **Flow bot**, *Post in* **Chat with
+     Flow bot**, *Recipient* yourself, *Message* the expression
+     `concat(triggerBody()?['title'], ': ', triggerBody()?['text'])`.
+   Post as Flow bot: messages you post as yourself do not notify you. If you start from the
+   stock "post to a chat when a webhook request is received" template, delete its variable
+   and *Attachments is null* switch steps, or every alert arrives twice (text and card).
+2. Save the flow; the trigger then shows the *HTTP POST URL*.
+3. Copy that URL into `~/.personal-ai-workspace/config.yaml`:
    ```yaml
    notifications:
      webhook_url: "https://…"
    ```
    The URL is a secret (anyone holding it can post to your chat): `chmod 600` the file and
    never paste the URL into chats or tickets.
-4. Run `hostd notify-test`, check the phone, then restart hostd.
+4. Run `hostd notify-test`, check the phone, then restart hostd; its startup log must say
+   `push webhook enabled`.
+
+`notify-test` succeeding means Teams accepted the request: the flow runs afterwards. If the
+phone gets nothing, open the flow's run history and look at the failed step.
 
 Delivery is retried a few times on network errors, HTTP 429 and 5xx, then dropped (the
 Inbox still has the entry). Events from before hostd started are not sent. Check that your
