@@ -46,6 +46,8 @@ type Sandbox struct {
 type Options struct {
 	// ClaudePermissionMode is passed to Claude Code (empty keeps the user's own setting).
 	ClaudePermissionMode string
+	// CodexApprovalPolicy is passed to Codex as approval_policy (empty keeps the user's own setting).
+	CodexApprovalPolicy string
 }
 
 // NewSandbox prepares a temp workspace with a git repository and starts hostd.
@@ -84,6 +86,7 @@ agents:
   enable_mock_provider: true
   max_concurrent_tasks: 4
   claude_permission_mode: %q
+  codex_approval_policy: %q
 tmux:
   socket_name: %q
   session_prefix: "pa-"
@@ -95,7 +98,7 @@ events:
   heartbeat_interval_seconds: 2
 logging:
   level: warn
-`, port, filepath.Join(dir, "data"), filepath.Join(dir, "repos"), o.ClaudePermissionMode, s.socket)
+`, port, filepath.Join(dir, "data"), filepath.Join(dir, "repos"), o.ClaudePermissionMode, o.CodexApprovalPolicy, s.socket)
 	s.cfgPath = filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(s.cfgPath, []byte(cfg), 0o600); err != nil {
 		s.Close()

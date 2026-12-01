@@ -34,6 +34,8 @@ func TestRemoteExposureRules(t *testing.T) {
 		{"webhook over http", "notifications: {webhook_url: 'http://example.com/hook'}", "https"},
 		{"webhook not a url", "notifications: {webhook_url: 'teams'}", "https"},
 		{"webhook over https", "notifications: {webhook_url: 'https://example.com/hook?sig=1'}", ""},
+		{"codex approval policy", "agents: {codex_approval_policy: on-request}", ""},
+		{"codex approval policy removed in codex", "agents: {codex_approval_policy: untrusted}", "codex_approval_policy"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

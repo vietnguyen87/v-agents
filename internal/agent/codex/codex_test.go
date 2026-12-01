@@ -1,0 +1,122 @@
+package codex
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pelletier/go-toml/v2"
+
+	"personal-ai-workspace/internal/agent"
+	"personal-ai-workspace/internal/session"
+)
+
+type hookGroup struct {
+	Matcher string `toml:"matcher"`
+	Hooks   []struct {
+		Type    string `toml:"type"`
+		Command string `toml:"command"`
+		Timeout int    `toml:"timeout"`
+	} `toml:"hooks"`
+}
+
+// overrides parses every `-c key=value` pair in argv the way Codex does (value as TOML).
+func overrides(t *testing.T, argv []string) map[string][]hookGroup {
+	t.Helper()
+	out := map[string][]hookGroup{}
+	for i := 0; i < len(argv)-1; i++ {
+		if argv[i] != "-c" || !strings.HasPrefix(argv[i+1], "hooks.") {
+			continue
+		}
+		key, val, _ := strings.Cut(argv[i+1], "=")
+		var doc struct{ V []hookGroup }
+		if err := toml.Unmarshal([]byte("V = "+val), &doc); err != nil {
+			t.Fatalf("%s is not valid TOML: %v", argv[i+1], err)
+		}
+		out[strings.TrimPrefix(key, "hooks.")] = doc.V
+	}
+	return out
+}
+
+func TestLaunchRegistersHooksWithTOMLQuoting(t *testing.T) {
+	// The hostd path may contain spaces and quotes; the command must survive TOML parsing intact.
+	cmd := func(ev string) string {
+		return session.ShellQuote(`/Users/me/Craft Anything/"x"\it's/hostd`) + " hook --provider codex --event " + ev
+	}
+	p := &Provider{Path: "codex"}
+	l, err := p.Launch(agent.LaunchRequest{TaskID: "t", Prompt: "do it", Mode: agent.ModeInteractive,
+		ApprovalTimeout: 5 * time.Minute, HookCommand: cmd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Argv[0] != "codex" || l.Argv[len(l.Argv)-1] != "do it" {
+		t.Fatalf("argv = %v", l.Argv)
+	}
+	hooks := overrides(t, l.Argv)
+	if len(hooks) != len(hookEvents) {
+		t.Fatalf("got hooks for %d events, want %d: %v", len(hooks), len(hookEvents), l.Argv)
+	}
+	for _, ev := range hookEvents {
+		g := hooks[ev]
+		if len(g) != 1 || len(g[0].Hooks) != 1 || g[0].Hooks[0].Type != "command" || g[0].Hooks[0].Command != cmd(ev) {
+			t.Fatalf("hook %s = %+v", ev, g)
+		}
+	}
+	if pr := hooks["PermissionRequest"][0]; pr.Hooks[0].Timeout != 315 || pr.Matcher != "*" {
+		t.Fatalf("PermissionRequest hook = %+v, want timeout 315 and matcher *", pr)
+	}
+	if got := hooks["SessionEnd"][0].Hooks[0].Timeout; got != sessionEndTimeout {
+		t.Fatalf("SessionEnd timeout = %d, want %d (Codex clamps larger values)", got, sessionEndTimeout)
+	}
+	if got := hooks["Stop"][0].Hooks[0].Timeout; got != 10 {
+		t.Fatalf("Stop timeout = %d", got)
+	}
+	if slices.ContainsFunc(l.Argv, func(a string) bool { return strings.HasPrefix(a, "approval_policy=") }) {
+		t.Fatalf("approval policy must be left to the user's Codex config: %v", l.Argv)
+	}
+}
+
+func TestLaunchArgvOrder(t *testing.T) {
+	hook := func(ev string) string { return "hostd hook --event " + ev }
+	p := &Provider{Path: "codex", ApprovalPolicy: "on-request"}
+
+	h, _ := p.Launch(agent.LaunchRequest{Mode: agent.ModeHeadless, ResumeSessionID: "abc", Prompt: "go", HookCommand: hook})
+	exec := slices.Index(h.Argv, "exec")
+	if !h.Headless || exec < 0 || slices.Contains(h.Argv[exec:], "-c") {
+		t.Fatalf("-c options must precede exec: %v", h.Argv)
+	}
+	if got := h.Argv[exec:]; !slices.Equal(got, []string{"exec", "resume", "abc", "--json", "go"}) {
+		t.Fatalf("headless tail = %v", got)
+	}
+	if !slices.Contains(h.Argv, `approval_policy="on-request"`) {
+		t.Fatalf("approval policy missing: %v", h.Argv)
+	}
+
+	i, _ := p.Launch(agent.LaunchRequest{Mode: agent.ModeInteractive, ResumeSessionID: "abc", HookCommand: hook})
+	if got := i.Argv[len(i.Argv)-2:]; i.Headless || !slices.Equal(got, []string{"resume", "abc"}) {
+		t.Fatalf("interactive resume argv = %v", i.Argv)
+	}
+	if i.ProviderSessionID != "abc" || h.ProviderSessionID != "abc" {
+		t.Fatalf("resume must keep the provider session id: %q %q", i.ProviderSessionID, h.ProviderSessionID)
+	}
+}
+
+func TestLaunchWithoutHookCommandAddsNoOverrides(t *testing.T) {
+	l, err := (&Provider{Path: "codex"}).Launch(agent.LaunchRequest{Mode: agent.ModeInteractive, Prompt: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(l.Argv, []string{"codex", "hi"}) {
+		t.Fatalf("argv = %v", l.Argv)
+	}
+}
+
+func TestTOMLString(t *testing.T) {
+	for _, s := range []string{"plain", `a "q" b`, `back\slash`, "tab\tnl\n", "ünïcode"} {
+		var doc struct{ V string }
+		if err := toml.Unmarshal([]byte("V = "+tomlString(s)), &doc); err != nil || doc.V != s {
+			t.Fatalf("tomlString(%q) = %s -> %q, %v", s, tomlString(s), doc.V, err)
+		}
+	}
+}

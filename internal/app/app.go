@@ -96,7 +96,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 
 	a.Providers = agent.NewRegistry()
 	a.Providers.Register(&claude.Provider{Path: cfg.Agents.ClaudePath, PermissionMode: cfg.Agents.ClaudePermissionMode})
-	a.Providers.Register(&codex.Provider{Path: cfg.Agents.CodexPath})
+	a.Providers.Register(&codex.Provider{Path: cfg.Agents.CodexPath, ApprovalPolicy: cfg.Agents.CodexApprovalPolicy})
 	if cfg.Agents.EnableMockProvider {
 		a.Providers.Register(&mock.Provider{HostdPath: opt.HostdPath})
 	}

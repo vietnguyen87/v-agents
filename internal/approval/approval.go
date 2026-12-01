@@ -207,7 +207,7 @@ func Risk(action string, input map[string]any) string {
 		return "high"
 	}
 	switch strings.ToLower(action) {
-	case "bash", "shell", "exec", "write", "edit", "multiedit", "notebookedit", "webfetch":
+	case "bash", "shell", "exec", "write", "edit", "multiedit", "notebookedit", "webfetch", "apply_patch": // apply_patch: Codex file edits
 		return "medium"
 	}
 	return "low"

@@ -73,7 +73,7 @@ func TestTranscriptOutsideClaudeDirRejected(t *testing.T) {
 }
 
 func TestPermissionHookOutput(t *testing.T) {
-	if hookclient.ClaudePermissionOutput(hookclient.Decision{}) != nil {
+	if hookclient.PermissionOutput(hookclient.Decision{}) != nil {
 		t.Fatal("no decision must produce no output (Claude shows its own prompt)")
 	}
 	var out struct {
@@ -85,7 +85,11 @@ func TestPermissionHookOutput(t *testing.T) {
 			} `json:"decision"`
 		} `json:"hookSpecificOutput"`
 	}
-	json.Unmarshal(hookclient.ClaudePermissionOutput(hookclient.Decision{Decision: "deny"}), &out)
+	json.Unmarshal(hookclient.PermissionOutput(hookclient.Decision{Decision: "allow"}), &out)
+	if out.HookSpecificOutput.HookEventName != "PermissionRequest" || out.HookSpecificOutput.Decision.Behavior != "allow" {
+		t.Fatalf("allow output = %+v", out)
+	}
+	json.Unmarshal(hookclient.PermissionOutput(hookclient.Decision{Decision: "deny"}), &out)
 	if out.HookSpecificOutput.HookEventName != "PermissionRequest" || out.HookSpecificOutput.Decision.Behavior != "deny" || out.HookSpecificOutput.Decision.Message == "" {
 		t.Fatalf("deny output = %+v", out)
 	}

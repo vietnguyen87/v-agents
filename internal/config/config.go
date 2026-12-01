@@ -76,6 +76,8 @@ type AgentsConfig struct {
 	CodexPath          string `yaml:"codex_path"`
 	// ClaudePermissionMode is passed to Claude Code unchanged; "default" keeps Claude's own prompts.
 	ClaudePermissionMode string `yaml:"claude_permission_mode"`
+	// CodexApprovalPolicy is passed to Codex as approval_policy; empty keeps the user's own Codex setting.
+	CodexApprovalPolicy string `yaml:"codex_approval_policy"`
 	// EnableMockProvider registers the deterministic test agent.
 	EnableMockProvider bool `yaml:"enable_mock_provider"`
 }
@@ -255,6 +257,11 @@ func (c Config) Validate() error {
 		if err != nil || u.Scheme != "https" || u.Host == "" {
 			return errors.New("notifications.webhook_url must be an https:// URL")
 		}
+	}
+	switch c.Agents.CodexApprovalPolicy {
+	case "", "on-request", "on-failure", "never": // values accepted by codex-cli 0.172.0
+	default:
+		return fmt.Errorf("agents.codex_approval_policy %q must be empty, on-request, on-failure or never", c.Agents.CodexApprovalPolicy)
 	}
 	if c.Approvals.TimeoutSeconds < 5 {
 		return errors.New("approvals.timeout_seconds must be at least 5")

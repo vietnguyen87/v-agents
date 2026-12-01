@@ -32,6 +32,7 @@ agents:
   claude_path: claude
   codex_path: codex
   claude_permission_mode: default  # "default" keeps your own Claude Code setting; or manual, acceptEdits, plan…
+  codex_approval_policy: ""        # empty keeps your own Codex setting; or on-request, on-failure, never
   enable_mock_provider: false      # deterministic test agent
 
 tmux:

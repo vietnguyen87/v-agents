@@ -71,7 +71,7 @@ func TestExpiredAndOrphanedRequestsAreRefused(t *testing.T) {
 }
 
 func TestRiskLevels(t *testing.T) {
-	cases := map[string]string{"Read": "low", "Edit": "medium", "Bash:ls -la": "medium", "Bash:git push --force": "high", "Bash:sudo rm x": "high"}
+	cases := map[string]string{"Read": "low", "Edit": "medium", "apply_patch": "medium", "Bash:ls -la": "medium", "Bash:git push --force": "high", "Bash:sudo rm x": "high"}
 	for in, want := range cases {
 		action, cmd := in, ""
 		if i := len("Bash:"); len(in) > i && in[:i] == "Bash:" {

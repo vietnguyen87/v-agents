@@ -212,11 +212,14 @@ func (m *Manager) HandleHook(provider, hookEvent, taskID, token string, body []b
 	}
 	m.db.Model(&storage.Task{}).Where("id = ?", t.ID).Update("last_activity_at", time.Now().UTC())
 
+	// Any event may carry the session id: SessionStart can be lost (e.g. it arrives before the
+	// launch has stored the hook token), and Codex only reports its id through hooks.
+	if sid := agent.Str(p, "session_id"); sid != "" && t.ProviderSessionID == "" {
+		m.db.Model(&storage.Task{}).Where("id = ?", t.ID).Update("provider_session_id", sid)
+	}
 	switch hookEvent {
 	case "SessionStart":
-		if sid := agent.Str(p, "session_id"); sid != "" && t.ProviderSessionID == "" {
-			m.db.Model(&storage.Task{}).Where("id = ?", t.ID).Update("provider_session_id", sid)
-		}
+		// handled above (session id)
 	case "UserPromptSubmit", "PostToolUse":
 		m.setStatusIf(t.ID, storage.StatusRunning, "agent is working", storage.StatusWaitingForInput, storage.StatusWaitingForApproval)
 	case "Notification":

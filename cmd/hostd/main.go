@@ -357,8 +357,8 @@ func hook(args []string) int {
 		}
 		return 0
 	}
-	if *event == "PermissionRequest" && *provider == "claude" {
-		if out := hookclient.ClaudePermissionOutput(d); out != nil {
+	if *event == "PermissionRequest" && (*provider == "claude" || *provider == "codex") {
+		if out := hookclient.PermissionOutput(d); out != nil {
 			os.Stdout.Write(out)
 		}
 	}
