@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "step": "auth",
+      "passed": true,
+      "detail": "no token → 401, wrong token → 401, bootstrap token → 200"
+    },
+    {
+      "step": "move",
+      "passed": true,
+      "detail": "task 9fe118d2 moved CREATED → RUNNING → WAITING_FOR_APPROVAL; agent running in tmux session pa-10446ca0"
+    },
+    {
+      "step": "act",
+      "passed": true,
+      "detail": "approved \"rm -rf ./build\" (risk high) → agent printed “permission granted” and exited 0 → COMPLETED; mismatched and duplicate approvals rejected with 409"
+    },
+    {
+      "step": "commands",
+      "passed": true,
+      "detail": "“danh sách task đang chạy” → list_tasks (vi); “how is the host doing?” → host_status; invalid parameter → 422; cancel_task asked for confirmation; forged confirmation → 412"
+    },
+    {
+      "step": "events",
+      "passed": true,
+      "detail": "WebSocket replay from cursor 0 delivered 9 ordered events; reconnect from cursor 9 delivered 1 new, 0 duplicates; 3 notifications persisted for the task"
+    },
+    {
+      "step": "concurrency_recovery",
+      "passed": true,
+      "detail": "two tasks ran at once (one isolated in worktree); after a daemon restart both were re-attached with live sessions; a vanished session was marked FAILED (agent session lost: terminal session pa-fc24d104 no longer exists); cancel stopped the other"
+    },
+    {
+      "step": "hud",
+      "passed": true,
+      "detail": "host status (heartbeat, 2 running tasks, 8 unread) and resources (CPU 11.5%, memory/disk totals) served; Work tab with tab bar, host gauges, task cards and inbox rendered"
+    }
+  ],
+  "note": "Sandboxed run with the built-in mock agent in a private tmux server; no AI provider was contacted."
+}

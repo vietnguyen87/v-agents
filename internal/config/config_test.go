@@ -1,0 +1,48 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDefaultsAreLocalhostOnly(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.BindAddress != "127.0.0.1" || cfg.Server.Port != 8080 || !cfg.IsLoopbackBind() {
+		t.Fatalf("default bind = %s, want 127.0.0.1:8080", cfg.Addr())
+	}
+	if !strings.HasSuffix(cfg.Storage.DatabasePath, filepath.Join("data", "workspace.db")) {
+		t.Fatalf("database path %s", cfg.Storage.DatabasePath)
+	}
+}
+
+func TestRemoteExposureRules(t *testing.T) {
+	cases := []struct {
+		name, yaml, wantErr string
+	}{
+		{"lan without opt-in", "server: {bind_address: 192.168.1.10}", "allow_remote"},
+		{"all interfaces", "server: {bind_address: 0.0.0.0, allow_remote: true}", "every interface"},
+		{"public address", "server: {bind_address: 8.8.8.8, allow_remote: true, allow_insecure_remote: true}", "public"},
+		{"lan without tls", "server: {bind_address: 192.168.1.10, allow_remote: true}", "TLS"},
+		{"lan with tls", "server: {bind_address: 192.168.1.10, allow_remote: true, tls: {cert_file: c, key_file: k}}", ""},
+		{"tailscale cgnat with tls", "server: {bind_address: 100.101.102.103, allow_remote: true, tls: {cert_file: c, key_file: k}}", ""},
+		{"bad prefix", "tmux: {session_prefix: 'a:b'}", "session_prefix"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "c.yaml")
+			os.WriteFile(p, []byte(c.yaml), 0o600)
+			_, err := Load(p)
+			if c.wantErr == "" && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
+				t.Fatalf("error = %v, want containing %q", err, c.wantErr)
+			}
+		})
+	}
+}

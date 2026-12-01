@@ -1,0 +1,133 @@
+// Package mock is a deterministic stand-in agent for automated tests and the
+// self-test. It runs as a real process in a real tmux session and reports through
+// the same hook protocol as the Claude Code adapter. It never calls an AI service.
+//
+// The scenario is chosen by a "scenario:<name>" word in the task prompt:
+//
+//	approve (default)  asks permission for a risky command, then finishes
+//	quick              prints and exits 0
+//	fail               prints and exits 3
+//	long               runs for 30 seconds (concurrency and recovery tests)
+//	idle               finishes a turn, then waits for terminal input
+package mock
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"personal-ai-workspace/internal/agent"
+	"personal-ai-workspace/internal/agent/hookclient"
+)
+
+type Provider struct{ HostdPath string }
+
+func (p *Provider) ID() string { return "mock" }
+
+func (p *Provider) Capabilities() agent.Capabilities {
+	return agent.Capabilities{
+		Provider: "mock", DisplayName: "Mock agent (tests only)",
+		Modes:                []string{agent.ModeInteractive, agent.ModeHeadless},
+		Resume:               false,
+		StructuredEvents:     true,
+		ProgrammaticApproval: true,
+		TerminalApproval:     false,
+		Notes:                []string{"Deterministic test agent. Never contacts an AI service and reports no usage."},
+	}
+}
+
+func (p *Provider) Detect() (bool, string) {
+	if _, err := os.Stat(p.HostdPath); err != nil {
+		return false, "hostd binary not found"
+	}
+	return true, "built-in"
+}
+
+var scenarioRe = regexp.MustCompile(`scenario:([a-z]+)`)
+
+// Scenario extracts the scenario name from a prompt.
+func Scenario(prompt string) string {
+	if m := scenarioRe.FindStringSubmatch(prompt); m != nil {
+		return m[1]
+	}
+	return "approve"
+}
+
+func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
+	sid := "mock-" + req.TaskID
+	return agent.Launch{
+		Argv:              []string{p.HostdPath, "mock-agent", "--scenario", Scenario(req.Prompt), "--session", sid},
+		Headless:          req.Mode == agent.ModeHeadless,
+		ProviderSessionID: sid,
+	}, nil
+}
+
+func (p *Provider) Usage(agent.UsageSource) (*agent.Usage, error) { return nil, nil }
+
+// Run is the mock agent process body (`hostd mock-agent`).
+func Run(scenario, sessionID string) int {
+	c, err := hookclient.FromEnv()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "mock-agent:", err)
+		return 2
+	}
+	send := func(event string, payload map[string]any, wait time.Duration) hookclient.Decision {
+		payload["session_id"] = sessionID
+		payload["hook_event_name"] = event
+		raw, _ := json.Marshal(payload)
+		d, err := c.Send("mock", event, raw, wait)
+		if err != nil {
+			fmt.Println("[mock] hook", event, "failed:", err)
+		}
+		return d
+	}
+	say := func(s string) { fmt.Println("[mock] " + s) }
+
+	send("SessionStart", map[string]any{}, 5*time.Second)
+	say("starting scenario " + scenario)
+	switch scenario {
+	case "quick":
+		say("analysing repository… done")
+		send("Stop", map[string]any{}, 5*time.Second)
+		return 0
+	case "fail":
+		say("error: simulated failure")
+		return 3
+	case "long":
+		for i := 1; i <= 30; i++ {
+			say(fmt.Sprintf("working %d/30", i))
+			time.Sleep(time.Second)
+		}
+		send("Stop", map[string]any{}, 5*time.Second)
+		return 0
+	case "idle":
+		say("turn finished; waiting for input (type a line)")
+		send("Stop", map[string]any{}, 5*time.Second)
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		send("UserPromptSubmit", map[string]any{"prompt": strings.TrimSpace(line)}, 5*time.Second)
+		say("received: " + strings.TrimSpace(line))
+		send("Stop", map[string]any{}, 5*time.Second)
+		return 0
+	default: // approve
+		say("planning cleanup of build artifacts")
+		d := send("PermissionRequest", map[string]any{
+			"tool_name":  "Bash",
+			"tool_input": map[string]any{"command": "rm -rf ./build", "description": "Remove build output"},
+		}, 10*time.Minute)
+		switch d.Decision {
+		case "allow":
+			say("permission granted; (simulated) removed ./build")
+		case "deny":
+			say("permission denied: " + d.Message)
+		default:
+			say("no decision received; skipping the risky step")
+		}
+		send("Stop", map[string]any{}, 5*time.Second)
+		say("done")
+		return 0
+	}
+}

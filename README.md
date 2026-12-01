@@ -1,0 +1,67 @@
+# Personal AI Agent Control Center
+
+A local-first, single-user control center for AI coding agents (Claude Code, Codex CLI)
+running on your own computer. One Go process (`hostd`) runs agents in persistent tmux
+sessions, records everything in SQLite, streams events over WebSocket and serves a
+phone-first web app with five tabs: **Work · Terminal · Resources · Chat · Inbox**.
+
+No cloud services, no message broker, no database server. Reach it from your phone over
+localhost, your LAN, an existing corporate VPN (e.g. FortiClient), Tailscale, or an SSH tunnel.
+
+## Quick start (localhost)
+
+```bash
+# requirements: Go 1.25+, tmux, git; claude (Claude Code) for real agents
+go build -o bin/hostd ./cmd/hostd
+mkdir -p ~/.personal-ai-workspace
+cp configs/hostd.example.yaml ~/.personal-ai-workspace/config.yaml
+# edit: workspace.allowed_repository_paths: [~/code]
+./bin/hostd                      # listens on http://127.0.0.1:8080
+cat ~/.personal-ai-workspace/bootstrap-token   # paste into the app's connection profile
+open http://127.0.0.1:8080
+```
+
+## What works
+
+| Area | Status |
+|---|---|
+| Go daemon, YAML config, SQLite (WAL) + migrations, backup/restore | working, tested |
+| Token auth (hashed, rotate, revoke, lockout), audit log, secret redaction | working, tested |
+| Tasks: create / start / queue / cancel / resume / archive, 8-state lifecycle | working, tested |
+| Persistent tmux sessions, worktree isolation, restart recovery | working, tested (real tmux) |
+| Claude Code adapter: hooks → events, phone approvals, usage | **verified with real Claude Code** |
+| Codex CLI adapter | written from documented CLI; **unverified** (Codex not installed here) |
+| Event bus, WebSocket replay/reconnect/ack, Inbox | working, tested |
+| Chat commands (English + Vietnamese), validation, confirmations | working, tested |
+| Resource monitor + threshold alerts, usage tracker | working, tested |
+| Mobile client | **phone-first web app** (Flutter SDK was not available; see below) |
+
+See [docs/product-requirements.md](docs/product-requirements.md) for the full status against the
+spec, including gaps.
+
+## Documentation
+
+- [Installation](docs/install.md) · [Connectivity: LAN, FortiClient VPN, Tailscale, SSH tunnel](docs/connectivity.md)
+- [Architecture](docs/architecture.md) · [REST & WebSocket API](docs/api.md)
+- [Security](docs/security.md) · [Testing](docs/testing.md) · [Mechanics sheet](MECHANICS.md)
+
+## Commands
+
+```text
+hostd [serve] [--config FILE]           run the daemon
+hostd token create --name phone         issue a client token (shown once)
+hostd token list | revoke ID | rotate ID
+hostd backup --out FILE                 consistent database copy
+hostd restore --from FILE               restore (stop hostd first)
+hostd --self-test report.json           sandboxed end-to-end check (mock agent)
+hostd --screenshot shot.png             render the Work tab from a sandbox run
+```
+
+## Why a web app instead of Flutter
+
+The spec asks for Flutter, but no Flutter SDK was installed on the build machine, so a native
+app could not be built or tested. The web client in `apps/mobile/web` is served by `hostd`,
+works on any phone browser (add to home screen), and uses only the public API, so a Flutter
+client can be added later without backend changes. Browsers cannot open raw SSH connections:
+the Terminal tab drives managed tmux sessions through the authenticated API and shows the
+exact `ssh … tmux attach` command (plus host key fingerprints) for any native SSH app.

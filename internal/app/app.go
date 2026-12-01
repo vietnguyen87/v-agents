@@ -1,0 +1,256 @@
+// Package app is the composition root: it builds every module from the
+// configuration and runs the daemon's listeners and background loops in one process.
+package app
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+
+	"gorm.io/gorm"
+
+	"personal-ai-workspace/internal/agent"
+	"personal-ai-workspace/internal/agent/claude"
+	"personal-ai-workspace/internal/agent/codex"
+	"personal-ai-workspace/internal/agent/mock"
+	"personal-ai-workspace/internal/api"
+	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/command"
+	"personal-ai-workspace/internal/config"
+	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/resource"
+	"personal-ai-workspace/internal/security"
+	"personal-ai-workspace/internal/session"
+	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/storage/sqlite"
+	"personal-ai-workspace/internal/task"
+	"personal-ai-workspace/internal/usage"
+	"personal-ai-workspace/internal/workspace"
+)
+
+// App holds every module of the running daemon.
+type App struct {
+	Cfg       config.Config
+	Log       *slog.Logger
+	DB        *gorm.DB
+	Tokens    *security.TokenStore
+	Audit     *security.Auditor
+	Bus       *event.Bus
+	Inbox     *notification.Inbox
+	Approvals *approval.Manager
+	Tasks     *task.Manager
+	Providers *agent.Registry
+	Workspace *workspace.Manager
+	Monitor   *resource.Monitor
+	Usage     *usage.Tracker
+	Commands  *command.Registry
+	Tmux      *session.Tmux
+	Handler   http.Handler
+	StartedAt time.Time
+	Version   string
+}
+
+// Options are runtime inputs that do not come from the config file.
+type Options struct {
+	HostdPath string // absolute path of the hostd executable (launcher + hook forwarder)
+	Version   string
+	WebFS     fs.FS
+}
+
+// New opens the database and builds all modules. It does not start listeners.
+func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
+	if err := os.MkdirAll(cfg.Storage.DataDir, 0o700); err != nil {
+		return nil, err
+	}
+	db, err := sqlite.Open(cfg.Storage.DatabasePath)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	a := &App{Cfg: cfg, Log: log, DB: db, StartedAt: time.Now().UTC(), Version: opt.Version}
+	a.Tokens = security.NewTokenStore(db, cfg.Auth.MaxFailedAttempts, config.Seconds(cfg.Auth.LockoutSeconds))
+	a.Audit = security.NewAuditor(db, log)
+	a.Bus = event.NewBus(db, log)
+	a.Inbox = notification.NewInbox(db)
+	a.Bus.AddHook(a.Inbox.Hook)
+	a.Approvals = approval.NewManager(db, config.Seconds(cfg.Approvals.TimeoutSeconds))
+	a.Usage = usage.NewTracker(db)
+	a.Tmux = &session.Tmux{Path: cfg.Tmux.Path, Socket: cfg.Tmux.SocketName, Width: cfg.Tmux.Width, Height: cfg.Tmux.Height, HistoryLimit: cfg.Tmux.HistoryLimit}
+
+	guard := security.NewPathGuard(cfg.Workspace.AllowedRepositoryPaths)
+	if err := os.MkdirAll(cfg.Workspace.WorktreeRoot, 0o700); err == nil {
+		guard.AddRoot(cfg.Workspace.WorktreeRoot)
+	}
+	a.Workspace = workspace.NewManager(db, guard, cfg.Workspace.WorktreeRoot)
+
+	a.Providers = agent.NewRegistry()
+	a.Providers.Register(&claude.Provider{Path: cfg.Agents.ClaudePath, PermissionMode: cfg.Agents.ClaudePermissionMode})
+	a.Providers.Register(&codex.Provider{Path: cfg.Agents.CodexPath})
+	if cfg.Agents.EnableMockProvider {
+		a.Providers.Register(&mock.Provider{HostdPath: opt.HostdPath})
+	}
+
+	a.Monitor = resource.NewMonitor(db, a.Bus, log, cfg.Storage.DataDir,
+		resource.Thresholds{CPU: cfg.Resources.CPUPercentThreshold, Memory: cfg.Resources.MemoryPercentThreshold, Disk: cfg.Resources.DiskPercentThreshold},
+		config.Seconds(max(cfg.Resources.SampleIntervalSeconds, 2)), config.Seconds(cfg.Resources.AlertCooldownSeconds),
+		time.Duration(max(cfg.Resources.MetricRetentionHours, 1))*time.Hour)
+
+	a.Tasks = task.NewManager(db, a.Bus, a.Providers, a.Tmux, a.Workspace, a.Approvals, a.Usage, a.Audit, log, task.Options{
+		MaxConcurrent: cfg.Agents.MaxConcurrentTasks, TasksDir: cfg.TasksDir(), SessionPrefix: cfg.Tmux.SessionPrefix,
+		HostdPath: opt.HostdPath, HookURL: a.HookURL(), DefaultProvider: cfg.Agents.DefaultProvider,
+	})
+	a.Monitor.SetCounter(a.Tasks)
+
+	a.Commands = command.NewRegistry(db, a.Bus, a.Audit)
+	command.RegisterBuiltins(a.Commands, command.Deps{Tasks: a.Tasks, Usage: a.Usage, Monitor: a.Monitor, Workspace: a.Workspace})
+
+	a.Handler = api.NewRouter(api.Deps{
+		Config: cfg, Log: log, Tokens: a.Tokens, Audit: a.Audit, Bus: a.Bus, Inbox: a.Inbox, Approvals: a.Approvals,
+		Tasks: a.Tasks, Providers: a.Providers, Workspace: a.Workspace, Monitor: a.Monitor, Usage: a.Usage,
+		Commands: a.Commands, Tmux: a.Tmux, WebFS: opt.WebFS, Version: opt.Version, StartedAt: a.StartedAt,
+		AckStore: a.storeAck,
+	})
+	return a, nil
+}
+
+// storeAck remembers a client's acknowledged cursor in application_settings.
+func (a *App) storeAck(clientID string, seq int64) {
+	a.DB.Save(&storage.ApplicationSetting{Key: "ack:" + clientID, Value: strconv.FormatInt(seq, 10), UpdatedAt: time.Now().UTC()})
+}
+
+// hooksOnMain reports whether provider hooks can use the main listener.
+func (a *App) hooksOnMain() bool { return a.Cfg.IsLoopbackBind() && !a.Cfg.TLSEnabled() }
+
+// HookAddr is the loopback address agent hooks post to.
+func (a *App) HookAddr() string {
+	if a.hooksOnMain() {
+		return net.JoinHostPort("127.0.0.1", strconv.Itoa(a.Cfg.Server.Port))
+	}
+	p := a.Cfg.Server.HookPort
+	if p == 0 {
+		p = a.Cfg.Server.Port + 1
+	}
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(p))
+}
+
+// HookURL is the base URL given to agent processes.
+func (a *App) HookURL() string { return "http://" + a.HookAddr() }
+
+// EnsureBootstrapToken creates the first client token when none exists and writes
+// it to the bootstrap file (0600). The token itself is never logged.
+func (a *App) EnsureBootstrapToken() (path string, created bool, err error) {
+	if a.Tokens.Count() > 0 {
+		return a.Cfg.Auth.BootstrapTokenFile, false, nil
+	}
+	_, secret, err := a.Tokens.Create("bootstrap")
+	if err != nil {
+		return "", false, err
+	}
+	path = a.Cfg.Auth.BootstrapTokenFile
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", false, err
+	}
+	if err := os.WriteFile(path, []byte(secret+"\n"), 0o600); err != nil {
+		return "", false, err
+	}
+	a.Audit.Record("hostd", "auth.bootstrap_token_created", "", path)
+	return path, true, nil
+}
+
+// Serve runs listeners and background loops until ctx is cancelled.
+func (a *App) Serve(ctx context.Context) error {
+	if ok, why := a.Tmux.Available(); !ok {
+		a.Log.Warn("tmux unavailable; tasks cannot start", "reason", why)
+	}
+	rep := a.Tasks.Recover()
+	a.Audit.Record("hostd", "daemon.start", a.Cfg.Addr(), fmt.Sprintf("reattached=%d finished=%d unrecoverable=%d", len(rep.Reattached), len(rep.Finished), len(rep.Unrecoverable)))
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	run := func(f func(context.Context)) { wg.Add(1); go func() { defer wg.Done(); f(ctx) }() }
+	run(a.Monitor.Run)
+	run(a.Tasks.Run)
+	run(func(ctx context.Context) {
+		t := time.NewTicker(6 * time.Hour)
+		defer t.Stop()
+		for {
+			a.Bus.Prune(time.Duration(max(a.Cfg.Events.RetentionDays, 1)) * 24 * time.Hour)
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	})
+
+	main := &http.Server{Addr: a.Cfg.Addr(), Handler: a.Handler, ReadHeaderTimeout: 10 * time.Second}
+	errs := make(chan error, 2)
+	ln, err := net.Listen("tcp", a.Cfg.Addr())
+	if err != nil {
+		return describeListenError(a.Cfg.Addr(), err)
+	}
+	go func() {
+		if a.Cfg.TLSEnabled() {
+			main.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+			errs <- main.ServeTLS(ln, a.Cfg.Server.TLS.CertFile, a.Cfg.Server.TLS.KeyFile)
+		} else {
+			errs <- main.Serve(ln)
+		}
+	}()
+	scheme := map[bool]string{true: "https", false: "http"}[a.Cfg.TLSEnabled()]
+	a.Log.Info("hostd listening", "url", scheme+"://"+a.Cfg.Addr(), "tls", a.Cfg.TLSEnabled(), "loopback_only", a.Cfg.IsLoopbackBind())
+
+	var hooks *http.Server
+	if !a.hooksOnMain() {
+		hooks = &http.Server{Addr: a.HookAddr(), Handler: a.Handler, ReadHeaderTimeout: 10 * time.Second}
+		hl, err := net.Listen("tcp", a.HookAddr())
+		if err != nil {
+			main.Close()
+			return describeListenError(a.HookAddr(), err)
+		}
+		go func() { errs <- hooks.Serve(hl) }()
+		a.Log.Info("agent hook listener", "addr", a.HookAddr())
+	}
+
+	select {
+	case <-ctx.Done():
+	case err := <-errs:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			cancel()
+			wg.Wait()
+			return err
+		}
+	}
+	shutdown, done := context.WithTimeout(context.Background(), 5*time.Second)
+	defer done()
+	main.Shutdown(shutdown)
+	if hooks != nil {
+		hooks.Shutdown(shutdown)
+	}
+	cancel()
+	wg.Wait()
+	a.Log.Info("hostd stopped; managed agent sessions keep running in tmux")
+	return nil
+}
+
+func describeListenError(addr string, err error) error {
+	return fmt.Errorf("cannot listen on %s: %w (is another hostd running, or is the address not assigned to this machine?)", addr, err)
+}
+
+// Close releases the database.
+func (a *App) Close() {
+	if sqlDB, err := a.DB.DB(); err == nil {
+		sqlDB.Close()
+	}
+}

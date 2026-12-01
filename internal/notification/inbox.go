@@ -1,0 +1,138 @@
+// Package notification turns important events into persisted inbox entries.
+package notification
+
+import (
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+
+	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/storage"
+)
+
+// Action is a client-side action offered on a notification.
+type Action struct {
+	ID    string `json:"id"` // open_task | open_terminal | approve | reject
+	Label string `json:"label"`
+}
+
+// notifiable lists event types that create inbox entries and their default actions.
+var notifiable = map[string][]Action{
+	event.AgentStarted:        {{"open_task", "Open task"}, {"open_terminal", "Open terminal"}},
+	event.AgentCompleted:      {{"open_task", "Open task"}},
+	event.AgentFailed:         {{"open_task", "Open task"}, {"open_terminal", "Open terminal"}},
+	event.AgentWaitingInput:   {{"open_terminal", "Open terminal"}, {"open_task", "Open task"}},
+	event.AgentPermission:     {{"approve", "Approve"}, {"reject", "Reject"}, {"open_terminal", "Open terminal"}},
+	event.AgentApproval:       {{"approve", "Approve"}, {"reject", "Reject"}, {"open_terminal", "Open terminal"}},
+	event.SessionDisconnected: {{"open_task", "Open task"}},
+	event.HostThreshold:       {},
+	event.ToolCompleted:       {{"open_task", "Open task"}},
+	event.MergeRequestUpdated: {},
+}
+
+// Inbox stores and queries notifications.
+type Inbox struct{ db *gorm.DB }
+
+func NewInbox(db *gorm.DB) *Inbox { return &Inbox{db: db} }
+
+// Hook is registered on the event bus; it runs inside the event's transaction.
+func (n *Inbox) Hook(tx *gorm.DB, ev storage.Event) error {
+	actions, ok := notifiable[ev.Type]
+	if !ok {
+		return nil
+	}
+	var payload map[string]any
+	_ = json.Unmarshal([]byte(ev.Payload), &payload)
+	approvalID, _ := payload["approval_id"].(string)
+	if approvalID == "" {
+		// Without a structured approval, approve/reject cannot be offered: the user
+		// answers the provider's own prompt in the terminal.
+		filtered := actions[:0:0]
+		for _, a := range actions {
+			if a.ID != "approve" && a.ID != "reject" {
+				filtered = append(filtered, a)
+			}
+		}
+		actions = filtered
+	}
+	if ev.TaskID == "" {
+		filtered := actions[:0:0]
+		for _, a := range actions {
+			if a.ID != "open_task" && a.ID != "open_terminal" {
+				filtered = append(filtered, a)
+			}
+		}
+		actions = filtered
+	}
+	raw, _ := json.Marshal(actions)
+	rec := storage.Notification{
+		ID: uuid.NewString(), EventSeq: ev.Seq, EventID: ev.ID, Type: ev.Type, Source: ev.Source,
+		Severity: ev.Severity, TaskID: ev.TaskID, SessionID: ev.SessionID, ApprovalID: approvalID,
+		Message: ev.Message, Actions: string(raw), CreatedAt: ev.CreatedAt,
+	}
+	return tx.Create(&rec).Error
+}
+
+// Filter narrows List results.
+type Filter struct {
+	UnreadOnly bool
+	Type       string
+	Severity   string
+	TaskID     string
+	SinceSeq   int64
+	Limit      int
+}
+
+// List returns notifications newest first.
+func (n *Inbox) List(f Filter) ([]storage.Notification, error) {
+	if f.Limit <= 0 || f.Limit > 500 {
+		f.Limit = 100
+	}
+	tx := n.db.Model(&storage.Notification{}).Where("event_seq > ?", f.SinceSeq)
+	if f.UnreadOnly {
+		tx = tx.Where("read_at IS NULL")
+	}
+	if f.Type != "" {
+		tx = tx.Where("type = ?", f.Type)
+	}
+	if f.Severity != "" {
+		tx = tx.Where("severity = ?", f.Severity)
+	}
+	if f.TaskID != "" {
+		tx = tx.Where("task_id = ?", f.TaskID)
+	}
+	var out []storage.Notification
+	return out, tx.Order("event_seq DESC").Limit(f.Limit).Find(&out).Error
+}
+
+// UnreadCount returns the number of unread notifications.
+func (n *Inbox) UnreadCount() int64 {
+	var c int64
+	n.db.Model(&storage.Notification{}).Where("read_at IS NULL").Count(&c)
+	return c
+}
+
+// MarkRead marks one notification read. Marking an already-read entry is a no-op.
+func (n *Inbox) MarkRead(id string) (storage.Notification, error) {
+	var rec storage.Notification
+	if err := n.db.First(&rec, "id = ?", id).Error; err != nil {
+		return rec, errors.New("notification not found")
+	}
+	if rec.ReadAt == nil {
+		now := time.Now().UTC()
+		rec.ReadAt = &now
+		if err := n.db.Model(&rec).Update("read_at", now).Error; err != nil {
+			return rec, err
+		}
+	}
+	return rec, nil
+}
+
+// MarkAllRead marks every unread notification read and returns how many changed.
+func (n *Inbox) MarkAllRead() int64 {
+	res := n.db.Model(&storage.Notification{}).Where("read_at IS NULL").Update("read_at", time.Now().UTC())
+	return res.RowsAffected
+}

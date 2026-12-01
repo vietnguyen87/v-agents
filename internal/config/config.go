@@ -1,0 +1,264 @@
+// Package config loads the host daemon YAML configuration and applies safe defaults.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config is the full daemon configuration. Every field has a localhost-safe default.
+type Config struct {
+	Server    ServerConfig    `yaml:"server"`
+	Storage   StorageConfig   `yaml:"storage"`
+	Auth      AuthConfig      `yaml:"auth"`
+	Workspace WorkspaceConfig `yaml:"workspace"`
+	Agents    AgentsConfig    `yaml:"agents"`
+	Tmux      TmuxConfig      `yaml:"tmux"`
+	Resources ResourceConfig  `yaml:"resources"`
+	Approvals ApprovalConfig  `yaml:"approvals"`
+	Events    EventConfig     `yaml:"events"`
+	Logging   LoggingConfig   `yaml:"logging"`
+	Terminal  TerminalConfig  `yaml:"terminal"`
+}
+
+type ServerConfig struct {
+	BindAddress string    `yaml:"bind_address"`
+	Port        int       `yaml:"port"`
+	TLS         TLSConfig `yaml:"tls"`
+	// AllowRemote must be true before a non-loopback bind address is accepted.
+	AllowRemote bool `yaml:"allow_remote"`
+	// AllowInsecureRemote permits plain HTTP on a private address (only for use behind
+	// an encrypted SSH tunnel or a trusted VPN segment). Off by default.
+	AllowInsecureRemote bool `yaml:"allow_insecure_remote"`
+	// HookPort is the loopback port agent hooks use when the main listener is not
+	// plain-HTTP loopback (remote bind or TLS). Default: port + 1.
+	HookPort int `yaml:"hook_port"`
+	// AllowedOrigins lists extra browser origins allowed to call the API (CORS / WebSocket).
+	AllowedOrigins []string `yaml:"allowed_origins"`
+}
+
+type TLSConfig struct {
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+}
+
+type StorageConfig struct {
+	DataDir      string `yaml:"data_dir"`
+	DatabasePath string `yaml:"database_path"`
+}
+
+type AuthConfig struct {
+	// BootstrapTokenFile receives the first client token (mode 0600) on first start.
+	BootstrapTokenFile string `yaml:"bootstrap_token_file"`
+	MaxFailedAttempts  int    `yaml:"max_failed_attempts"`
+	LockoutSeconds     int    `yaml:"lockout_seconds"`
+}
+
+type WorkspaceConfig struct {
+	AllowedRepositoryPaths []string `yaml:"allowed_repository_paths"`
+	WorktreeRoot           string   `yaml:"worktree_root"`
+}
+
+type AgentsConfig struct {
+	DefaultProvider    string `yaml:"default_provider"`
+	MaxConcurrentTasks int    `yaml:"max_concurrent_tasks"`
+	ClaudePath         string `yaml:"claude_path"`
+	CodexPath          string `yaml:"codex_path"`
+	// ClaudePermissionMode is passed to Claude Code unchanged; "default" keeps Claude's own prompts.
+	ClaudePermissionMode string `yaml:"claude_permission_mode"`
+	// EnableMockProvider registers the deterministic test agent.
+	EnableMockProvider bool `yaml:"enable_mock_provider"`
+}
+
+type TmuxConfig struct {
+	Path string `yaml:"path"`
+	// SocketName selects the dedicated tmux server (tmux -L) for managed sessions.
+	SocketName    string `yaml:"socket_name"`
+	SessionPrefix string `yaml:"session_prefix"`
+	Width         int    `yaml:"width"`
+	Height        int    `yaml:"height"`
+	HistoryLimit  int    `yaml:"history_limit"`
+}
+
+type ResourceConfig struct {
+	SampleIntervalSeconds  int     `yaml:"sample_interval_seconds"`
+	CPUPercentThreshold    float64 `yaml:"cpu_percent_threshold"`
+	MemoryPercentThreshold float64 `yaml:"memory_percent_threshold"`
+	DiskPercentThreshold   float64 `yaml:"disk_percent_threshold"`
+	AlertCooldownSeconds   int     `yaml:"alert_cooldown_seconds"`
+	MetricRetentionHours   int     `yaml:"metric_retention_hours"`
+}
+
+type ApprovalConfig struct {
+	// TimeoutSeconds is how long a provider hook waits for a phone decision before
+	// falling back to the provider's own prompt in the terminal.
+	TimeoutSeconds int `yaml:"timeout_seconds"`
+}
+
+type EventConfig struct {
+	RetentionDays            int `yaml:"retention_days"`
+	HeartbeatIntervalSeconds int `yaml:"heartbeat_interval_seconds"`
+}
+
+type LoggingConfig struct {
+	Level string `yaml:"level"`
+	File  string `yaml:"file"`
+}
+
+type TerminalConfig struct {
+	// WebInputEnabled lets authenticated clients send keys to managed tmux sessions.
+	WebInputEnabled bool `yaml:"web_input_enabled"`
+	SSHPort         int  `yaml:"ssh_port"`
+}
+
+// DefaultDataDir is ~/.personal-ai-workspace, resolved at runtime (never hardcoded).
+func DefaultDataDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ".personal-ai-workspace"
+	}
+	return filepath.Join(home, ".personal-ai-workspace")
+}
+
+// Default returns a configuration that is safe for localhost development.
+func Default() Config {
+	dataDir := DefaultDataDir()
+	return Config{
+		Server:  ServerConfig{BindAddress: "127.0.0.1", Port: 8080},
+		Storage: StorageConfig{DataDir: dataDir},
+		Auth:    AuthConfig{MaxFailedAttempts: 10, LockoutSeconds: 300},
+		Agents: AgentsConfig{
+			DefaultProvider:      "claude",
+			MaxConcurrentTasks:   4,
+			ClaudePath:           "claude",
+			CodexPath:            "codex",
+			ClaudePermissionMode: "default",
+		},
+		Tmux:      TmuxConfig{Path: "tmux", SocketName: "personal-ai-workspace", SessionPrefix: "pa-", Width: 120, Height: 40, HistoryLimit: 10000},
+		Resources: ResourceConfig{SampleIntervalSeconds: 15, CPUPercentThreshold: 90, MemoryPercentThreshold: 90, DiskPercentThreshold: 90, AlertCooldownSeconds: 600, MetricRetentionHours: 72},
+		Approvals: ApprovalConfig{TimeoutSeconds: 300},
+		Events:    EventConfig{RetentionDays: 30, HeartbeatIntervalSeconds: 15},
+		Logging:   LoggingConfig{Level: "info"},
+		Terminal:  TerminalConfig{WebInputEnabled: true, SSHPort: 22},
+	}
+}
+
+// Load reads path (if it exists) over the defaults, fills derived paths and validates.
+// A missing file is not an error: the defaults are used.
+func Load(path string) (Config, error) {
+	cfg := Default()
+	if path != "" {
+		raw, err := os.ReadFile(path)
+		switch {
+		case err == nil:
+			if err := yaml.Unmarshal(raw, &cfg); err != nil {
+				return cfg, fmt.Errorf("config %s: %w", path, err)
+			}
+		case errors.Is(err, os.ErrNotExist):
+		default:
+			return cfg, err
+		}
+	}
+	cfg.fill()
+	return cfg, cfg.Validate()
+}
+
+func (c *Config) fill() {
+	c.Storage.DataDir = expandHome(c.Storage.DataDir)
+	if c.Storage.DatabasePath == "" {
+		c.Storage.DatabasePath = filepath.Join(c.Storage.DataDir, "data", "workspace.db")
+	}
+	c.Storage.DatabasePath = expandHome(c.Storage.DatabasePath)
+	if c.Auth.BootstrapTokenFile == "" {
+		c.Auth.BootstrapTokenFile = filepath.Join(c.Storage.DataDir, "bootstrap-token")
+	}
+	c.Auth.BootstrapTokenFile = expandHome(c.Auth.BootstrapTokenFile)
+	if c.Workspace.WorktreeRoot == "" {
+		c.Workspace.WorktreeRoot = filepath.Join(c.Storage.DataDir, "worktrees")
+	}
+	c.Workspace.WorktreeRoot = expandHome(c.Workspace.WorktreeRoot)
+	for i, p := range c.Workspace.AllowedRepositoryPaths {
+		c.Workspace.AllowedRepositoryPaths[i] = expandHome(p)
+	}
+	c.Server.TLS.CertFile = expandHome(c.Server.TLS.CertFile)
+	c.Server.TLS.KeyFile = expandHome(c.Server.TLS.KeyFile)
+	c.Logging.File = expandHome(c.Logging.File)
+}
+
+// TasksDir holds per-task launch specs, prompts and output logs.
+func (c Config) TasksDir() string { return filepath.Join(c.Storage.DataDir, "tasks") }
+
+// Addr is host:port for the HTTP listener.
+func (c Config) Addr() string {
+	return net.JoinHostPort(c.Server.BindAddress, fmt.Sprint(c.Server.Port))
+}
+
+// TLSEnabled reports whether both certificate files are configured.
+func (c Config) TLSEnabled() bool { return c.Server.TLS.CertFile != "" && c.Server.TLS.KeyFile != "" }
+
+// IsLoopbackBind reports whether the listener only accepts local connections.
+func (c Config) IsLoopbackBind() bool {
+	h := c.Server.BindAddress
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// Validate refuses unsafe network exposure and nonsensical values.
+func (c Config) Validate() error {
+	if c.Server.Port <= 0 || c.Server.Port > 65535 {
+		return fmt.Errorf("server.port %d is out of range", c.Server.Port)
+	}
+	if !c.IsLoopbackBind() {
+		if !c.Server.AllowRemote {
+			return fmt.Errorf("server.bind_address %q is not loopback: set server.allow_remote: true to listen on a private network", c.Server.BindAddress)
+		}
+		ip := net.ParseIP(c.Server.BindAddress)
+		if ip != nil && ip.IsUnspecified() {
+			return errors.New("server.bind_address 0.0.0.0/:: listens on every interface (possibly public); bind to a specific LAN, VPN or Tailscale address instead")
+		}
+		if ip != nil && !ip.IsPrivate() && !isCGNAT(ip) && !ip.IsLinkLocalUnicast() {
+			return fmt.Errorf("server.bind_address %s is a public address; refusing to expose the daemon publicly", ip)
+		}
+		if !c.TLSEnabled() && !c.Server.AllowInsecureRemote {
+			return errors.New("remote listening requires TLS (server.tls.cert_file/key_file) or an SSH tunnel to a loopback bind; set server.allow_insecure_remote only if the network segment is already encrypted")
+		}
+	}
+	if c.Agents.MaxConcurrentTasks < 1 {
+		return errors.New("agents.max_concurrent_tasks must be at least 1")
+	}
+	if strings.TrimSpace(c.Tmux.SessionPrefix) == "" || strings.ContainsAny(c.Tmux.SessionPrefix, ":. ") {
+		return errors.New("tmux.session_prefix must be non-empty and contain no ':', '.' or spaces")
+	}
+	if c.Approvals.TimeoutSeconds < 5 {
+		return errors.New("approvals.timeout_seconds must be at least 5")
+	}
+	return nil
+}
+
+// isCGNAT reports 100.64.0.0/10, the range Tailscale assigns.
+func isCGNAT(ip net.IP) bool {
+	_, n, _ := net.ParseCIDR("100.64.0.0/10")
+	return n.Contains(ip)
+}
+
+func expandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(p, "~"))
+		}
+	}
+	return p
+}
+
+// Seconds converts an integer seconds setting to a Duration.
+func Seconds(n int) time.Duration { return time.Duration(n) * time.Second }

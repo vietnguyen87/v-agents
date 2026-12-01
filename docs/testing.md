@@ -1,0 +1,65 @@
+# Testing
+
+## Automated (deterministic, no AI provider)
+```bash
+GOTOOLCHAIN=local go test ./...
+```
+| Suite | Covers |
+|---|---|
+| `internal/config` | localhost default, refusal of 0.0.0.0/public binds, TLS requirement |
+| `internal/security` | token hash-only storage, rotate/revoke, lockout, redaction, path guard incl. symlink escape |
+| `internal/approval` | delivery once, mismatch/duplicate/expired/orphaned refusals, risk levels |
+| `internal/command` | EN/VI intent table, parameter validation (injection), confirmation binding and single use |
+| `internal/event` | global/per-session ordering, replay after cursor, lagged subscribers |
+| `internal/storage/sqlite` | idempotent migrations, WAL, backup/restore |
+| `internal/agent/claude` | hook registration, permission mode untouched, resume/headless argv, usage parsing, hook output format |
+| `internal/task` | lifecycle transition table |
+| `tests` (E2E) | builds `hostd`, runs `--self-test` and `--screenshot` against real tmux + git with the mock agent |
+
+### The self-test (`hostd --self-test report.json`)
+Runs a sandbox (temp data dir, private tmux server, temp git repo, mock agent) and drives it
+over HTTP/WebSocket:
+1. **auth** — no token / wrong token → 401, valid → 200
+2. **move** — task CREATED → RUNNING → WAITING_FOR_APPROVAL in a live tmux session
+3. **act** — approve → agent receives it and exits 0 → COMPLETED; mismatched and duplicate approvals → 409
+4. **commands** — Vietnamese and English parsing, invalid parameter → 422, write command asks for confirmation, forged confirmation → 412
+5. **events** — WebSocket replay from 0 is ordered; reconnect from the cursor gets only new events; notifications persisted
+6. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
+7. **hud** — host status/resources served; Work tab rendered
+
+The mock agent (`internal/agent/mock`) is a real process using the same hook protocol as
+Claude Code, but it never contacts an AI service. Passing these steps proves the harness,
+not a provider.
+
+## Real Claude Code (opt-in, uses your Claude account)
+```bash
+GOTOOLCHAIN=local go test -tags realagent -run RealClaude -v ./tests/
+```
+Starts Claude Code in a sandbox with `claude_permission_mode: manual`, accepts the
+workspace-trust prompt through the terminal API (↓, Enter), waits for the structured
+approval of `touch hook-check.txt`, approves it via the API and checks the file appears; then
+checks the Stop hook moves the task to WAITING_FOR_INPUT; then runs a headless task and checks
+provider-reported usage and cost are stored.
+
+Last run on the build host (Claude Code 2.1.332): **passed** — approval `Bash "touch
+hook-check.txt"` (risk medium) delivered and executed; task reached WAITING_FOR_INPUT with a
+provider session id; headless usage recorded with cost from the stream-json result.
+
+## Not verified here
+- Codex CLI (not installed on the build host): adapter flags and JSON events are unverified.
+- FortiClient VPN, LAN-from-phone and Tailscale connectivity: configuration paths are
+  implemented and documented; real connectivity must be tested in your environment.
+- The web client was syntax-checked and its API calls are the ones exercised by the E2E
+  suite, but it has not been driven in a real phone browser by an automated test.
+- Native SSH client flows (key auth, fingerprint prompt) are those of your SSH app; hostd only
+  reports the fingerprints and the attach command.
+
+## Manual end-to-end checklist
+1. Start hostd, open the web app, paste the bootstrap token → connection dot turns green.
+2. Register a repo, create two Claude tasks on it → second gets a worktree.
+3. Terminal tab: answer the trust prompt (↓, Enter), watch output, try Ctrl+C on a scratch task.
+4. Close the browser tab, wait, reopen → tasks still running, Inbox shows missed events.
+5. Stop and restart hostd → tasks keep running and are shown as live.
+6. Trigger a permission prompt (e.g. `claude_permission_mode: manual`) → Inbox Approve works;
+   approving the same request again is refused.
+7. Chat: "danh sách task", "tình trạng máy chủ", "hủy task <id>" → asks to confirm.

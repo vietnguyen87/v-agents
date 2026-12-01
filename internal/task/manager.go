@@ -1,0 +1,687 @@
+// Package task is the Task Manager: it owns task creation, the lifecycle state
+// machine, execution in persistent tmux sessions, cancellation, resume and
+// recovery after a daemon restart. Terminal client connections never change task
+// state; only agent process facts and provider hook events do.
+package task
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+
+	"personal-ai-workspace/internal/agent"
+	"personal-ai-workspace/internal/agent/hookclient"
+	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/security"
+	"personal-ai-workspace/internal/session"
+	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/usage"
+	"personal-ai-workspace/internal/workspace"
+)
+
+var (
+	ErrNotFound         = errors.New("task not found")
+	ErrInvalidState     = errors.New("operation not allowed in the task's current state")
+	ErrHookUnauthorized = errors.New("hook token does not match the task")
+)
+
+// transitions is the lifecycle state machine. Resume re-enters RUNNING from a
+// finished state.
+var transitions = map[storage.TaskStatus][]storage.TaskStatus{
+	storage.StatusCreated:            {storage.StatusQueued, storage.StatusRunning, storage.StatusCancelled, storage.StatusFailed},
+	storage.StatusQueued:             {storage.StatusRunning, storage.StatusCancelled, storage.StatusFailed},
+	storage.StatusRunning:            {storage.StatusWaitingForInput, storage.StatusWaitingForApproval, storage.StatusCompleted, storage.StatusFailed, storage.StatusCancelled},
+	storage.StatusWaitingForInput:    {storage.StatusRunning, storage.StatusWaitingForApproval, storage.StatusCompleted, storage.StatusFailed, storage.StatusCancelled},
+	storage.StatusWaitingForApproval: {storage.StatusRunning, storage.StatusWaitingForInput, storage.StatusCompleted, storage.StatusFailed, storage.StatusCancelled},
+	storage.StatusCompleted:          {storage.StatusRunning},
+	storage.StatusFailed:             {storage.StatusRunning},
+	storage.StatusCancelled:          {storage.StatusRunning},
+}
+
+// CanTransition reports whether from -> to is a legal lifecycle step.
+func CanTransition(from, to storage.TaskStatus) bool {
+	for _, s := range transitions[from] {
+		if s == to {
+			return true
+		}
+	}
+	return false
+}
+
+// Options configures the manager.
+type Options struct {
+	MaxConcurrent   int
+	TasksDir        string
+	SessionPrefix   string
+	HostdPath       string // executable used as the in-pane launcher and hook forwarder
+	HookURL         string // loopback base URL hooks post to
+	DefaultProvider string
+	PollInterval    time.Duration
+}
+
+// Manager implements the task lifecycle.
+type Manager struct {
+	db        *gorm.DB
+	bus       *event.Bus
+	reg       *agent.Registry
+	tmux      *session.Tmux
+	ws        *workspace.Manager
+	approvals *approval.Manager
+	usage     *usage.Tracker
+	audit     *security.Auditor
+	log       *slog.Logger
+	opt       Options
+
+	mu          sync.Mutex // serialises state changes and scheduling
+	transcripts sync.Map   // task ID -> provider transcript path reported by hooks
+}
+
+func NewManager(db *gorm.DB, bus *event.Bus, reg *agent.Registry, tmux *session.Tmux, ws *workspace.Manager,
+	approvals *approval.Manager, usage *usage.Tracker, audit *security.Auditor, log *slog.Logger, opt Options) *Manager {
+	if opt.PollInterval == 0 {
+		opt.PollInterval = 2 * time.Second
+	}
+	return &Manager{db: db, bus: bus, reg: reg, tmux: tmux, ws: ws, approvals: approvals, usage: usage, audit: audit, log: log, opt: opt}
+}
+
+// SetHookURL updates the loopback URL once the listener is known.
+func (m *Manager) SetHookURL(u string) { m.opt.HookURL = u }
+
+// CreateRequest is the input for a new task.
+type CreateRequest struct {
+	Title        string `json:"title"`
+	Description  string `json:"description"`
+	RepositoryID string `json:"repository_id"`
+	WorkingDir   string `json:"working_dir"`
+	Provider     string `json:"provider"`
+	Category     string `json:"category"`
+	Mode         string `json:"mode"`
+	Isolation    string `json:"isolation"` // auto | worktree | none
+	Start        bool   `json:"start"`
+}
+
+// Create validates and stores a task in CREATED (and starts it when asked).
+func (m *Manager) Create(req CreateRequest, actor string) (storage.Task, error) {
+	req.Title = strings.TrimSpace(req.Title)
+	if req.Title == "" || len(req.Title) > 200 {
+		return storage.Task{}, errors.New("title must be 1-200 characters")
+	}
+	if len(req.Description) > 20000 {
+		return storage.Task{}, errors.New("description is too long (max 20000 characters)")
+	}
+	if req.Category == "" {
+		req.Category = "coding"
+	}
+	if !workspace.ValidCategory(req.Category) {
+		return storage.Task{}, fmt.Errorf("unknown category %q (allowed: %s)", req.Category, strings.Join(workspace.Categories, ", "))
+	}
+	if req.Provider == "" {
+		req.Provider = m.opt.DefaultProvider
+	}
+	prov, err := m.reg.Get(req.Provider)
+	if err != nil {
+		return storage.Task{}, err
+	}
+	if req.Mode == "" {
+		req.Mode = agent.ModeInteractive
+	}
+	if !agent.SupportsMode(prov, req.Mode) {
+		return storage.Task{}, fmt.Errorf("provider %s does not support mode %q", req.Provider, req.Mode)
+	}
+	switch req.Isolation {
+	case "":
+		req.Isolation = "auto"
+	case "auto", "worktree", "none":
+	default:
+		return storage.Task{}, errors.New("isolation must be auto, worktree or none")
+	}
+
+	var repoID, repoPath, dir string
+	if req.RepositoryID != "" {
+		repo, err := m.ws.FindRepository(req.RepositoryID)
+		if err != nil {
+			return storage.Task{}, err
+		}
+		repoID, repoPath, dir = repo.ID, repo.Path, repo.Path
+		if req.WorkingDir != "" {
+			sub := req.WorkingDir
+			if !filepath.IsAbs(sub) {
+				sub = filepath.Join(repo.Path, sub)
+			}
+			real, err := m.ws.Guard().Check(sub)
+			if err != nil {
+				return storage.Task{}, err
+			}
+			if real != repo.Path && !strings.HasPrefix(real, repo.Path+string(filepath.Separator)) {
+				return storage.Task{}, errors.New("working directory must be inside the repository")
+			}
+			dir = real
+		}
+	} else {
+		if req.WorkingDir == "" {
+			return storage.Task{}, errors.New("choose a repository or a working directory")
+		}
+		real, err := m.ws.Guard().Check(req.WorkingDir)
+		if err != nil {
+			return storage.Task{}, err
+		}
+		dir = real
+		if workspace.IsGitRepo(real) {
+			if top, err := workspace.Git(real, "rev-parse", "--show-toplevel"); err == nil {
+				repoPath = strings.TrimSpace(top)
+			}
+		}
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return storage.Task{}, fmt.Errorf("working directory %s is not a directory", dir)
+	}
+	if req.Isolation == "worktree" && repoPath == "" {
+		return storage.Task{}, errors.New("worktree isolation needs a git repository")
+	}
+	now := time.Now().UTC()
+	t := storage.Task{
+		ID: uuid.NewString(), Title: req.Title, Description: req.Description,
+		RepositoryID: repoID, RepoPath: repoPath, WorkingDir: dir, Branch: workspace.CurrentBranch(dir),
+		Provider: req.Provider, Category: req.Category, Mode: req.Mode, Isolation: req.Isolation,
+		Status: storage.StatusCreated, CreatedAt: now, UpdatedAt: now, LastActivityAt: now,
+	}
+	if err := m.db.Create(&t).Error; err != nil {
+		return t, err
+	}
+	m.audit.Record(actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s", t.Provider, t.Category, t.WorkingDir))
+	m.bus.Publish(event.Event{Type: event.TaskCreated, Source: "task-manager", TaskID: t.ID,
+		Message: "Task created: " + t.Title, Payload: map[string]any{"status": t.Status, "provider": t.Provider}})
+	if req.Start {
+		return m.Start(t.ID, actor)
+	}
+	return t, nil
+}
+
+// Get loads a task.
+func (m *Manager) Get(id string) (storage.Task, error) {
+	var t storage.Task
+	if err := m.db.First(&t, "id = ?", id).Error; err != nil {
+		return t, ErrNotFound
+	}
+	return t, nil
+}
+
+// ListFilter narrows List.
+type ListFilter struct {
+	Status          string
+	IncludeArchived bool
+	ActiveOnly      bool
+	Limit           int
+}
+
+// List returns tasks, most recently active first.
+func (m *Manager) List(f ListFilter) ([]storage.Task, error) {
+	if f.Limit <= 0 || f.Limit > 500 {
+		f.Limit = 200
+	}
+	tx := m.db.Model(&storage.Task{})
+	if !f.IncludeArchived {
+		tx = tx.Where("archived = ?", false)
+	}
+	if f.Status != "" {
+		tx = tx.Where("status = ?", f.Status)
+	}
+	if f.ActiveOnly {
+		tx = tx.Where("status IN ?", []storage.TaskStatus{storage.StatusQueued, storage.StatusRunning, storage.StatusWaitingForInput, storage.StatusWaitingForApproval})
+	}
+	var out []storage.Task
+	return out, tx.Order("last_activity_at DESC").Limit(f.Limit).Find(&out).Error
+}
+
+// Counts returns the number of tasks per status (non-archived).
+func (m *Manager) Counts() map[storage.TaskStatus]int64 {
+	type row struct {
+		Status storage.TaskStatus
+		N      int64
+	}
+	var rows []row
+	m.db.Model(&storage.Task{}).Select("status, COUNT(*) AS n").Where("archived = ?", false).Group("status").Scan(&rows)
+	out := map[storage.TaskStatus]int64{}
+	for _, r := range rows {
+		out[r.Status] = r.N
+	}
+	return out
+}
+
+func (m *Manager) activeCount() int64 {
+	var n int64
+	m.db.Model(&storage.Task{}).Where("status IN ?", []storage.TaskStatus{storage.StatusRunning, storage.StatusWaitingForInput, storage.StatusWaitingForApproval}).Count(&n)
+	return n
+}
+
+// transitionLocked moves a task to a new state, persisting and announcing it.
+// Callers hold m.mu.
+func (m *Manager) transitionLocked(t *storage.Task, to storage.TaskStatus, reason string, extra map[string]any) error {
+	if t.Status == to && extra == nil {
+		return nil
+	}
+	if t.Status != to && !CanTransition(t.Status, to) {
+		return fmt.Errorf("%w: %s -> %s", ErrInvalidState, t.Status, to)
+	}
+	now := time.Now().UTC()
+	updates := map[string]any{"status": to, "status_reason": reason, "updated_at": now, "last_activity_at": now}
+	for k, v := range extra {
+		updates[k] = v
+	}
+	if to.Terminal() {
+		updates["finished_at"] = now
+	}
+	if err := m.db.Model(&storage.Task{}).Where("id = ?", t.ID).Updates(updates).Error; err != nil {
+		return err
+	}
+	from := t.Status
+	if err := m.db.First(t, "id = ?", t.ID).Error; err != nil {
+		return err
+	}
+	if from != to {
+		m.audit.Record("task-manager", "task.transition", t.ID, fmt.Sprintf("%s -> %s %s", from, to, reason))
+		m.bus.Publish(event.Event{Type: event.TaskStatusChanged, Source: "task-manager", TaskID: t.ID, SessionID: t.SessionID,
+			Message: fmt.Sprintf("%s: %s → %s", t.Title, from, to), Payload: map[string]any{"from": from, "to": to, "reason": reason}})
+	}
+	return nil
+}
+
+// Start launches a CREATED task, or queues it when all slots are busy.
+func (m *Manager) Start(id, actor string) (storage.Task, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, err := m.Get(id)
+	if err != nil {
+		return t, err
+	}
+	if t.Status != storage.StatusCreated {
+		return t, fmt.Errorf("%w: only CREATED tasks can be started (task is %s); use resume for finished tasks", ErrInvalidState, t.Status)
+	}
+	prov, err := m.reg.Get(t.Provider)
+	if err != nil {
+		return t, err
+	}
+	if ok, why := m.reg.Detect(prov); !ok {
+		return t, fmt.Errorf("provider %s is not available: %s", t.Provider, why)
+	}
+	m.audit.Record(actor, "task.start", t.ID, "")
+	if m.activeCount() >= int64(m.opt.MaxConcurrent) {
+		err := m.transitionLocked(&t, storage.StatusQueued, fmt.Sprintf("waiting for a free slot (max %d concurrent tasks)", m.opt.MaxConcurrent), nil)
+		return t, err
+	}
+	return t, m.launchLocked(&t, "")
+}
+
+// launchLocked prepares isolation and context, starts the tmux session and marks
+// the task RUNNING. On failure the task is marked FAILED.
+func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
+	fail := func(err error) error {
+		m.transitionLocked(t, storage.StatusFailed, "launch failed: "+err.Error(), nil)
+		m.bus.Publish(event.Event{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+			Message: fmt.Sprintf("%s could not start: %s", t.Title, err)})
+		return err
+	}
+	prov, err := m.reg.Get(t.Provider)
+	if err != nil {
+		return fail(err)
+	}
+	dir := t.WorkingDir
+	extra := map[string]any{}
+	if t.WorktreePath == "" && t.RepoPath != "" && m.needsWorktree(*t) {
+		wt, branch, err := m.ws.CreateWorktree(t.RepoPath, t.ID)
+		if err != nil {
+			return fail(err)
+		}
+		rel, _ := filepath.Rel(t.RepoPath, t.WorkingDir)
+		dir = filepath.Join(wt, rel)
+		t.WorktreePath, t.Branch = wt, branch
+		extra["worktree_path"], extra["branch"], extra["working_dir"] = wt, branch, dir
+		t.WorkingDir = dir
+	}
+	taskDir := filepath.Join(m.opt.TasksDir, t.ID)
+	if err := os.MkdirAll(taskDir, 0o700); err != nil {
+		return fail(err)
+	}
+	hookToken := security.NewSecret("hook_")
+	launch, err := prov.Launch(agent.LaunchRequest{
+		TaskID: t.ID, Prompt: m.promptFor(*t, resumeID), WorkingDir: dir, Mode: t.Mode, TaskDir: taskDir,
+		ResumeSessionID: resumeID, ApprovalTimeout: m.approvals.Timeout(),
+		HookCommand: func(ev string) string {
+			return session.ShellQuote(m.opt.HostdPath) + " hook --provider " + t.Provider + " --event " + ev
+		},
+	})
+	if err != nil {
+		return fail(err)
+	}
+	for name, body := range launch.Files {
+		if err := os.WriteFile(filepath.Join(taskDir, name), body, 0o600); err != nil {
+			return fail(err)
+		}
+	}
+	sess := storage.AgentSession{ID: uuid.NewString(), TaskID: t.ID, Provider: t.Provider, ProviderSessionID: launch.ProviderSessionID,
+		WorkingDir: dir, State: storage.SessionActive, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	sess.TmuxSession = m.opt.SessionPrefix + sess.ID[:8]
+	sess.LogPath = filepath.Join(taskDir, sess.ID[:8]+".log")
+	env := map[string]string{hookclient.EnvURL: m.opt.HookURL, hookclient.EnvToken: hookToken, hookclient.EnvTaskID: t.ID}
+	for k, v := range launch.Env {
+		env[k] = v
+	}
+	specPath := filepath.Join(taskDir, "launch-"+sess.ID[:8]+".json")
+	spec := session.LaunchSpec{Argv: launch.Argv, Env: env, Dir: dir, Headless: launch.Headless}
+	if launch.Headless {
+		spec.LogPath = jsonLogPath(sess)
+	}
+	if err := session.WriteSpec(specPath, spec); err != nil {
+		return fail(err)
+	}
+	if err := m.db.Create(&sess).Error; err != nil {
+		return fail(err)
+	}
+	if err := m.tmux.Start(sess.TmuxSession, dir, []string{m.opt.HostdPath, "run-agent", "--spec", specPath}); err != nil {
+		os.Remove(specPath)
+		m.db.Model(&sess).Updates(map[string]any{"state": storage.SessionEnded, "ended_at": time.Now().UTC()})
+		return fail(err)
+	}
+	if err := m.tmux.PipeTo(sess.TmuxSession, sess.LogPath); err != nil {
+		m.log.Warn("pipe-pane failed; output log unavailable", "session", sess.TmuxSession, "err", err)
+	}
+	now := time.Now().UTC()
+	extra["session_id"] = sess.ID
+	extra["provider_session_id"] = launch.ProviderSessionID
+	extra["hook_token_hash"] = security.HashSecret(hookToken)
+	extra["exit_code"] = nil
+	extra["finished_at"] = nil
+	extra["archived"] = false
+	if t.StartedAt == nil {
+		extra["started_at"] = now
+	}
+	reason := "agent started"
+	if resumeID != "" {
+		reason = "agent resumed session " + resumeID
+	}
+	if err := m.transitionLocked(t, storage.StatusRunning, reason, extra); err != nil {
+		return err
+	}
+	m.bus.Publish(event.Event{Type: event.AgentStarted, Source: t.Provider, TaskID: t.ID, SessionID: sess.ID,
+		Message: fmt.Sprintf("%s started: %s", displayName(prov), t.Title),
+		Payload: map[string]any{"tmux_session": sess.TmuxSession, "mode": t.Mode, "resumed": resumeID != ""}})
+	return nil
+}
+
+func jsonLogPath(s storage.AgentSession) string {
+	return strings.TrimSuffix(s.LogPath, ".log") + ".jsonl"
+}
+
+func displayName(p agent.Provider) string { return p.Capabilities().DisplayName }
+
+func (m *Manager) promptFor(t storage.Task, resumeID string) string {
+	if resumeID != "" {
+		return "" // a resumed session continues its own context; the user types next steps
+	}
+	return workspace.BuildPrompt(t)
+}
+
+// needsWorktree decides isolation: always for "worktree", and for "auto" when
+// another active task already works in the same repository.
+func (m *Manager) needsWorktree(t storage.Task) bool {
+	switch t.Isolation {
+	case "worktree":
+		return true
+	case "none":
+		return false
+	}
+	var n int64
+	m.db.Model(&storage.Task{}).Where("id <> ? AND repo_path = ? AND worktree_path = '' AND status IN ?", t.ID, t.RepoPath,
+		[]storage.TaskStatus{storage.StatusRunning, storage.StatusWaitingForInput, storage.StatusWaitingForApproval}).Count(&n)
+	return n > 0
+}
+
+// Cancel stops a task. Active agents get Ctrl+C, then their session is closed.
+func (m *Manager) Cancel(id, actor string) (storage.Task, error) {
+	m.mu.Lock()
+	t, err := m.Get(id)
+	if err != nil {
+		m.mu.Unlock()
+		return t, err
+	}
+	if t.Status.Terminal() {
+		m.mu.Unlock()
+		return t, fmt.Errorf("%w: task is already %s", ErrInvalidState, t.Status)
+	}
+	wasActive := t.Status.Active()
+	if err := m.transitionLocked(&t, storage.StatusCancelled, "cancelled by user", nil); err != nil {
+		m.mu.Unlock()
+		return t, err
+	}
+	m.mu.Unlock()
+	m.audit.Record(actor, "task.cancel", t.ID, "")
+	m.approvals.CancelForTask(t.ID, "task cancelled")
+	if wasActive {
+		if s, err := m.Session(t.SessionID); err == nil {
+			_ = m.tmux.SendKeys(s.TmuxSession, "C-c")
+			go func(name, sid string) {
+				time.Sleep(3 * time.Second)
+				_ = m.tmux.Kill(name)
+				m.db.Model(&storage.AgentSession{}).Where("id = ?", sid).
+					Updates(map[string]any{"state": storage.SessionEnded, "ended_at": time.Now().UTC(), "updated_at": time.Now().UTC()})
+			}(s.TmuxSession, s.ID)
+		}
+	}
+	m.schedule()
+	return t, nil
+}
+
+// Resume restarts a finished task's provider session in a new terminal session.
+func (m *Manager) Resume(id, actor string) (storage.Task, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, err := m.Get(id)
+	if err != nil {
+		return t, err
+	}
+	prov, err := m.reg.Get(t.Provider)
+	if err != nil {
+		return t, err
+	}
+	if !prov.Capabilities().Resume {
+		return t, fmt.Errorf("%w: %s", agent.ErrUnsupported, "resume")
+	}
+	if !t.Status.Terminal() {
+		return t, fmt.Errorf("%w: the agent is still active; open its terminal instead", ErrInvalidState)
+	}
+	if t.ProviderSessionID == "" {
+		return t, fmt.Errorf("%w: no provider session id was recorded for this task", ErrInvalidState)
+	}
+	if ok, why := m.reg.Detect(prov); !ok {
+		return t, fmt.Errorf("provider %s is not available: %s", t.Provider, why)
+	}
+	if m.activeCount() >= int64(m.opt.MaxConcurrent) {
+		return t, fmt.Errorf("all %d task slots are busy; try again when a task finishes", m.opt.MaxConcurrent)
+	}
+	if old, err := m.Session(t.SessionID); err == nil {
+		_ = m.tmux.Kill(old.TmuxSession) // its output log stays on disk
+		m.db.Model(&old).Updates(map[string]any{"state": storage.SessionEnded, "ended_at": time.Now().UTC()})
+	}
+	m.audit.Record(actor, "task.resume", t.ID, t.ProviderSessionID)
+	return t, m.launchLocked(&t, t.ProviderSessionID)
+}
+
+// Archive hides a finished task from the default list.
+func (m *Manager) Archive(id, actor string) (storage.Task, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, err := m.Get(id)
+	if err != nil {
+		return t, err
+	}
+	if !t.Status.Terminal() {
+		return t, fmt.Errorf("%w: only finished tasks can be archived", ErrInvalidState)
+	}
+	if err := m.db.Model(&t).Update("archived", true).Error; err != nil {
+		return t, err
+	}
+	m.audit.Record(actor, "task.archive", t.ID, "")
+	t.Archived = true
+	return t, nil
+}
+
+// Session loads an agent session record.
+func (m *Manager) Session(id string) (storage.AgentSession, error) {
+	var s storage.AgentSession
+	if id == "" {
+		return s, errors.New("task has no terminal session")
+	}
+	if err := m.db.First(&s, "id = ?", id).Error; err != nil {
+		return s, errors.New("session not found")
+	}
+	return s, nil
+}
+
+// Sessions lists agent sessions, newest first.
+func (m *Manager) Sessions(activeOnly bool) ([]storage.AgentSession, error) {
+	tx := m.db.Model(&storage.AgentSession{})
+	if activeOnly {
+		tx = tx.Where("state IN ?", []storage.SessionState{storage.SessionActive, storage.SessionExited})
+	}
+	var out []storage.AgentSession
+	return out, tx.Order("created_at DESC").Limit(200).Find(&out).Error
+}
+
+// SessionStatus combines the stored record with live tmux facts.
+type SessionStatus struct {
+	storage.AgentSession
+	Alive         bool   `json:"alive"`
+	Exists        bool   `json:"exists"`
+	Attached      int    `json:"attached_clients"`
+	AttachCommand string `json:"attach_command"`
+}
+
+// LiveSession inspects a session in tmux.
+func (m *Manager) LiveSession(id string) (SessionStatus, error) {
+	s, err := m.Session(id)
+	if err != nil {
+		return SessionStatus{}, err
+	}
+	st, err := m.tmux.State(s.TmuxSession)
+	if err != nil {
+		return SessionStatus{}, err
+	}
+	return SessionStatus{AgentSession: s, Exists: st.Exists, Alive: st.Exists && !st.Dead, Attached: st.Attached,
+		AttachCommand: m.tmux.AttachCommand(s.TmuxSession)}, nil
+}
+
+// Output returns the session's terminal content; when the tmux session is gone it
+// falls back to the last lines of the persisted output log.
+func (m *Manager) Output(sessionID string, lines int, ansi bool) (string, bool, error) {
+	s, err := m.Session(sessionID)
+	if err != nil {
+		return "", false, err
+	}
+	out, err := m.tmux.Capture(s.TmuxSession, lines, ansi)
+	if err == nil {
+		return out, true, nil
+	}
+	if !errors.Is(err, session.ErrNoSession) {
+		return "", false, err
+	}
+	raw, rerr := os.ReadFile(s.LogPath)
+	if rerr != nil {
+		return "", false, errors.New("terminal session has ended and no output log was kept")
+	}
+	text := string(raw)
+	parts := strings.Split(text, "\n")
+	if lines > 0 && len(parts) > lines {
+		parts = parts[len(parts)-lines:]
+	}
+	return strings.Join(parts, "\n"), false, nil
+}
+
+// SendInput types text and/or named keys into an active session.
+func (m *Manager) SendInput(sessionID, text string, keys []string, actor string) error {
+	s, err := m.Session(sessionID)
+	if err != nil {
+		return err
+	}
+	st, err := m.tmux.State(s.TmuxSession)
+	if err != nil {
+		return err
+	}
+	if !st.Exists || st.Dead {
+		return errors.New("the terminal session is not running")
+	}
+	if len(text) > 8192 {
+		return errors.New("input is too long (max 8192 characters)")
+	}
+	for _, k := range keys {
+		if !session.ValidKey(k) {
+			return fmt.Errorf("key %q is not allowed", k)
+		}
+	}
+	if err := m.tmux.SendText(s.TmuxSession, text); err != nil {
+		return err
+	}
+	if err := m.tmux.SendKeys(s.TmuxSession, keys...); err != nil {
+		return err
+	}
+	m.audit.Record(actor, "terminal.input", s.ID, fmt.Sprintf("chars=%d keys=%v", len(text), keys))
+	return nil
+}
+
+// Resize changes a session's terminal size.
+func (m *Manager) Resize(sessionID string, cols, rows int) error {
+	s, err := m.Session(sessionID)
+	if err != nil {
+		return err
+	}
+	return m.tmux.Resize(s.TmuxSession, cols, rows)
+}
+
+// FindByPrefix resolves a full task ID or a unique prefix of at least 8 characters.
+func (m *Manager) FindByPrefix(prefix string) (storage.Task, error) {
+	prefix = strings.ToLower(strings.TrimSpace(prefix))
+	if len(prefix) < 8 {
+		return storage.Task{}, errors.New("task id must have at least 8 characters")
+	}
+	var ts []storage.Task
+	if err := m.db.Where("id LIKE ?", prefix+"%").Limit(2).Find(&ts).Error; err != nil {
+		return storage.Task{}, err
+	}
+	switch len(ts) {
+	case 0:
+		return storage.Task{}, ErrNotFound
+	case 1:
+		return ts[0], nil
+	default:
+		return storage.Task{}, errors.New("task id prefix is ambiguous; use more characters")
+	}
+}
+
+// ActiveSessionCount counts managed tmux sessions whose agent is still running.
+func (m *Manager) ActiveSessionCount() int {
+	names, err := m.tmux.List(m.opt.SessionPrefix)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, name := range names {
+		if st, err := m.tmux.State(name); err == nil && st.Exists && !st.Dead {
+			n++
+		}
+	}
+	return n
+}
+
+// RunningTaskCount counts tasks occupying an execution slot.
+func (m *Manager) RunningTaskCount() int { return int(m.activeCount()) }
+
+// MaxConcurrent is the configured slot count.
+func (m *Manager) MaxConcurrent() int { return m.opt.MaxConcurrent }

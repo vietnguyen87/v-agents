@@ -1,0 +1,421 @@
+package api
+
+import (
+	"io"
+	"net/http"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"personal-ai-workspace/internal/agent/hookclient"
+	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/command"
+	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/resource"
+	"personal-ai-workspace/internal/task"
+)
+
+func (s *Server) health(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "version": s.d.Version, "time": time.Now().UTC()})
+}
+
+func (s *Server) authCheck(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"authenticated": true, "client": actor(c)})
+}
+
+func (s *Server) hostStatus(c *gin.Context) {
+	snap := s.d.Monitor.Last()
+	tmuxOK, tmuxVer := s.d.Tmux.Available()
+	c.JSON(http.StatusOK, gin.H{
+		"available": true, "hostname": snap.Hostname, "version": s.d.Version,
+		"started_at": s.d.StartedAt, "uptime_seconds": int(time.Since(s.d.StartedAt).Seconds()),
+		"last_heartbeat": snap.SampledAt, "server_time": time.Now().UTC(),
+		"tls": s.d.Config.TLSEnabled(), "bind_address": s.d.Config.Server.BindAddress, "loopback_only": s.d.Config.IsLoopbackBind(),
+		"tmux":  gin.H{"available": tmuxOK, "version": tmuxVer, "socket": s.d.Tmux.SocketName()},
+		"tasks": s.d.Tasks.Counts(), "running_tasks": snap.RunningTasks, "active_sessions": snap.ActiveSessions,
+		"max_concurrent_tasks": s.d.Tasks.MaxConcurrent(), "unread_notifications": s.d.Inbox.UnreadCount(),
+		"pending_approvals": countPending(s.d.Approvals), "latest_event_seq": s.d.Bus.LatestSeq(),
+		"connected_clients": s.d.Bus.SubscriberCount(),
+	})
+}
+
+func countPending(a *approval.Manager) int {
+	l, _ := a.List("pending", "", 500)
+	return len(l)
+}
+
+func (s *Server) hostResources(c *gin.Context) {
+	hours, _ := strconv.Atoi(c.DefaultQuery("hours", "1"))
+	if hours <= 0 || hours > 72 {
+		hours = 1
+	}
+	hist, err := s.d.Monitor.History(time.Now().UTC().Add(-time.Duration(hours)*time.Hour), 0)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	totals, _ := s.d.Usage.Summary(time.Time{})
+	c.JSON(http.StatusOK, gin.H{"current": s.d.Monitor.Last(), "history": hist, "usage": totals})
+}
+
+func (s *Server) setThresholds(c *gin.Context) {
+	var th resource.Thresholds
+	if err := c.ShouldBindJSON(&th); err != nil {
+		fail(c, err)
+		return
+	}
+	if err := s.d.Monitor.SetThresholds(th); err != nil {
+		fail(c, err)
+		return
+	}
+	s.d.Audit.Record(actor(c), "host.thresholds", "", strconv.FormatFloat(th.CPU, 'f', 0, 64)+"/"+strconv.FormatFloat(th.Memory, 'f', 0, 64)+"/"+strconv.FormatFloat(th.Disk, 'f', 0, 64))
+	c.JSON(http.StatusOK, th)
+}
+
+// hostSSH reports what a client needs to open a verified SSH terminal: the
+// username, port and this host's SSH host key fingerprints for out-of-band checks.
+func (s *Server) hostSSH(c *gin.Context) {
+	u, _ := user.Current()
+	name := ""
+	if u != nil {
+		name = u.Username
+	}
+	var fps []string
+	keys, _ := filepath.Glob("/etc/ssh/ssh_host_*_key.pub")
+	for _, k := range keys {
+		out, err := exec.Command("ssh-keygen", "-lf", k).Output()
+		if err == nil {
+			fps = append(fps, strings.TrimSpace(string(out)))
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"username": name, "port": s.d.Config.Terminal.SSHPort, "host_key_fingerprints": fps,
+		"tmux_socket": s.d.Tmux.SocketName(),
+		"note":        "An SSH terminal runs with the full permissions of this operating-system account. Verify the fingerprint on first connection.",
+	})
+}
+
+func (s *Server) providers(c *gin.Context) { c.JSON(http.StatusOK, s.d.Providers.List()) }
+
+func (s *Server) providerCaps(c *gin.Context) {
+	p, err := s.d.Providers.Get(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	ok, ver := s.d.Providers.Detect(p)
+	c.JSON(http.StatusOK, gin.H{"capabilities": p.Capabilities(), "available": ok, "version": ver})
+}
+
+func (s *Server) listRepos(c *gin.Context) {
+	repos, err := s.d.Workspace.ListRepositories()
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"repositories": repos, "allowed_roots": s.d.Workspace.Guard().Roots()})
+}
+
+func (s *Server) addRepo(c *gin.Context) {
+	var req struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, err)
+		return
+	}
+	repo, err := s.d.Workspace.AddRepository(req.Name, req.Path)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	s.d.Audit.Record(actor(c), "repository.add", repo.ID, repo.Path)
+	c.JSON(http.StatusCreated, repo)
+}
+
+func (s *Server) listTasks(c *gin.Context) {
+	ts, err := s.d.Tasks.List(task.ListFilter{Status: c.Query("status"), IncludeArchived: c.Query("archived") == "1", ActiveOnly: c.Query("active") == "1"})
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"tasks": ts})
+}
+
+func (s *Server) createTask(c *gin.Context) {
+	var req task.CreateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, err)
+		return
+	}
+	t, err := s.d.Tasks.Create(req, actor(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, t)
+}
+
+func (s *Server) getTask(c *gin.Context) {
+	t, err := s.d.Tasks.Get(c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	notes, _ := s.d.Inbox.List(notification.Filter{TaskID: t.ID, Limit: 50})
+	approvals, _ := s.d.Approvals.List("", t.ID, 50)
+	use, _ := s.d.Usage.ForTask(t.ID)
+	events, _ := s.d.Bus.List(event.Query{TaskID: t.ID, Limit: 200})
+	resp := gin.H{"task": t, "notifications": notes, "approvals": approvals, "usage": use, "events": events}
+	if t.SessionID != "" {
+		if live, err := s.d.Tasks.LiveSession(t.SessionID); err == nil {
+			resp["session"] = live
+		}
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+func (s *Server) taskAction(c *gin.Context, fn func(id, actor string) (any, error)) {
+	t, err := fn(c.Param("id"), actor(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, t)
+}
+
+func (s *Server) startTask(c *gin.Context) {
+	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Start(id, a) })
+}
+func (s *Server) cancelTask(c *gin.Context) {
+	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Cancel(id, a) })
+}
+func (s *Server) resumeTask(c *gin.Context) {
+	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Resume(id, a) })
+}
+func (s *Server) archiveTask(c *gin.Context) {
+	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Archive(id, a) })
+}
+
+func (s *Server) listSessions(c *gin.Context) {
+	ss, err := s.d.Tasks.Sessions(c.Query("active") == "1")
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"sessions": ss})
+}
+
+func (s *Server) getSession(c *gin.Context) {
+	live, err := s.d.Tasks.LiveSession(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, live)
+}
+
+func (s *Server) sessionOutput(c *gin.Context) {
+	lines, _ := strconv.Atoi(c.DefaultQuery("lines", "500"))
+	if lines < 0 || lines > 10000 {
+		lines = 500
+	}
+	out, live, err := s.d.Tasks.Output(c.Param("id"), lines, c.Query("ansi") == "1")
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"output": out, "live": live, "captured_at": time.Now().UTC()})
+}
+
+func (s *Server) sessionInput(c *gin.Context) {
+	if !s.d.Config.Terminal.WebInputEnabled {
+		c.JSON(http.StatusForbidden, gin.H{"error": "terminal input from clients is disabled (terminal.web_input_enabled); use SSH"})
+		return
+	}
+	var req struct {
+		Text string   `json:"text"`
+		Keys []string `json:"keys"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, err)
+		return
+	}
+	if err := s.d.Tasks.SendInput(c.Param("id"), req.Text, req.Keys, actor(c)); err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"sent": true})
+}
+
+func (s *Server) sessionResize(c *gin.Context) {
+	var req struct {
+		Cols int `json:"cols"`
+		Rows int `json:"rows"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, err)
+		return
+	}
+	if err := s.d.Tasks.Resize(c.Param("id"), req.Cols, req.Rows); err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"cols": req.Cols, "rows": req.Rows})
+}
+
+func (s *Server) listEvents(c *gin.Context) {
+	since, _ := strconv.ParseInt(c.DefaultQuery("since", "0"), 10, 64)
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
+	var types []string
+	if t := c.Query("type"); t != "" {
+		types = strings.Split(t, ",")
+	}
+	evs, err := s.d.Bus.List(event.Query{SinceSeq: since, TaskID: c.Query("task_id"), SessionID: c.Query("session_id"), Types: types, Limit: limit})
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"events": evs, "latest_seq": s.d.Bus.LatestSeq()})
+}
+
+func (s *Server) listNotifications(c *gin.Context) {
+	since, _ := strconv.ParseInt(c.DefaultQuery("since", "0"), 10, 64)
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	ns, err := s.d.Inbox.List(notification.Filter{UnreadOnly: c.Query("unread") == "1", Type: c.Query("type"),
+		Severity: c.Query("severity"), TaskID: c.Query("task_id"), SinceSeq: since, Limit: limit})
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"notifications": ns, "unread": s.d.Inbox.UnreadCount()})
+}
+
+func (s *Server) readNotification(c *gin.Context) {
+	n, err := s.d.Inbox.MarkRead(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, n)
+}
+
+func (s *Server) readAll(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"marked": s.d.Inbox.MarkAllRead()})
+}
+
+func (s *Server) listApprovals(c *gin.Context) {
+	as, err := s.d.Approvals.List(c.Query("status"), c.Query("task_id"), 100)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"approvals": as})
+}
+
+func (s *Server) decide(c *gin.Context, approve bool) {
+	var req struct {
+		TaskID string `json:"task_id"`
+		Note   string `json:"note"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, err)
+		return
+	}
+	rec, err := s.d.Approvals.Decide(approval.Response{ID: c.Param("id"), TaskID: req.TaskID, Approve: approve, Note: req.Note})
+	verdict := map[bool]string{true: "approve", false: "reject"}[approve]
+	if err != nil {
+		s.d.Audit.Record(actor(c), "approval."+verdict+".refused", c.Param("id"), err.Error())
+		fail(c, err)
+		return
+	}
+	s.d.Audit.Record(actor(c), "approval."+verdict, rec.ID, approval.Describe(rec))
+	c.JSON(http.StatusOK, rec)
+}
+
+func (s *Server) approve(c *gin.Context) { s.decide(c, true) }
+func (s *Server) reject(c *gin.Context)  { s.decide(c, false) }
+
+func (s *Server) listCommands(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"commands": s.d.Commands.List()})
+}
+
+func (s *Server) parseCommand(c *gin.Context) {
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Text) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "text is required"})
+		return
+	}
+	if len(req.Text) > 2000 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "text is too long"})
+		return
+	}
+	c.JSON(http.StatusOK, command.Parse(req.Text))
+}
+
+func (s *Server) executeCommand(c *gin.Context) {
+	var req command.ExecuteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, err)
+		return
+	}
+	res, err := s.d.Commands.Execute(req, actor(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+func (s *Server) commandHistory(c *gin.Context) {
+	h, err := s.d.Commands.History(50)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"history": h})
+}
+
+func (s *Server) usageSummary(c *gin.Context) {
+	totals, err := s.d.Usage.Summary(time.Time{})
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"providers": totals,
+		"note": "Only provider-reported numbers are shown. Costs are not estimated when a provider does not report them."})
+}
+
+func (s *Server) auditLog(c *gin.Context) {
+	l, err := s.d.Audit.Recent(100)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"audit": l})
+}
+
+// hook receives provider hook events from agent processes on this host.
+func (s *Server) hook(c *gin.Context) {
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	d, err := s.d.Tasks.HandleHook(c.Param("provider"), c.Param("event"), c.Query("task_id"), c.GetHeader("X-Hook-Token"), body)
+	if err != nil {
+		s.d.Log.Warn("hook rejected", "provider", c.Param("provider"), "event", c.Param("event"), "err", err)
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, hookclient.Decision(d))
+}

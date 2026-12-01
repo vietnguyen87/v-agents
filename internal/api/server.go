@@ -1,0 +1,259 @@
+// Package api exposes the versioned REST API, the event WebSocket and the
+// embedded mobile web client. Handlers only translate HTTP to module calls;
+// business rules live in the domain packages.
+package api
+
+import (
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"personal-ai-workspace/internal/agent"
+	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/command"
+	"personal-ai-workspace/internal/config"
+	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/resource"
+	"personal-ai-workspace/internal/security"
+	"personal-ai-workspace/internal/session"
+	"personal-ai-workspace/internal/task"
+	"personal-ai-workspace/internal/usage"
+	"personal-ai-workspace/internal/workspace"
+)
+
+// Deps are the modules the API serves.
+type Deps struct {
+	Config    config.Config
+	Log       *slog.Logger
+	Tokens    *security.TokenStore
+	Audit     *security.Auditor
+	Bus       *event.Bus
+	Inbox     *notification.Inbox
+	Approvals *approval.Manager
+	Tasks     *task.Manager
+	Providers *agent.Registry
+	Workspace *workspace.Manager
+	Monitor   *resource.Monitor
+	Usage     *usage.Tracker
+	Commands  *command.Registry
+	Tmux      *session.Tmux
+	WebFS     fs.FS // embedded mobile web client; nil disables it
+	Version   string
+	StartedAt time.Time
+	// AckStore remembers each client's last acknowledged event cursor.
+	AckStore func(clientID string, seq int64)
+}
+
+type Server struct {
+	d Deps
+}
+
+const ctxClient = "client"
+
+// NewRouter builds the HTTP handler.
+func NewRouter(d Deps) http.Handler {
+	gin.SetMode(gin.ReleaseMode)
+	s := &Server{d: d}
+	r := gin.New()
+	r.Use(gin.Recovery(), s.securityHeaders, s.cors, s.accessLog)
+	r.MaxMultipartMemory = 1 << 20
+
+	r.GET("/health", s.health)
+	// Provider hooks: loopback only, authenticated by the per-task hook token.
+	r.POST("/api/v1/hooks/:provider/:event", s.loopbackOnly, s.hook)
+	// The WebSocket authenticates in its first message (browsers cannot set headers).
+	r.GET("/api/v1/events/stream", s.stream)
+
+	v1 := r.Group("/api/v1", s.auth)
+	v1.GET("/auth/check", s.authCheck)
+	v1.GET("/host/status", s.hostStatus)
+	v1.GET("/host/resources", s.hostResources)
+	v1.PUT("/host/thresholds", s.setThresholds)
+	v1.GET("/host/ssh", s.hostSSH)
+
+	v1.GET("/providers", s.providers)
+	v1.GET("/providers/:id/capabilities", s.providerCaps)
+
+	v1.GET("/repositories", s.listRepos)
+	v1.POST("/repositories", s.addRepo)
+
+	v1.GET("/tasks", s.listTasks)
+	v1.POST("/tasks", s.createTask)
+	v1.GET("/tasks/:id", s.getTask)
+	v1.POST("/tasks/:id/start", s.startTask)
+	v1.POST("/tasks/:id/cancel", s.cancelTask)
+	v1.POST("/tasks/:id/resume", s.resumeTask)
+	v1.POST("/tasks/:id/archive", s.archiveTask)
+
+	v1.GET("/sessions", s.listSessions)
+	v1.GET("/sessions/:id", s.getSession)
+	v1.GET("/sessions/:id/output", s.sessionOutput)
+	v1.POST("/sessions/:id/input", s.sessionInput)
+	v1.POST("/sessions/:id/resize", s.sessionResize)
+
+	v1.GET("/events", s.listEvents)
+	v1.GET("/notifications", s.listNotifications)
+	v1.POST("/notifications/:id/read", s.readNotification)
+	v1.POST("/notifications/read-all", s.readAll)
+
+	v1.GET("/approvals", s.listApprovals)
+	v1.POST("/approvals/:id/approve", s.approve)
+	v1.POST("/approvals/:id/reject", s.reject)
+
+	v1.GET("/commands", s.listCommands)
+	v1.POST("/commands/parse", s.parseCommand)
+	v1.POST("/commands/execute", s.executeCommand)
+	v1.GET("/commands/history", s.commandHistory)
+
+	v1.GET("/usage", s.usageSummary)
+	v1.GET("/audit", s.auditLog)
+
+	if d.WebFS != nil {
+		static := http.FileServer(http.FS(d.WebFS))
+		r.NoRoute(func(c *gin.Context) {
+			if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+				c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+				return
+			}
+			static.ServeHTTP(c.Writer, c.Request)
+		})
+	}
+	return r
+}
+
+func (s *Server) securityHeaders(c *gin.Context) {
+	h := c.Writer.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' https: wss: http: ws:; style-src 'self'; script-src 'self'; img-src 'self' data:")
+	if s.d.Config.TLSEnabled() {
+		h.Set("Strict-Transport-Security", "max-age=31536000")
+	}
+	c.Next()
+}
+
+// cors only admits explicitly configured extra origins.
+func (s *Server) cors(c *gin.Context) {
+	origin := c.GetHeader("Origin")
+	if origin != "" && s.originAllowed(origin, c.Request.Host) {
+		h := c.Writer.Header()
+		h.Set("Access-Control-Allow-Origin", origin)
+		h.Set("Vary", "Origin")
+		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+		h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+	}
+	if c.Request.Method == http.MethodOptions {
+		c.AbortWithStatus(http.StatusNoContent)
+		return
+	}
+	c.Next()
+}
+
+func (s *Server) originAllowed(origin, host string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Host == host {
+		return true
+	}
+	for _, o := range s.d.Config.Server.AllowedOrigins {
+		if strings.EqualFold(strings.TrimRight(o, "/"), origin) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) accessLog(c *gin.Context) {
+	start := time.Now()
+	c.Next()
+	if c.Request.URL.Path == "/health" || strings.HasPrefix(c.Request.URL.Path, "/api/v1/sessions/") && c.Request.Method == http.MethodGet {
+		return
+	}
+	if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+		s.d.Log.Debug("http", "method", c.Request.Method, "path", c.Request.URL.Path, "status", c.Writer.Status(),
+			"remote", remoteIP(c.Request), "ms", time.Since(start).Milliseconds())
+	}
+}
+
+// auth requires a valid client token (Authorization: Bearer pat_...).
+func (s *Server) auth(c *gin.Context) {
+	h := c.GetHeader("Authorization")
+	token := strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
+	if h == "" || token == h {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "authentication required", "code": "auth_required"})
+		return
+	}
+	client, err := s.d.Tokens.Verify(token, remoteIP(c.Request))
+	if err != nil {
+		code := http.StatusUnauthorized
+		if !errors.Is(err, security.ErrUnauthorized) {
+			code = http.StatusTooManyRequests
+		}
+		s.d.Audit.Record(remoteIP(c.Request), "auth.failed", c.Request.URL.Path, err.Error())
+		c.AbortWithStatusJSON(code, gin.H{"error": err.Error(), "code": "auth_failed"})
+		return
+	}
+	c.Set(ctxClient, client.Name+"#"+client.ID[:8])
+	c.Next()
+}
+
+func (s *Server) loopbackOnly(c *gin.Context) {
+	ip := net.ParseIP(remoteIP(c.Request))
+	if ip == nil || !ip.IsLoopback() {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "hooks are only accepted from this host"})
+		return
+	}
+	c.Next()
+}
+
+// remoteIP uses the TCP peer address only (no proxy headers are trusted).
+func remoteIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func actor(c *gin.Context) string {
+	if v, ok := c.Get(ctxClient); ok {
+		return v.(string)
+	}
+	return "anonymous"
+}
+
+// fail maps domain errors to HTTP status codes.
+func fail(c *gin.Context, err error) {
+	code := http.StatusBadRequest
+	switch {
+	case errors.Is(err, task.ErrNotFound), errors.Is(err, approval.ErrNotFound):
+		code = http.StatusNotFound
+	case errors.Is(err, task.ErrInvalidState), errors.Is(err, approval.ErrDuplicate), errors.Is(err, approval.ErrMismatch), errors.Is(err, approval.ErrNotWaiting),
+		errors.Is(err, session.ErrClientAttached):
+		code = http.StatusConflict
+	case errors.Is(err, approval.ErrExpired):
+		code = http.StatusGone
+	case errors.Is(err, command.ErrUnknownCommand):
+		code = http.StatusNotFound
+	case errors.Is(err, command.ErrInvalidParams):
+		code = http.StatusUnprocessableEntity
+	case errors.Is(err, command.ErrConfirmation):
+		code = http.StatusPreconditionFailed
+	case errors.Is(err, task.ErrHookUnauthorized):
+		code = http.StatusUnauthorized
+	case errors.Is(err, agent.ErrUnsupported):
+		code = http.StatusNotImplemented
+	}
+	c.AbortWithStatusJSON(code, gin.H{"error": security.Redact(err.Error())})
+}

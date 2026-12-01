@@ -1,0 +1,714 @@
+// Agent Control Center — phone-first web client for hostd.
+// Talks only to the documented REST + WebSocket API. No third-party scripts.
+'use strict';
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const short = (id) => (id || '').slice(0, 8);
+const ago = (t) => {
+  if (!t) return '—';
+  const s = Math.max(0, (Date.now() - new Date(t).getTime()) / 1000);
+  if (s < 60) return `${Math.floor(s)}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return new Date(t).toLocaleDateString();
+};
+const fmtBytes = (b) => { if (!b) return '0'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return `${b.toFixed(1)} ${u[i]}`; };
+const applyWidths = (root) => $$('[data-w]', root).forEach((e) => { e.style.width = `${Math.min(100, Math.max(0, +e.dataset.w))}%`; });
+const applyLefts = (root) => $$('[data-l]', root).forEach((e) => { e.style.left = `${Math.min(100, Math.max(0, +e.dataset.l))}%`; });
+
+// ---------------------------------------------------------------- profiles
+// A connection profile describes how to reach a host through whatever network the
+// OS already provides (localhost, LAN, FortiClient VPN, Tailscale, SSH tunnel).
+const CONN_TYPES = ['Localhost', 'LAN', 'Corporate VPN (FortiClient)', 'Tailscale', 'SSH tunnel', 'Other'];
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { localStorage.setItem(k, JSON.stringify(v)); },
+};
+function profiles() {
+  let ps = store.get('profiles', null);
+  if (!ps) {
+    ps = [{ id: crypto.randomUUID(), name: 'This host', host: '', type: 'Localhost', protocol: location.protocol.replace(':', ''),
+      port: location.port || '', sshPort: 22, sshUser: '', authRef: 'token', tls: 'system trust store', timeout: 8, lastSuccess: null }];
+    store.set('profiles', ps);
+    store.set('activeProfile', ps[0].id);
+  }
+  return ps;
+}
+const activeProfile = () => profiles().find((p) => p.id === store.get('activeProfile')) || profiles()[0];
+const tokenKey = (p) => `token:${p.id}`;
+const cursorKey = (p) => `cursor:${p.id}`;
+function baseURL(p) {
+  if (!p.host) return '';
+  return `${p.protocol || 'https'}://${p.host}${p.port ? ':' + p.port : ''}`;
+}
+function wsURL(p) {
+  const b = baseURL(p);
+  if (!b) return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1/events/stream`;
+  return b.replace(/^http/, 'ws') + '/api/v1/events/stream';
+}
+
+class ApiError extends Error { constructor(msg, status, kind) { super(msg); this.status = status; this.kind = kind; } }
+
+async function api(path, opts = {}, profile = activeProfile()) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), (profile.timeout || 8) * 1000);
+  const headers = { 'Content-Type': 'application/json' };
+  const tok = localStorage.getItem(tokenKey(profile));
+  if (tok) headers.Authorization = `Bearer ${tok}`;
+  let res;
+  try {
+    res = await fetch(baseURL(profile) + path, { ...opts, headers, signal: ctl.signal, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  } catch (e) {
+    clearTimeout(timer);
+    if (e.name === 'AbortError') throw new ApiError(`Timed out after ${profile.timeout || 8}s — host unreachable or a firewall/VPN policy is dropping traffic`, 0, 'timeout');
+    const tlsHint = (profile.protocol === 'https') ? ' If the host uses HTTPS, its certificate may not be trusted by this device (certificate checks are never disabled).' : '';
+    throw new ApiError(`Cannot reach ${baseURL(profile) || location.host}: network error.${tlsHint} Check the address, that hostd listens there, and that your network (LAN/VPN/Tailscale) routes to it.`, 0, 'network');
+  }
+  clearTimeout(timer);
+  let data = null;
+  try { data = await res.json(); } catch { /* empty body */ }
+  if (!res.ok) {
+    const kind = res.status === 401 ? 'auth' : res.status === 429 ? 'locked' : 'http';
+    throw new ApiError((data && data.error) || `HTTP ${res.status}`, res.status, kind);
+  }
+  return data;
+}
+
+// ---------------------------------------------------------------- state
+const S = {
+  tab: 'work', taskFilter: 'active', inboxFilter: 'all', tasks: [], providers: [], repos: [],
+  session: null, termTimer: null, ctrl: false, follow: true, ws: null, wsBackoff: 1000, seen: new Set(),
+  unread: 0, chatPending: null,
+};
+
+function toast(msg, sev = 'info') {
+  const t = $('#toast');
+  t.textContent = msg; t.className = `toast ${sev}`;
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), 3800);
+}
+
+function setConn(state, label) {
+  $('#connDot').className = `dot ${state === 'on' ? 'dot-on' : state === 'wait' ? 'dot-wait' : 'dot-off'}`;
+  $('#profileName').textContent = label || activeProfile().name;
+}
+
+// ---------------------------------------------------------------- tabs
+const TITLES = { work: 'Work', terminal: 'Terminal', resources: 'Resources', chat: 'Chat', inbox: 'Inbox' };
+function showTab(tab) {
+  S.tab = tab;
+  $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${tab}`));
+  $$('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  $('#title').textContent = TITLES[tab];
+  stopTerm();
+  if (tab === 'work') loadTasks();
+  if (tab === 'terminal') loadSessions();
+  if (tab === 'resources') loadResources();
+  if (tab === 'chat') loadChatHints();
+  if (tab === 'inbox') loadInbox();
+}
+
+// ---------------------------------------------------------------- sheet
+function openSheet(title, html) {
+  $('#sheetTitle').textContent = title;
+  $('#sheetContent').innerHTML = html;
+  $('#sheet').classList.remove('hidden');
+  applyWidths($('#sheetContent')); applyLefts($('#sheetContent'));
+}
+const closeSheet = () => $('#sheet').classList.add('hidden');
+
+// ---------------------------------------------------------------- work
+async function loadTasks() {
+  try {
+    const q = S.taskFilter === 'active' ? '?active=1' : S.taskFilter === 'archived' ? '?archived=1' : '';
+    const data = await api('/api/v1/tasks' + q);
+    S.tasks = (data.tasks || []).filter((t) => S.taskFilter !== 'archived' || t.archived);
+    renderTasks();
+  } catch (e) { renderError('#taskList', e); }
+}
+function renderError(sel, e) {
+  const authHint = e.kind === 'auth' ? '<p>Open the connection profile and paste a client token.</p>' : '';
+  $(sel).innerHTML = `<div class="empty">${esc(e.message)}${authHint}<p><button class="btn" data-act="profiles">Connection profiles</button></p></div>`;
+}
+function renderTasks() {
+  if (!S.tasks.length) {
+    $('#taskList').innerHTML = `<div class="empty">No ${S.taskFilter === 'all' ? '' : S.taskFilter} tasks.<br>Create one with “+ Task”.</div>`;
+    return;
+  }
+  $('#taskList').innerHTML = S.tasks.map((t) => `
+    <div class="card task" data-task="${esc(t.id)}">
+      <div class="row1"><div class="title">${esc(t.title)}</div><span class="status st-${esc(t.status)}">${esc(t.status.replace(/_/g, ' '))}</span></div>
+      <div class="meta">${esc(t.provider)} · ${esc(t.category.replace('_', ' '))} · ${esc(t.mode)} · #${short(t.id)}</div>
+      <div class="meta">${esc(t.worktree_path || t.working_dir)}${t.branch ? ' · ⎇ ' + esc(t.branch) : ''}</div>
+      <div class="meta">${t.status_reason ? esc(t.status_reason) + ' · ' : ''}active ${ago(t.last_activity_at)}</div>
+    </div>`).join('');
+}
+
+async function openTask(id) {
+  let d;
+  try { d = await api(`/api/v1/tasks/${id}`); } catch (e) { toast(e.message, 'error'); return; }
+  const t = d.task;
+  const live = d.session && d.session.alive;
+  const pending = (d.approvals || []).filter((a) => a.status === 'pending');
+  let output = '';
+  if (t.session_id) {
+    try { output = (await api(`/api/v1/sessions/${t.session_id}/output?lines=60`)).output; } catch { output = ''; }
+  }
+  const usage = (d.usage || []).map((u) => `${u.input_tokens} in / ${u.output_tokens} out tokens${u.cost_usd != null ? ` · $${u.cost_usd.toFixed(4)}` : ''} <span class="meta">(${esc(u.source)})</span>`).join('<br>') || '<span class="meta">Not reported by the provider</span>';
+  const ended = ['COMPLETED', 'FAILED', 'CANCELLED'].includes(t.status);
+  openSheet(t.title, `
+    <span class="status st-${esc(t.status)}">${esc(t.status.replace(/_/g, ' '))}</span>
+    ${t.status_reason ? `<div class="meta">${esc(t.status_reason)}</div>` : ''}
+    <div class="actions">
+      ${t.status === 'CREATED' ? `<button class="btn primary" data-act="start" data-id="${t.id}">Start</button>` : ''}
+      ${!ended ? `<button class="btn danger" data-act="cancel" data-id="${t.id}">Cancel</button>` : ''}
+      ${ended && t.provider_session_id ? `<button class="btn" data-act="resume" data-id="${t.id}">Resume session</button>` : ''}
+      ${t.session_id ? `<button class="btn" data-act="openterm" data-session="${t.session_id}">Open terminal</button>` : ''}
+      ${ended && !t.archived ? `<button class="btn" data-act="archive" data-id="${t.id}">Archive</button>` : ''}
+    </div>
+    ${pending.map((a) => approvalCard(a)).join('')}
+    <dl class="kv card">
+      <dt>Task ID</dt><dd class="mono">${esc(t.id)}</dd>
+      <dt>Agent</dt><dd>${esc(t.provider)} (${esc(t.mode)})</dd>
+      <dt>Category</dt><dd>${esc(t.category)}</dd>
+      <dt>Directory</dt><dd class="mono">${esc(t.working_dir)}</dd>
+      <dt>Branch</dt><dd>${esc(t.branch || '—')}${t.worktree_path ? ' (isolated worktree)' : ''}</dd>
+      <dt>Session</dt><dd class="mono">${esc(t.session_id ? short(t.session_id) : '—')} ${d.session ? (live ? '· live' : d.session.exists ? '· agent exited' : '· ended') : ''}</dd>
+      <dt>Provider session</dt><dd class="mono">${esc(t.provider_session_id || '—')}</dd>
+      <dt>Created</dt><dd>${new Date(t.created_at).toLocaleString()}</dd>
+      <dt>Last activity</dt><dd>${ago(t.last_activity_at)}</dd>
+      <dt>Progress</dt><dd>${t.progress != null ? Math.round(t.progress * 100) + '%' : '<span class="meta">not reported</span>'}</dd>
+      <dt>Usage</dt><dd>${usage}</dd>
+    </dl>
+    ${d.session ? `<div class="meta">SSH: <code>${esc(d.session.attach_command)}</code></div>` : ''}
+    ${t.description ? `<h3>Description</h3><div class="card">${esc(t.description)}</div>` : ''}
+    ${output ? `<h3>Latest output</h3><div class="output">${ansiToHtml(output.trimEnd().split('\n').slice(-40).join('\n'))}</div>` : ''}
+    <h3>Timeline</h3>
+    <div class="timeline">${(d.events || []).slice(-30).reverse().map((e) => `<div>${new Date(e.created_at).toLocaleTimeString()} · ${esc(e.message || e.type)}</div>`).join('') || '—'}</div>
+  `);
+}
+
+function approvalCard(a) {
+  return `<div class="card">
+    <h3>Approval needed · risk ${esc(a.risk_level)}</h3>
+    <div><b>${esc(a.action)}</b>: <code>${esc(a.target)}</code></div>
+    ${a.reason ? `<div class="meta">${esc(a.reason)}</div>` : ''}
+    <div class="meta">Expires ${new Date(a.expires_at).toLocaleTimeString()}</div>
+    <div class="actions">
+      <button class="btn ok" data-act="approve" data-id="${a.id}" data-task="${a.task_id}">Approve</button>
+      <button class="btn danger" data-act="reject" data-id="${a.id}" data-task="${a.task_id}">Reject</button>
+    </div></div>`;
+}
+
+async function newTaskForm() {
+  try {
+    const [p, r] = await Promise.all([api('/api/v1/providers'), api('/api/v1/repositories')]);
+    S.providers = p; S.repos = r.repositories || [];
+    S.roots = r.allowed_roots || [];
+  } catch (e) { toast(e.message, 'error'); return; }
+  const cats = ['coding', 'code_review', 'testing', 'debugging', 'research', 'design', 'documentation', 'operations'];
+  openSheet('New task', `
+    <form id="taskForm">
+      <div class="field"><label>Title</label><input name="title" required maxlength="200" placeholder="Fix flaky login test"></div>
+      <div class="field"><label>Description / instructions</label><textarea name="description" placeholder="What should the agent do?"></textarea></div>
+      <div class="row">
+        <div class="field"><label>Agent</label><select name="provider">${S.providers.map((x) => `<option value="${esc(x.provider)}" ${x.available ? '' : 'disabled'}>${esc(x.display_name)}${x.available ? '' : ' (not installed)'}</option>`).join('')}</select></div>
+        <div class="field"><label>Category</label><select name="category">${cats.map((c) => `<option value="${c}">${c.replace('_', ' ')}</option>`).join('')}</select></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>Repository</label><select name="repository_id"><option value="">— use a directory —</option>${S.repos.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Mode</label><select name="mode"><option value="interactive">interactive (terminal)</option><option value="headless">headless (structured)</option></select></div>
+      </div>
+      <div class="field"><label>Working directory (inside an allowed root)</label><input name="working_dir" placeholder="${esc(S.roots[0] || '/path/to/repo')}"></div>
+      <div class="field"><label>Isolation</label><select name="isolation"><option value="auto">auto — git worktree when the repo is busy</option><option value="worktree">always a new git worktree</option><option value="none">none</option></select></div>
+      <label class="check"><input type="checkbox" name="start" checked> Start immediately</label>
+      <div class="actions"><button class="btn primary">Create task</button><button type="button" class="btn" data-act="addrepo">Register repository…</button></div>
+      <div class="meta">Allowed roots: ${S.roots.length ? S.roots.map(esc).join(', ') : 'none configured (set workspace.allowed_repository_paths)'}</div>
+    </form>`);
+  const first = S.providers.find((x) => x.available);
+  if (first) $('#taskForm [name=provider]').value = first.provider;
+}
+
+async function submitTask(form) {
+  const f = new FormData(form);
+  const body = Object.fromEntries(f.entries());
+  body.start = f.get('start') === 'on';
+  try {
+    const t = await api('/api/v1/tasks', { method: 'POST', body });
+    closeSheet(); toast(`Task ${short(t.id)} ${t.status.toLowerCase()}`);
+    S.taskFilter = 'active'; $$('#taskFilter button').forEach((b) => b.classList.toggle('on', b.dataset.f === 'active'));
+    loadTasks();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+function addRepoForm() {
+  openSheet('Register repository', `
+    <form id="repoForm">
+      <div class="field"><label>Path to a git repository</label><input name="path" required placeholder="${esc((S.roots || [])[0] || '/path/to/repo')}"></div>
+      <div class="field"><label>Name (optional)</label><input name="name" placeholder="api-server"></div>
+      <div class="actions"><button class="btn primary">Register</button></div>
+    </form>`);
+}
+
+// ---------------------------------------------------------------- terminal
+async function loadSessions(selectId) {
+  let sessions = [];
+  try {
+    const [s, t] = await Promise.all([api('/api/v1/sessions'), api('/api/v1/tasks?archived=1')]);
+    const titles = Object.fromEntries((t.tasks || []).map((x) => [x.id, x.title]));
+    sessions = (s.sessions || []).map((x) => ({ ...x, title: titles[x.task_id] || short(x.task_id) }));
+  } catch (e) { $('#term').textContent = e.message; setTermStatus('Host unreachable', 'err'); return; }
+  const pick = $('#sessionPick');
+  pick.innerHTML = sessions.length ? sessions.map((x) => `<option value="${esc(x.id)}">${esc(x.title)} · ${esc(x.state)} · ${esc(x.tmux_session)}</option>`).join('') : '<option value="">No sessions yet</option>';
+  const want = selectId || S.session;
+  if (want && sessions.some((x) => x.id === want)) pick.value = want;
+  S.session = pick.value || null;
+  $('#sshInfo').classList.add('hidden');
+  if (S.session) startTerm(); else { $('#term').textContent = 'Start a task to get a terminal session.'; setTermStatus('No session', ''); }
+}
+function setTermStatus(text, cls) { const p = $('#termStatus'); p.textContent = text; p.className = `pill ${cls || ''}`; }
+function stopTerm() { clearInterval(S.termTimer); S.termTimer = null; }
+// Opening a session fits it to this screen, so a phone does not get a 120-column
+// pane cut off on the right. The host refuses while a laptop/SSH client is attached.
+function startTerm() { stopTerm(); fitTerm(true); refreshTerm(true); S.termTimer = setInterval(() => refreshTerm(false), 1000); }
+async function refreshTerm(first) {
+  if (!S.session || S.tab !== 'terminal') return;
+  const term = $('#term');
+  try {
+    const d = await api(`/api/v1/sessions/${S.session}/output?ansi=1&lines=1000`);
+    const atBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 30;
+    const html = ansiToHtml(d.output.replace(/\n+$/, ''));
+    if (term._last !== html) { term.innerHTML = html; term._last = html; }
+    if (first || (S.follow && atBottom)) term.scrollTop = term.scrollHeight;
+    if (d.live) {
+      const st = await api(`/api/v1/sessions/${S.session}`).catch(() => null);
+      if (st && st.alive) setTermStatus('● Live (session persists when you leave)', 'live');
+      else setTermStatus('Agent exited · last output', 'ended');
+    } else setTermStatus('Session ended · showing saved output', 'ended');
+  } catch (e) {
+    setTermStatus(e.kind === 'network' || e.kind === 'timeout' ? 'Disconnected · retrying' : e.message, 'err');
+  }
+}
+async function sendTerm(text, keys) {
+  if (!S.session) return;
+  try { await api(`/api/v1/sessions/${S.session}/input`, { method: 'POST', body: { text, keys } }); setTimeout(() => refreshTerm(false), 150); }
+  catch (e) { toast(e.message, 'error'); }
+}
+// quiet: automatic fit on open; stays silent when the host declines (another device
+// attached, or the session has ended).
+async function fitTerm(quiet = false) {
+  if (!S.session) return;
+  const term = $('#term');
+  const probe = document.createElement('span'); probe.textContent = 'M'.repeat(10); term.appendChild(probe);
+  const cw = probe.getBoundingClientRect().width / 10; const ch = probe.getBoundingClientRect().height || 16; probe.remove();
+  const cols = Math.max(20, Math.floor((term.clientWidth - 20) / cw)); const rows = Math.max(5, Math.floor((term.clientHeight - 20) / ch));
+  try {
+    await api(`/api/v1/sessions/${S.session}/resize`, { method: 'POST', body: { cols, rows } });
+    if (!quiet) toast(`Resized to ${cols}×${rows}`);
+    setTimeout(() => refreshTerm(false), 300);
+  } catch (e) {
+    if (!quiet) toast(e.message, e.status === 409 ? 'info' : 'error');
+  }
+}
+async function showSSH() {
+  const box = $('#sshInfo');
+  try {
+    const [info, sess] = await Promise.all([api('/api/v1/host/ssh'), api(`/api/v1/sessions/${S.session}`)]);
+    const p = activeProfile();
+    const host = p.host || location.hostname;
+    const user = p.sshUser || info.username;
+    const cmd = `ssh -t -p ${p.sshPort || info.port} ${user}@${host} ${sess.attach_command}`;
+    box.innerHTML = `<h3>Attach with any SSH app</h3>
+      <div class="mono">${esc(cmd)}</div>
+      <p class="meta">Uses your SSH key; the session keeps running when you disconnect (detach with Ctrl+B then D).</p>
+      <h3>Host key fingerprints — compare on first connect</h3>
+      ${(info.host_key_fingerprints || []).map((f) => `<div class="mono">${esc(f)}</div>`).join('') || '<div class="meta">No readable host keys (is Remote Login / sshd enabled?)</div>'}
+      <p class="meta">${esc(info.note)}</p>
+      <button class="btn small" data-act="copytext" data-text="${esc(cmd)}">Copy command</button>`;
+    box.classList.remove('hidden');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+// Minimal SGR renderer: colours (16 + bright), bold/dim/italic/underline, reset.
+function ansiToHtml(text) {
+  let out = ''; let open = false; let cls = new Set();
+  const re = /\x1b\[([0-9;?]*)([A-Za-z])|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]|\x1b[=>]/g;
+  let last = 0; let m;
+  const flush = (s) => { if (s) out += esc(s); };
+  while ((m = re.exec(text))) {
+    flush(text.slice(last, m.index)); last = re.lastIndex;
+    if (m[2] !== 'm') continue;
+    const codes = (m[1] || '0').split(';').map((x) => parseInt(x || '0', 10));
+    for (let i = 0; i < codes.length; i++) {
+      const c = codes[i];
+      if (c === 0) cls = new Set();
+      else if (c === 1) cls.add('a-b'); else if (c === 2) cls.add('a-d'); else if (c === 3) cls.add('a-i'); else if (c === 4) cls.add('a-u');
+      else if (c === 22) { cls.delete('a-b'); cls.delete('a-d'); } else if (c === 23) cls.delete('a-i'); else if (c === 24) cls.delete('a-u');
+      else if ((c >= 30 && c <= 37) || (c >= 90 && c <= 97)) { [...cls].filter((k) => k.startsWith('f')).forEach((k) => cls.delete(k)); cls.add('f' + c); }
+      else if (c === 39) [...cls].filter((k) => k.startsWith('f')).forEach((k) => cls.delete(k));
+      else if ((c >= 40 && c <= 47) || (c >= 100 && c <= 107)) { [...cls].filter((k) => k.startsWith('b') && k !== 'a-b').forEach((k) => cls.delete(k)); cls.add('b' + c); }
+      else if (c === 49) [...cls].filter((k) => /^b\d/.test(k)).forEach((k) => cls.delete(k));
+      else if (c === 38 || c === 48) { i += codes[i + 1] === 5 ? 2 : 4; } // 256/true colour: skipped
+    }
+    if (open) { out += '</span>'; open = false; }
+    if (cls.size) { out += `<span class="${[...cls].join(' ')}">`; open = true; }
+  }
+  flush(text.slice(last));
+  if (open) out += '</span>';
+  return out;
+}
+
+// ---------------------------------------------------------------- resources
+async function loadResources() {
+  try {
+    const [st, rs] = await Promise.all([api('/api/v1/host/status'), api('/api/v1/host/resources?hours=1')]);
+    const c = rs.current;
+    const hbAge = (Date.now() - new Date(st.last_heartbeat).getTime()) / 1000;
+    $('#hostCard').innerHTML = `<h3>${esc(st.hostname)} <span class="pill ${hbAge < 60 ? 'live' : 'ended'}">${hbAge < 60 ? 'online' : 'stale'}</span></h3>
+      <dl class="kv"><dt>Last heartbeat</dt><dd>${ago(st.last_heartbeat)}</dd>
+      <dt>Uptime</dt><dd>${Math.floor(st.uptime_seconds / 3600)}h ${Math.floor(st.uptime_seconds % 3600 / 60)}m</dd>
+      <dt>Agent sessions</dt><dd>${st.active_sessions} live</dd>
+      <dt>Running tasks</dt><dd>${st.running_tasks} / ${st.max_concurrent_tasks} slots</dd>
+      <dt>Pending approvals</dt><dd>${st.pending_approvals}</dd>
+      <dt>tmux</dt><dd>${st.tmux.available ? esc(st.tmux.version) : '<span class="bad">not installed</span>'}</dd>
+      <dt>Listening</dt><dd>${esc(st.bind_address)}${st.tls ? ' · TLS' : ''}${st.loopback_only ? ' · localhost only' : ''}</dd>
+      <dt>Platform</dt><dd>${esc(c.os)}/${esc(c.arch)} · ${c.cpu_cores} cores</dd></dl>`;
+    const g = (name, val, th, detail) => `<div class="gauge"><div class="lbl"><span>${name}</span><span>${val.toFixed(1)}% ${detail ? '· ' + detail : ''}</span></div>
+      <div class="bar"><i class="${val >= th && th > 0 ? 'hot' : val >= th * 0.8 ? 'warn' : ''}" data-w="${val}"></i>${th > 0 ? `<b data-l="${th}"></b>` : ''}</div></div>`;
+    $('#gauges').innerHTML = `<h3>Host resources</h3>
+      ${g('CPU', c.cpu_percent, c.thresholds.cpu_percent, `load ${c.load1.toFixed(2)}`)}
+      ${g('Memory', c.mem_percent, c.thresholds.memory_percent, `${fmtBytes(c.mem_used_bytes)} / ${fmtBytes(c.mem_total_bytes)}`)}
+      ${g('Disk', c.disk_percent, c.thresholds.disk_percent, `${fmtBytes(c.disk_used_bytes)} / ${fmtBytes(c.disk_total_bytes)}`)}
+      ${spark(rs.history || [])}
+      <div class="meta">Last hour · CPU (blue) and memory (purple)</div>`;
+    applyWidths($('#gauges')); applyLefts($('#gauges'));
+    const u = rs.usage || [];
+    $('#usageCard').innerHTML = `<h3>Agent usage (provider-reported)</h3>${u.length ? `<table><tr><th>Agent</th><th>Tasks</th><th>Tokens in/out</th><th>Cost</th></tr>
+      ${u.map((x) => `<tr><td>${esc(x.provider)}</td><td>${x.tasks}</td><td>${x.input_tokens.toLocaleString()} / ${x.output_tokens.toLocaleString()}</td>
+      <td>${x.reported_cost_usd != null ? '$' + x.reported_cost_usd.toFixed(4) + (x.cost_complete ? '' : ' (partial)') : '<span class="meta">not reported</span>'}</td></tr>`).join('')}</table>`
+      : '<div class="meta">No usage reported yet. Costs are never estimated.</div>'}`;
+    $('#thresholdCard').innerHTML = `<h3>Alert thresholds</h3>
+      <form id="thForm" class="row">
+        <div class="field"><label>CPU %</label><input name="cpu_percent" type="number" min="0" max="100" value="${c.thresholds.cpu_percent}"></div>
+        <div class="field"><label>Memory %</label><input name="memory_percent" type="number" min="0" max="100" value="${c.thresholds.memory_percent}"></div>
+        <div class="field"><label>Disk %</label><input name="disk_percent" type="number" min="0" max="100" value="${c.thresholds.disk_percent}"></div>
+        <div class="actions"><button class="btn">Save</button></div>
+      </form><div class="meta">Crossing a threshold adds an Inbox notification (0 disables).</div>`;
+  } catch (e) { renderError('#hostCard', e); }
+}
+function spark(hist) {
+  if (hist.length < 2) return '<div class="meta">Collecting history…</div>';
+  const w = 300; const h = 60;
+  const line = (key) => hist.map((p, i) => `${(i / (hist.length - 1) * w).toFixed(1)},${(h - p[key] / 100 * h).toFixed(1)}`).join(' ');
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline fill="none" stroke="#5b8cff" stroke-width="2" points="${line('cpu_percent')}"/><polyline fill="none" stroke="#a57cff" stroke-width="2" points="${line('mem_percent')}"/></svg>`;
+}
+
+// ---------------------------------------------------------------- chat
+function chatMsg(who, html) {
+  const d = document.createElement('div'); d.className = `msg ${who}`; d.innerHTML = html;
+  $('#chatLog').appendChild(d); d.scrollIntoView({ block: 'end' }); return d;
+}
+async function loadChatHints() {
+  if ($('#chatHints').childElementCount) return;
+  try {
+    const d = await api('/api/v1/commands');
+    $('#chatHints').innerHTML = d.commands.flatMap((c) => c.examples.slice(0, 1)).map((x) => `<button data-hint="${esc(x)}">${esc(x)}</button>`).join('');
+    if (!$('#chatLog').childElementCount) chatMsg('bot', 'Hi — ask about tasks, the host or usage in English or Tiếng Việt. Actions that change something always ask you to confirm.');
+  } catch { /* shown when sending */ }
+}
+async function sendChat(text) {
+  chatMsg('me', esc(text));
+  try {
+    const intent = await api('/api/v1/commands/parse', { method: 'POST', body: { text } });
+    if (!intent.command) {
+      chatMsg('bot', intent.language === 'vi' ? 'Mình chưa hiểu yêu cầu. Thử: “danh sách task”, “tình trạng máy chủ”, “hủy task 1a2b3c4d”.' : 'I did not recognise a command. Try “list tasks”, “host status”, “cancel task 1a2b3c4d”.');
+      return;
+    }
+    await runCommand({ command: intent.command, args: intent.args, language: intent.language, input: text });
+  } catch (e) { chatMsg('bot', esc(e.message)); }
+}
+async function runCommand(req) {
+  try {
+    const r = await api('/api/v1/commands/execute', { method: 'POST', body: req });
+    const argStr = Object.entries(r.args || {}).map(([k, v]) => `${k}=${v}`).join(' ');
+    let acts = '';
+    if (r.needs_confirmation) {
+      S.chatPending = { ...req, confirm_token: r.confirm_token };
+      acts = `<div class="acts"><button class="btn small ok" data-act="confirm">Confirm</button><button class="btn small" data-act="dismiss">Cancel</button></div>`;
+    }
+    if (r.navigate) acts += `<div class="acts"><button class="btn small" data-act="nav" data-tab="${esc(r.navigate.tab)}" data-task="${esc(r.navigate.task_id || '')}" data-session="${esc(r.navigate.session_id || '')}">Open ${esc(r.navigate.tab)}</button></div>`;
+    chatMsg('bot', `<span class="cmd">→ ${esc(r.command)} ${esc(argStr)}</span><br>${esc(r.text)}${acts}`);
+  } catch (e) { chatMsg('bot', `<span class="cmd">→ ${esc(req.command)}</span><br>${esc(e.message)}`); }
+}
+
+// ---------------------------------------------------------------- inbox
+async function loadInbox() {
+  try {
+    const q = S.inboxFilter === 'unread' ? '?unread=1&limit=200' : '?limit=200';
+    const d = await api('/api/v1/notifications' + q);
+    let ns = d.notifications || [];
+    if (S.inboxFilter === 'approvals') ns = ns.filter((n) => n.type.includes('permission') || n.type.includes('approval'));
+    if (S.inboxFilter === 'problems') ns = ns.filter((n) => n.severity !== 'info');
+    setUnread(d.unread);
+    const pend = new Set(((await api('/api/v1/approvals?status=pending')).approvals || []).map((a) => a.id));
+    $('#inboxList').innerHTML = ns.length ? ns.map((n) => {
+      const acts = JSON.parse(n.actions || '[]').filter((a) => (a.id !== 'approve' && a.id !== 'reject') || pend.has(n.approval_id));
+      return `<div class="card note ${n.read_at ? '' : 'unread'}" data-note="${esc(n.id)}">
+        <div class="sev ${esc(n.severity)}"></div>
+        <div class="body"><div class="msgtext">${esc(n.message)}</div>
+        <div class="meta">${esc(n.type)} · ${esc(n.source)} · ${ago(n.created_at)}${n.task_id ? ' · #' + short(n.task_id) : ''}</div>
+        ${acts.length ? `<div class="acts">${acts.map((a) => `<button class="btn small ${a.id === 'approve' ? 'ok' : a.id === 'reject' ? 'danger' : ''}" data-nact="${esc(a.id)}" data-note="${esc(n.id)}" data-task="${esc(n.task_id)}" data-session="${esc(n.session_id)}" data-approval="${esc(n.approval_id)}">${esc(a.label)}</button>`).join('')}</div>` : ''}
+        </div></div>`;
+    }).join('') : '<div class="empty">Nothing here.</div>';
+  } catch (e) { renderError('#inboxList', e); }
+}
+function setUnread(n) {
+  S.unread = n; const b = $('#inboxBadge');
+  b.textContent = n > 99 ? '99+' : n; b.classList.toggle('hidden', !n);
+}
+async function decide(id, taskId, approve) {
+  try {
+    await api(`/api/v1/approvals/${id}/${approve ? 'approve' : 'reject'}`, { method: 'POST', body: { task_id: taskId } });
+    toast(approve ? 'Approved — delivered to the agent' : 'Rejected — delivered to the agent');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+// ---------------------------------------------------------------- events
+function connectEvents() {
+  const p = activeProfile();
+  const tok = localStorage.getItem(tokenKey(p));
+  if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
+  if (!tok) { setConn('off', `${p.name} · no token`); return; }
+  setConn('wait', `${p.name} · connecting`);
+  let ws;
+  try { ws = new WebSocket(wsURL(p)); } catch { scheduleReconnect(); return; }
+  S.ws = ws;
+  ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: tok, since: store.get(cursorKey(p), 0) }));
+  ws.onmessage = (m) => {
+    let msg; try { msg = JSON.parse(m.data); } catch { return; }
+    if (msg.type === 'hello') { S.wsBackoff = 1000; setConn('on', p.name); markSuccess(p); refreshUnread(); }
+    else if (msg.type === 'error') { setConn('off', `${p.name} · ${msg.error}`); ws.onclose = null; ws.close(); }
+    else if (msg.type === 'event') onEvent(msg.event, ws, p);
+    else if (msg.type === 'heartbeat') setConn('on', p.name);
+  };
+  ws.onclose = () => { setConn('off', `${p.name} · reconnecting`); scheduleReconnect(); };
+}
+function scheduleReconnect() {
+  clearTimeout(S.reconnect);
+  S.reconnect = setTimeout(connectEvents, S.wsBackoff);
+  S.wsBackoff = Math.min(S.wsBackoff * 2, 30000);
+}
+function markSuccess(p) {
+  const ps = profiles(); const x = ps.find((q) => q.id === p.id);
+  if (x) { x.lastSuccess = new Date().toISOString(); store.set('profiles', ps); }
+}
+let refreshTimer = null;
+function onEvent(ev, ws, p) {
+  const cur = store.get(cursorKey(p), 0);
+  if (ev.seq <= cur || S.seen.has(ev.id)) return; // duplicate (replay overlap)
+  S.seen.add(ev.id);
+  store.set(cursorKey(p), ev.seq);
+  ws.send(JSON.stringify({ type: 'ack', seq: ev.seq }));
+  const live = Date.now() - new Date(ev.created_at).getTime() < 60000;
+  if (live && (ev.severity !== 'info' || ['agent.completed', 'agent.waiting_for_input'].includes(ev.type))) {
+    toast(ev.message, ev.severity);
+    if (document.hidden && 'Notification' in window && Notification.permission === 'granted') new Notification('Agent Control Center', { body: ev.message });
+  }
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => {
+    refreshUnread();
+    if (S.tab === 'work') loadTasks();
+    if (S.tab === 'inbox') loadInbox();
+    if (S.tab === 'terminal' && ev.type.startsWith('agent.started')) loadSessions(S.session);
+  }, 300);
+}
+async function refreshUnread() { try { setUnread((await api('/api/v1/notifications?unread=1&limit=1')).unread); } catch { /* offline */ } }
+
+// ---------------------------------------------------------------- profile UI
+function profilesSheet() {
+  const ps = profiles(); const act = activeProfile();
+  openSheet('Connection profiles', `
+    <p class="meta">Profiles use your device's existing network: localhost, Wi-Fi/LAN, a corporate VPN such as FortiClient, Tailscale, or an SSH tunnel. This app never configures VPNs.</p>
+    ${ps.map((p) => `<div class="card">
+      <div class="row1 task"><b>${esc(p.name)}</b> ${p.id === act.id ? '<span class="pill live">active</span>' : ''}</div>
+      <div class="meta">${esc(p.type)} · ${esc(baseURL(p) || 'this page’s host')} · SSH ${esc(p.sshUser || '(account user)')}@:${esc(p.sshPort)} · last success ${ago(p.lastSuccess)}</div>
+      <div class="meta">Token: ${localStorage.getItem(tokenKey(p)) ? 'stored on this device' : '<span class="bad">missing</span>'}</div>
+      <div class="actions">
+        ${p.id !== act.id ? `<button class="btn small" data-act="useprofile" data-id="${p.id}">Use</button>` : ''}
+        <button class="btn small" data-act="testprofile" data-id="${p.id}">Test connection</button>
+        <button class="btn small" data-act="editprofile" data-id="${p.id}">Edit</button>
+        ${ps.length > 1 ? `<button class="btn small danger" data-act="delprofile" data-id="${p.id}">Delete</button>` : ''}
+      </div><ul class="diag" id="diag-${p.id}"></ul></div>`).join('')}
+    <div class="actions"><button class="btn primary" data-act="editprofile" data-id="">+ New profile</button>
+    ${'Notification' in window && Notification.permission === 'default' ? '<button class="btn" data-act="notifperm">Enable alerts</button>' : ''}</div>
+    <p class="meta">Alerts arrive only while this app is open and connected. Phones suspend background pages; reopening the app fetches everything you missed.</p>`);
+}
+function editProfile(id) {
+  const p = profiles().find((x) => x.id === id) || { id: '', name: '', host: '', type: 'LAN', protocol: 'https', port: '8080', sshPort: 22, sshUser: '', authRef: 'token', tls: 'system trust store', timeout: 8 };
+  openSheet(id ? 'Edit profile' : 'New profile', `
+    <form id="profileForm" data-id="${esc(p.id)}">
+      <div class="field"><label>Display name</label><input name="name" required value="${esc(p.name)}" placeholder="Company FortiClient VPN"></div>
+      <div class="field"><label>Connection type (label only)</label><select name="type">${CONN_TYPES.map((t) => `<option ${t === p.type ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
+      <div class="row">
+        <div class="field"><label>Host / IP (blank = this page’s host)</label><input name="host" value="${esc(p.host)}" placeholder="10.20.30.40 or devbox.tailnet.ts.net"></div>
+        <div class="field"><label>Protocol</label><select name="protocol"><option ${p.protocol === 'https' ? 'selected' : ''}>https</option><option ${p.protocol === 'http' ? 'selected' : ''}>http</option></select></div>
+        <div class="field"><label>Backend port</label><input name="port" value="${esc(p.port)}" inputmode="numeric"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>SSH port</label><input name="sshPort" value="${esc(p.sshPort)}" inputmode="numeric"></div>
+        <div class="field"><label>SSH username</label><input name="sshUser" value="${esc(p.sshUser)}" autocapitalize="off"></div>
+        <div class="field"><label>Timeout (s)</label><input name="timeout" value="${esc(p.timeout)}" inputmode="numeric"></div>
+      </div>
+      <div class="field"><label>Client token (from hostd token create)</label><input name="token" type="password" autocomplete="off" placeholder="${localStorage.getItem(tokenKey(p)) ? 'stored — leave blank to keep' : 'pat_…'}"></div>
+      <p class="meta">TLS: certificates are verified by this device's trust store and never bypassed. Use http only for localhost or through an SSH tunnel.</p>
+      <div class="actions"><button class="btn primary">Save</button></div>
+    </form>`);
+}
+function saveProfile(form) {
+  const f = Object.fromEntries(new FormData(form).entries());
+  const ps = profiles(); let p = ps.find((x) => x.id === form.dataset.id);
+  if (!p) { p = { id: crypto.randomUUID(), authRef: 'token', tls: 'system trust store', lastSuccess: null }; ps.push(p); }
+  Object.assign(p, { name: f.name.trim(), type: f.type, host: f.host.trim(), protocol: f.protocol, port: f.port.trim(),
+    sshPort: parseInt(f.sshPort, 10) || 22, sshUser: f.sshUser.trim(), timeout: Math.min(60, Math.max(2, parseInt(f.timeout, 10) || 8)) });
+  if (f.token && f.token.trim()) localStorage.setItem(tokenKey(p), f.token.trim());
+  store.set('profiles', ps);
+  if (!store.get('activeProfile') || ps.length === 1) store.set('activeProfile', p.id);
+  if (p.id === activeProfile().id) { connectEvents(); showTab(S.tab); }
+  profilesSheet();
+}
+async function testProfile(id) {
+  const p = profiles().find((x) => x.id === id); const ul = $(`#diag-${id}`);
+  const line = (ok, name, detail) => { ul.insertAdjacentHTML('beforeend', `<li><span class="${ok === true ? 'ok' : ok === false ? 'bad' : 'na'}">${ok === true ? '✓' : ok === false ? '✗' : '–'}</span> <b>${esc(name)}</b> — ${esc(detail)}</li>`); };
+  ul.innerHTML = '';
+  const t0 = performance.now();
+  try {
+    const h = await fetch(baseURL(p) + '/health', { signal: AbortSignal.timeout((p.timeout || 8) * 1000) });
+    line(true, 'Host reachable', `${Math.round(performance.now() - t0)} ms`);
+    const hd = await h.json();
+    line(hd.status === 'ok', 'Backend available', `hostd ${hd.version}`);
+  } catch (e) {
+    line(false, 'Host reachable', e.name === 'TimeoutError' ? `no answer in ${p.timeout}s — check the address, VPN/Tailscale connection, and whether corporate policy allows this port` : `network error — address wrong, hostd not listening there, CORS origin not allowed, or the TLS certificate is not trusted`);
+    line(null, 'Backend / Auth / WebSocket / SSH', 'skipped'); return;
+  }
+  try { await api('/api/v1/auth/check', {}, p); line(true, 'Authentication', 'token accepted'); }
+  catch (e) { line(false, 'Authentication', e.kind === 'auth' ? 'token rejected or missing' : e.message); }
+  await new Promise((resolve) => {
+    let ws; const done = (ok, d) => { line(ok, 'WebSocket', d); try { ws.close(); } catch { /* ignore */ } resolve(); };
+    try { ws = new WebSocket(wsURL(p)); } catch (e) { done(false, e.message); return; }
+    const t = setTimeout(() => done(false, 'no response (proxy or firewall may block WebSockets)'), (p.timeout || 8) * 1000);
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: localStorage.getItem(tokenKey(p)) || '', since: 1e15 }));
+    ws.onmessage = (m) => { clearTimeout(t); const d = JSON.parse(m.data); done(d.type === 'hello', d.type === 'hello' ? 'authenticated stream open' : d.error); };
+    ws.onerror = () => { clearTimeout(t); done(false, 'connection failed'); };
+  });
+  try {
+    const s = await api('/api/v1/host/ssh', {}, p);
+    line(null, 'SSH', `browsers cannot open SSH; in your SSH app connect to port ${p.sshPort || s.port} and verify fingerprint ${(s.host_key_fingerprints || [])[0] || '(none readable)'}`);
+  } catch (e) { line(false, 'SSH info', e.message); }
+}
+
+// ---------------------------------------------------------------- wiring
+document.addEventListener('click', async (e) => {
+  const tab = e.target.closest('#tabbar button'); if (tab) { showTab(tab.dataset.tab); return; }
+  const tf = e.target.closest('#taskFilter button');
+  if (tf) { S.taskFilter = tf.dataset.f; $$('#taskFilter button').forEach((b) => b.classList.toggle('on', b === tf)); loadTasks(); return; }
+  const inf = e.target.closest('#inboxFilter button');
+  if (inf) { S.inboxFilter = inf.dataset.f; $$('#inboxFilter button').forEach((b) => b.classList.toggle('on', b === inf)); loadInbox(); return; }
+  const taskCard = e.target.closest('[data-task].task'); if (taskCard && !e.target.closest('button')) { openTask(taskCard.dataset.task); return; }
+  const key = e.target.closest('#keys button');
+  if (key) {
+    if (key.dataset.k === 'CTRL') { S.ctrl = !S.ctrl; key.classList.toggle('on', S.ctrl); $('#termInput').focus(); return; }
+    sendTerm('', [key.dataset.k]); return;
+  }
+  const hint = e.target.closest('[data-hint]'); if (hint) { sendChat(hint.dataset.hint); return; }
+  const nact = e.target.closest('[data-nact]');
+  if (nact) {
+    const d = nact.dataset;
+    api(`/api/v1/notifications/${d.note}/read`, { method: 'POST' }).then(refreshUnread).catch(() => {});
+    if (d.nact === 'approve' || d.nact === 'reject') { await decide(d.approval, d.task, d.nact === 'approve'); loadInbox(); }
+    if (d.nact === 'open_task') { showTab('work'); openTask(d.task); }
+    if (d.nact === 'open_terminal') { showTab('terminal'); loadSessions(d.session); }
+    return;
+  }
+  const note = e.target.closest('[data-note].note');
+  if (note && !e.target.closest('button')) { await api(`/api/v1/notifications/${note.dataset.note}/read`, { method: 'POST' }).catch(() => {}); loadInbox(); return; }
+  const btn = e.target.closest('[data-act]'); if (!btn) return;
+  const d = btn.dataset;
+  switch (d.act) {
+    case 'start': case 'cancel': case 'resume': case 'archive':
+      if (d.act === 'cancel' && !confirm('Cancel this task and stop its agent?')) return;
+      try { await api(`/api/v1/tasks/${d.id}/${d.act}`, { method: 'POST' }); toast(`Task ${d.act} requested`); openTask(d.id); loadTasks(); }
+      catch (err) { toast(err.message, 'error'); }
+      break;
+    case 'approve': case 'reject': await decide(d.id, d.task, d.act === 'approve'); openTask(d.task); break;
+    case 'openterm': closeSheet(); showTab('terminal'); loadSessions(d.session); break;
+    case 'addrepo': addRepoForm(); break;
+    case 'profiles': profilesSheet(); break;
+    case 'useprofile': store.set('activeProfile', d.id); S.seen.clear(); connectEvents(); profilesSheet(); showTab(S.tab); break;
+    case 'testprofile': testProfile(d.id); break;
+    case 'editprofile': editProfile(d.id); break;
+    case 'delprofile': {
+      const ps = profiles().filter((x) => x.id !== d.id); store.set('profiles', ps); localStorage.removeItem(`token:${d.id}`);
+      if (store.get('activeProfile') === d.id) store.set('activeProfile', ps[0].id);
+      profilesSheet(); break;
+    }
+    case 'notifperm': Notification.requestPermission().then(profilesSheet); break;
+    case 'confirm': if (S.chatPending) { const p = S.chatPending; S.chatPending = null; btn.parentElement.remove(); runCommand(p); } break;
+    case 'dismiss': S.chatPending = null; btn.parentElement.remove(); chatMsg('bot', 'Cancelled.'); break;
+    case 'nav': showTab(d.tab); if (d.tab === 'work' && d.task) openTask(d.task); if (d.tab === 'terminal') loadSessions(d.session); break;
+    case 'copytext': navigator.clipboard.writeText(d.text).then(() => toast('Copied')); break;
+    default:
+  }
+});
+document.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  if (f.id === 'taskForm') submitTask(f);
+  if (f.id === 'repoForm') {
+    try { await api('/api/v1/repositories', { method: 'POST', body: Object.fromEntries(new FormData(f).entries()) }); toast('Repository registered'); newTaskForm(); }
+    catch (err) { toast(err.message, 'error'); }
+  }
+  if (f.id === 'profileForm') saveProfile(f);
+  if (f.id === 'thForm') {
+    const v = Object.fromEntries([...new FormData(f).entries()].map(([k, x]) => [k, parseFloat(x) || 0]));
+    try { await api('/api/v1/host/thresholds', { method: 'PUT', body: v }); toast('Thresholds saved'); } catch (err) { toast(err.message, 'error'); }
+  }
+  if (f.id === 'termForm') {
+    const input = $('#termInput'); let text = input.value;
+    if (S.ctrl && text.length) { sendTerm('', [`C-${text[0].toLowerCase()}`]); S.ctrl = false; $('#ctrlKey').classList.remove('on'); input.value = ''; return; }
+    input.value = ''; sendTerm(text, ['Enter']);
+  }
+  if (f.id === 'chatForm') { const i = $('#chatInput'); const t = i.value.trim(); if (t) { i.value = ''; sendChat(t); } }
+});
+$('#termInput').addEventListener('input', (e) => {
+  if (S.ctrl && e.target.value.length) { sendTerm('', [`C-${e.target.value[0].toLowerCase()}`]); e.target.value = ''; S.ctrl = false; $('#ctrlKey').classList.remove('on'); }
+});
+$('#term').addEventListener('scroll', () => { const t = $('#term'); S.follow = t.scrollHeight - t.scrollTop - t.clientHeight < 30; });
+$('#sessionPick').addEventListener('change', (e) => { S.session = e.target.value; $('#sshInfo').classList.add('hidden'); startTerm(); });
+$('#copyBtn').addEventListener('click', () => {
+  const sel = String(window.getSelection()); const text = sel || $('#term').textContent;
+  navigator.clipboard.writeText(text).then(() => toast(sel ? 'Selection copied' : 'Terminal text copied')).catch(() => toast('Clipboard unavailable (needs HTTPS or localhost)', 'warning'));
+});
+$('#pasteBtn').addEventListener('click', async () => {
+  try { const t = await navigator.clipboard.readText(); if (t) sendTerm(t, []); } catch { toast('Clipboard unavailable (needs HTTPS or localhost)', 'warning'); }
+});
+$('#fitBtn').addEventListener('click', () => fitTerm(false));
+$('#sshBtn').addEventListener('click', () => S.session && showSSH());
+$('#newTaskBtn').addEventListener('click', newTaskForm);
+$('#readAllBtn').addEventListener('click', async () => { await api('/api/v1/notifications/read-all', { method: 'POST' }).catch(() => {}); loadInbox(); });
+$('#profileBtn').addEventListener('click', profilesSheet);
+$('#sheetClose').addEventListener('click', closeSheet);
+$('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') closeSheet(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && (!S.ws || S.ws.readyState > 1)) { S.wsBackoff = 1000; connectEvents(); }
+  if (!document.hidden && S.tab === 'terminal' && S.session) startTerm();
+});
+
+// Boot: a one-time ?token= link (e.g. from `hostd pair`) is stored, then removed from the URL.
+(function boot() {
+  const qs = new URLSearchParams(location.hash.slice(1));
+  if (qs.get('token')) { localStorage.setItem(tokenKey(activeProfile()), qs.get('token')); history.replaceState(null, '', location.pathname); }
+  connectEvents();
+  showTab('work');
+  if (!localStorage.getItem(tokenKey(activeProfile()))) profilesSheet();
+}());

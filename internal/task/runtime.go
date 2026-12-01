@@ -1,0 +1,337 @@
+package task
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"personal-ai-workspace/internal/agent"
+	"personal-ai-workspace/internal/agent/hookclient"
+	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/security"
+	"personal-ai-workspace/internal/storage"
+)
+
+// Run polls agent sessions until ctx ends: it detects finished or vanished agent
+// processes and starts queued tasks when slots free up.
+func (m *Manager) Run(ctx context.Context) {
+	tick := time.NewTicker(m.opt.PollInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			m.Poll()
+		}
+	}
+}
+
+// Poll checks every active task's session once.
+func (m *Manager) Poll() {
+	tasks, err := m.List(ListFilter{ActiveOnly: true, IncludeArchived: true, Limit: 500})
+	if err != nil {
+		return
+	}
+	for _, t := range tasks {
+		if !t.Status.Active() {
+			continue
+		}
+		m.checkSession(t.ID, false)
+	}
+	m.schedule()
+}
+
+// checkSession reconciles one task with its tmux session. afterRestart changes the
+// wording used when the session is missing.
+func (m *Manager) checkSession(taskID string, afterRestart bool) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, err := m.Get(taskID)
+	if err != nil || !t.Status.Active() {
+		return "skipped"
+	}
+	s, err := m.Session(t.SessionID)
+	if err != nil {
+		m.lostLocked(&t, nil, "no session record", afterRestart)
+		return "lost"
+	}
+	st, err := m.tmux.State(s.TmuxSession)
+	if err != nil {
+		m.log.Warn("tmux state check failed", "session", s.TmuxSession, "err", err)
+		return "unknown"
+	}
+	switch {
+	case !st.Exists:
+		m.lostLocked(&t, &s, "terminal session "+s.TmuxSession+" no longer exists", afterRestart)
+		return "lost"
+	case st.Dead:
+		m.finishLocked(&t, &s, st.ExitStatus)
+		return "finished"
+	default:
+		return "alive"
+	}
+}
+
+func (m *Manager) lostLocked(t *storage.Task, s *storage.AgentSession, why string, afterRestart bool) {
+	reason := "agent session lost: " + why
+	if afterRestart {
+		reason = "unrecoverable after daemon restart: " + why
+	}
+	if s != nil {
+		m.db.Model(s).Updates(map[string]any{"state": storage.SessionLost, "ended_at": time.Now().UTC(), "updated_at": time.Now().UTC()})
+		m.bus.Publish(event.Event{Type: event.SessionDisconnected, Source: "session-manager", Severity: event.SevWarning,
+			TaskID: t.ID, SessionID: s.ID, Message: fmt.Sprintf("%s: terminal session %s disappeared", t.Title, s.TmuxSession)})
+	}
+	m.transitionLocked(t, storage.StatusFailed, reason, nil)
+	m.approvals.CancelForTask(t.ID, "agent session lost")
+	m.bus.Publish(event.Event{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+		SessionID: t.SessionID, Message: fmt.Sprintf("%s failed: %s", t.Title, reason)})
+}
+
+// finishLocked records an exited agent process and collects provider usage.
+func (m *Manager) finishLocked(t *storage.Task, s *storage.AgentSession, code int) {
+	m.db.Model(s).Updates(map[string]any{"state": storage.SessionExited, "updated_at": time.Now().UTC()})
+	m.collectUsage(*t, *s)
+	extra := map[string]any{"exit_code": code}
+	if t.ProviderSessionID == "" {
+		if p, err := m.reg.Get(t.Provider); err == nil {
+			if f, ok := p.(interface{ SessionIDFromLog(string) string }); ok {
+				if id := f.SessionIDFromLog(jsonLogPath(*s)); id != "" {
+					extra["provider_session_id"] = id
+					m.db.Model(s).Update("provider_session_id", id)
+				}
+			}
+		}
+	}
+	m.approvals.CancelForTask(t.ID, "agent exited")
+	if code == 0 {
+		m.transitionLocked(t, storage.StatusCompleted, "agent exited normally", extra)
+		m.bus.Publish(event.Event{Type: event.AgentCompleted, Source: t.Provider, TaskID: t.ID, SessionID: s.ID,
+			Message: t.Title + " completed", Payload: map[string]any{"exit_code": code}})
+		return
+	}
+	m.transitionLocked(t, storage.StatusFailed, fmt.Sprintf("agent exited with code %d", code), extra)
+	m.bus.Publish(event.Event{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID, SessionID: s.ID,
+		Message: fmt.Sprintf("%s failed (exit code %d)", t.Title, code), Payload: map[string]any{"exit_code": code}})
+}
+
+func (m *Manager) collectUsage(t storage.Task, s storage.AgentSession) {
+	p, err := m.reg.Get(t.Provider)
+	if err != nil {
+		return
+	}
+	src := agent.UsageSource{}
+	if t.Mode == agent.ModeHeadless {
+		src.LogPath = jsonLogPath(s)
+	}
+	if tp, ok := m.transcripts.Load(t.ID); ok {
+		src.TranscriptPath = tp.(string)
+	}
+	u, err := p.Usage(src)
+	if err != nil || u == nil {
+		return
+	}
+	if err := m.usage.Record(t.ID, t.Provider, s.ID, u); err == nil {
+		m.bus.Publish(event.Event{Type: event.UsageUpdated, Source: t.Provider, TaskID: t.ID, SessionID: s.ID,
+			Message: fmt.Sprintf("%s usage: %d in / %d out tokens", t.Title, u.InputTokens, u.OutputTokens)})
+	}
+}
+
+// schedule starts queued tasks while slots are free (oldest first).
+func (m *Manager) schedule() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for m.activeCount() < int64(m.opt.MaxConcurrent) {
+		var t storage.Task
+		if err := m.db.Where("status = ?", storage.StatusQueued).Order("created_at ASC").First(&t).Error; err != nil {
+			return
+		}
+		if err := m.launchLocked(&t, ""); err != nil {
+			m.log.Warn("queued task failed to launch", "task", t.ID, "err", err)
+		}
+	}
+}
+
+// RecoveryReport summarises reconciliation after a daemon restart.
+type RecoveryReport struct {
+	Reattached       []string `json:"reattached"`
+	Finished         []string `json:"finished"`
+	Unrecoverable    []string `json:"unrecoverable"`
+	Queued           int      `json:"queued"`
+	ExpiredApprovals int64    `json:"expired_approvals"`
+}
+
+// Recover reconciles persisted tasks with the real tmux sessions. A task counts as
+// reattached only after its tmux session and live agent pane were verified.
+// Nothing is re-run automatically.
+func (m *Manager) Recover() RecoveryReport {
+	rep := RecoveryReport{}
+	rep.ExpiredApprovals = m.approvals.ExpireAllPending("daemon restarted; the provider hook is no longer waiting")
+	tasks, _ := m.List(ListFilter{ActiveOnly: true, IncludeArchived: true, Limit: 500})
+	for _, t := range tasks {
+		if t.Status == storage.StatusQueued {
+			rep.Queued++
+			continue
+		}
+		switch m.checkSession(t.ID, true) {
+		case "alive":
+			rep.Reattached = append(rep.Reattached, t.ID)
+		case "finished":
+			rep.Finished = append(rep.Finished, t.ID)
+		case "lost":
+			rep.Unrecoverable = append(rep.Unrecoverable, t.ID)
+		}
+	}
+	m.log.Info("task recovery", "reattached", len(rep.Reattached), "finished", len(rep.Finished),
+		"unrecoverable", len(rep.Unrecoverable), "queued", rep.Queued, "expired_approvals", rep.ExpiredApprovals)
+	return rep
+}
+
+// HandleHook processes one provider hook event. For permission requests it blocks
+// until the user decides, the request expires, or the task ends.
+func (m *Manager) HandleHook(provider, hookEvent, taskID, token string, body []byte) (hookclient.Decision, error) {
+	t, err := m.Get(taskID)
+	if err != nil {
+		return hookclient.Decision{}, err
+	}
+	if t.HookTokenHash == "" || !security.EqualHash(t.HookTokenHash, security.HashSecret(token)) || t.Provider != provider {
+		return hookclient.Decision{}, ErrHookUnauthorized
+	}
+	var p map[string]any
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &p); err != nil {
+			return hookclient.Decision{}, fmt.Errorf("hook payload is not JSON: %w", err)
+		}
+	}
+	if tp := agent.Str(p, "transcript_path"); tp != "" {
+		m.transcripts.Store(t.ID, tp)
+	}
+	m.db.Model(&storage.Task{}).Where("id = ?", t.ID).Update("last_activity_at", time.Now().UTC())
+
+	switch hookEvent {
+	case "SessionStart":
+		if sid := agent.Str(p, "session_id"); sid != "" && t.ProviderSessionID == "" {
+			m.db.Model(&storage.Task{}).Where("id = ?", t.ID).Update("provider_session_id", sid)
+		}
+	case "UserPromptSubmit", "PostToolUse":
+		m.setStatusIf(t.ID, storage.StatusRunning, "agent is working", storage.StatusWaitingForInput, storage.StatusWaitingForApproval)
+	case "Notification":
+		m.onNotification(t, p)
+	case "Stop":
+		m.onStop(t)
+	case "SessionEnd":
+		if s, err := m.Session(t.SessionID); err == nil {
+			m.collectUsage(t, s)
+		}
+	case "PermissionRequest":
+		return m.onPermission(t, p)
+	default:
+		return hookclient.Decision{}, fmt.Errorf("unsupported hook event %q", hookEvent)
+	}
+	return hookclient.Decision{}, nil
+}
+
+// setStatusIf transitions to `to` only when the task is currently in one of `from`.
+func (m *Manager) setStatusIf(taskID string, to storage.TaskStatus, reason string, from ...storage.TaskStatus) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, err := m.Get(taskID)
+	if err != nil {
+		return false
+	}
+	for _, f := range from {
+		if t.Status == f {
+			return m.transitionLocked(&t, to, reason, nil) == nil
+		}
+	}
+	return false
+}
+
+func (m *Manager) onStop(t storage.Task) {
+	if s, err := m.Session(t.SessionID); err == nil {
+		m.collectUsage(t, s)
+	}
+	if t.Mode != agent.ModeInteractive {
+		return // headless runs finish when the process exits
+	}
+	if m.setStatusIf(t.ID, storage.StatusWaitingForInput, "agent finished its turn", storage.StatusRunning) {
+		m.bus.Publish(event.Event{Type: event.AgentWaitingInput, Source: t.Provider, TaskID: t.ID, SessionID: t.SessionID,
+			Message: t.Title + ": agent finished its turn and is waiting for your input"})
+	}
+}
+
+func (m *Manager) onNotification(t storage.Task, p map[string]any) {
+	msg := agent.Str(p, "message")
+	kind := agent.Str(p, "notification_type")
+	permission := kind == "permission_prompt" || (kind == "" && strings.Contains(strings.ToLower(msg), "permission"))
+	if permission {
+		if m.approvals.PendingForTask(t.ID) {
+			return // already announced with approve/reject actions
+		}
+		if m.setStatusIf(t.ID, storage.StatusWaitingForApproval, "provider prompt shown in terminal", storage.StatusRunning, storage.StatusWaitingForInput) {
+			m.bus.Publish(event.Event{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+				SessionID: t.SessionID, Message: t.Title + ": " + nonEmpty(msg, "agent needs permission") + " — answer in the terminal"})
+		}
+		return
+	}
+	if m.setStatusIf(t.ID, storage.StatusWaitingForInput, "agent is waiting for input", storage.StatusRunning) {
+		m.bus.Publish(event.Event{Type: event.AgentWaitingInput, Source: t.Provider, TaskID: t.ID, SessionID: t.SessionID,
+			Message: t.Title + ": " + nonEmpty(msg, "agent is waiting for your input")})
+	}
+}
+
+func (m *Manager) onPermission(t storage.Task, p map[string]any) (hookclient.Decision, error) {
+	tool := nonEmpty(agent.Str(p, "tool_name"), "tool")
+	input := agent.Obj(p, "tool_input")
+	rec, wait, err := m.approvals.Create(approval.Request{TaskID: t.ID, SessionID: t.SessionID, Provider: t.Provider,
+		Action: tool, ToolInput: input, Reason: agent.Str(input, "description")})
+	if err != nil {
+		return hookclient.Decision{}, err
+	}
+	m.setStatusIf(t.ID, storage.StatusWaitingForApproval, "waiting for approval of "+tool, storage.StatusRunning, storage.StatusWaitingForInput)
+	sev := event.SevWarning
+	if rec.RiskLevel == "high" {
+		sev = event.SevCritical
+	}
+	m.bus.Publish(event.Event{Type: event.AgentPermission, Source: t.Provider, Severity: sev, TaskID: t.ID, SessionID: t.SessionID,
+		Message: t.Title + ": " + approval.Describe(rec),
+		Payload: map[string]any{"approval_id": rec.ID, "action": rec.Action, "target": rec.Target, "risk_level": rec.RiskLevel, "expires_at": rec.ExpiresAt}})
+
+	timer := time.NewTimer(time.Until(rec.ExpiresAt))
+	defer timer.Stop()
+	select {
+	case d, ok := <-wait:
+		if !ok {
+			return hookclient.Decision{Decision: "deny", Message: "Task was cancelled from the control center.", ApprovalID: rec.ID}, nil
+		}
+		verdict := "deny"
+		if d.Allow {
+			verdict = "allow"
+		}
+		m.setStatusIf(t.ID, storage.StatusRunning, "approval "+verdict+" delivered to provider", storage.StatusWaitingForApproval)
+		m.audit.Record("user", "approval."+verdict, rec.ID, approval.Describe(rec))
+		m.bus.Publish(event.Event{Type: event.ApprovalDecided, Source: "permission-manager", TaskID: t.ID, SessionID: t.SessionID,
+			Message: fmt.Sprintf("%s: %s %s (delivered to %s)", t.Title, verdict, rec.Action, t.Provider),
+			Payload: map[string]any{"approval_id": rec.ID, "decision": verdict}})
+		return hookclient.Decision{Decision: verdict, Message: d.Message, ApprovalID: rec.ID}, nil
+	case <-timer.C:
+		if m.approvals.Expire(rec.ID, "no answer before timeout") {
+			m.audit.Record("permission-manager", "approval.expired", rec.ID, approval.Describe(rec))
+			m.bus.Publish(event.Event{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+				SessionID: t.SessionID, Message: t.Title + ": no answer in time — the provider's own prompt is now shown in the terminal",
+				Payload: map[string]any{"expired_approval_id": rec.ID}})
+		}
+		return hookclient.Decision{ApprovalID: rec.ID}, nil
+	}
+}
+
+func nonEmpty(s, fallback string) string {
+	if strings.TrimSpace(s) == "" {
+		return fallback
+	}
+	return s
+}

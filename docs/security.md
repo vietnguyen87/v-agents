@@ -1,0 +1,59 @@
+# Security model
+
+## What is protected
+hostd can start AI agents and type into terminals running as **your operating-system
+account**. Anyone holding a valid client token can therefore act with your account's
+permissions inside the allowed repository folders, and anyone with SSH access to your
+account can do anything you can. Treat tokens like SSH keys.
+
+## Network exposure
+- Binds to 127.0.0.1 by default. Other addresses require `allow_remote: true`.
+- Refuses `0.0.0.0`/`::` and public IPs; accepts private, link-local and Tailscale (100.64/10).
+- Remote listening requires TLS (TLS 1.2+) unless `allow_insecure_remote` is explicitly set
+  for an already-encrypted segment; the alternative is an SSH tunnel to a loopback bind.
+- Provider hook endpoints accept loopback peers only, plus a per-task random hook token.
+- Proxy headers are not trusted; the TCP peer address is used for lockout and hook checks.
+
+## Authentication
+- Single user, bearer tokens: 256-bit random, shown once, stored only as SHA-256.
+- Per-device tokens; `hostd token rotate|revoke` takes effect immediately.
+- 10 failed attempts from one address → 5-minute lockout. Failures are audited.
+- The WebSocket authenticates in its first frame (no tokens in URLs or logs).
+- Browser storage: the web client keeps its token in the browser's local storage. Browsers
+  do not offer OS keychain access to web pages; a native client should use the platform's
+  secure storage. Use a separate, revocable token per device.
+
+## Process and filesystem
+- hostd refuses to run as root and needs no administrator rights.
+- Tasks run only inside `allowed_repository_paths` (symlinks resolved) or the managed
+  worktree folder. Agents launch with argv (no shell), from a 0600 spec file deleted on read.
+- Chat runs only registered commands with typed, pattern-checked parameters; no free-form
+  shell. Write commands require a single-use confirmation bound to the exact arguments.
+- Terminal input is limited to literal text plus a whitelist of named keys, for managed
+  sessions only. Disable with `terminal.web_input_enabled: false` to require SSH.
+- Data directory and database are 0700/0600.
+
+## Agent permissions
+- Claude Code's own permission system stays in charge. hostd never adds
+  `--dangerously-skip-permissions`; `claude_permission_mode: default` leaves your setting.
+- Phone approvals use Claude's PermissionRequest hook. A decision is delivered only if the
+  request is pending, unexpired, matches its task, and the hook is still waiting; otherwise it
+  is refused and Claude's own terminal prompt remains. Approvals are never simulated.
+- Codex has no programmatic approval interface here; its prompts are answered in the terminal.
+
+## Logging and audit
+- Logs pass through a redacting handler (tokens, bearer headers, API keys, private keys,
+  sensitive attribute names). Command history and audit details are redacted too.
+- `audit_logs` records auth failures, token changes, task transitions, terminal input
+  (sizes, not content), commands, and approval decisions. View with `GET /api/v1/audit`.
+
+## Corporate environments
+- No VPN code, no VPN credentials, no tunnels or relays created by the app.
+- Do not change firewall, VPN or MDM settings to make it work; if policy blocks a route,
+  the connection test reports it and you should ask IT.
+- No source code or telemetry is sent anywhere by hostd. Agents talk only to their own
+  provider (e.g. Anthropic for Claude Code) under your existing authorisation.
+
+## Not covered
+Multi-user access, hardware-backed key storage, and protection against a compromised local
+account are out of scope for this single-user MVP.

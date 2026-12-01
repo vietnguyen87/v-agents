@@ -1,0 +1,111 @@
+# System architecture
+
+## Shape
+
+A modular monolith: one `hostd` process holds every domain module. The only other
+processes are the agents themselves, each running in its own tmux session on a
+dedicated tmux server (`tmux -L personal-ai-workspace`).
+
+```text
+ phone / desktop browser ──HTTPS/WSS (or SSH tunnel)──┐
+                                                       ▼
+┌──────────────────────────── hostd (single process) ───────────────────────────┐
+│ api (Gin)  REST /api/v1 · WS /api/v1/events/stream · static web client          │
+│   │                                                                            │
+│ task ── session(tmux) ── agent registry ─┬─ claude adapter                     │
+│   │          │                           ├─ codex adapter (unverified)         │
+│   │          │                           └─ mock adapter (tests)               │
+│ approval   workspace (repos, worktrees, context, path guard)                   │
+│ event bus ─ notification inbox     command registry (chat)                     │
+│ resource monitor    usage tracker    security (tokens, audit, redaction)       │
+│ storage: SQLite via GORM (WAL), embedded SQL migrations                         │
+└───────────────┬────────────────────────────────────────────────────────────────┘
+                │ tmux new-session … hostd run-agent --spec <file>
+                ▼
+      tmux pane ── claude / codex (real PTY) ── hooks: hostd hook → POST 127.0.0.1 /api/v1/hooks/…
+```
+
+## Modules (`internal/`)
+
+| Package | Role (spec §8) |
+|---|---|
+| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, resume, monitor loop, restart recovery, hook handling |
+| `session` | Session Manager: tmux wrapper (dedicated socket), in-pane launcher (`run-agent`) |
+| `agent` + `agent/claude`, `agent/codex`, `agent/mock` | Agent Adapter Registry and adapters; capabilities are explicit |
+| `workspace` | Context Manager: repositories, git worktrees, prompt assembly, category guidance |
+| `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser |
+| `approval` | Permission Manager: requests, validation, delivery to waiting provider hooks |
+| `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
+| `notification` | Inbox derived from important events |
+| `resource` | Resource Monitor: CPU/memory/disk/load, thresholds, history |
+| `usage` | Usage Tracker: provider-reported tokens/cost only |
+| `security` | Tokens, lockout, audit log, log redaction, filesystem boundaries |
+| `storage`, `storage/sqlite` | Records, SQLite open/migrate/backup/restore |
+| `api` | HTTP/WebSocket translation only; no business rules |
+| `app` | Composition root and listeners |
+| `selftest`, `snapshot` | Sandboxed end-to-end check and dashboard rendering |
+
+## Agent execution
+
+1. `task.Manager.launchLocked` picks the working directory (creating a worktree when the
+   repository is busy), asks the provider for its command line, writes a private launch
+   spec (argv, env with a per-task hook token) and starts
+   `tmux new-session -d … -- hostd run-agent --spec FILE`. Arguments are passed as argv,
+   never through a shell.
+2. `run-agent` deletes the spec, runs the agent attached to the pane's PTY and records the
+   exit code (`remain-on-exit` keeps the last screen).
+3. Claude Code is started with `--session-id` and `--settings` that register hooks
+   (SessionStart, UserPromptSubmit, Notification, PermissionRequest, PostToolUse, Stop,
+   SessionEnd). Each hook runs `hostd hook`, which posts the event to the daemon on
+   loopback with the task's hook token.
+4. The monitor loop (2 s) checks each active session: dead pane → COMPLETED/FAILED by exit
+   code; missing session → FAILED (lost) + `session.disconnected`.
+
+Client connections never change task state. Closing the app or losing the network leaves
+agents running; reconnecting replays missed events from the client's cursor.
+
+## Approvals
+
+`PermissionRequest` hook → `approval.Manager.Create` (risk classified, expires after the
+approval window) → task WAITING_FOR_APPROVAL → `agent.permission_requested` event and an
+Inbox entry with Approve/Reject. A decision is accepted only if the request is pending,
+not expired, matches the task, and a hook is still waiting; it is then returned to Claude
+as `{"behavior":"allow"|"deny"}`. With no answer in time, the hook returns nothing and
+Claude shows its own prompt in the terminal; the Inbox entry then offers "Open terminal".
+
+## Restart recovery
+
+On start: pending approvals are expired (their hooks are gone), then every active task is
+checked against tmux. Live pane → kept and counted as re-attached (verified); dead pane →
+finished by exit code; missing session → FAILED "unrecoverable after daemon restart".
+QUEUED tasks start when slots are free. Nothing is re-run automatically.
+
+## Events
+
+`event.Bus.Publish` writes the event (global `seq`, per-session `session_seq`) and derived
+notification in one transaction, then fans out to subscribers. Slow subscribers are marked
+lagged and catch up from the database. See [api.md](api.md#websocket) for the protocol.
+
+## Data
+
+SQLite at `~/.personal-ai-workspace/data/workspace.db` (0600, WAL, busy timeout 5 s,
+foreign keys, one writer connection). Tables: tasks, agent_sessions, repositories, events,
+notifications, approval_requests, command_history, host_metrics, agent_usage,
+application_settings, audit_logs, client_tokens, schema_migrations. Migrations are embedded
+SQL files in `migrations/`, applied in order once.
+
+## Extension points
+
+`agent.Provider` (new agents), `command.Command` (new tools, e.g. GitLab), `event.Hook`
+(new notification sinks), `resource.Counter`. Multi-host, cloud sync, PostgreSQL and push
+services are intentionally not implemented.
+
+## Known limitations
+
+- Mobile browsers suspend background tabs: real-time alerts arrive only while the app is
+  open; missed events are fetched on return. No push service is used (by design).
+- Token usage for interactive Claude sessions comes from the transcript path reported by
+  hooks and is held in memory; if the daemon restarts mid-session, usage for that session
+  is not collected. Cost is reported only by headless runs.
+- Claude's workspace-trust prompt (first run in a new folder) appears before hooks load,
+  so it must be answered in the Terminal tab.

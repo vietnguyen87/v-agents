@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1420">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Agent Control Center</title>
+<link rel="manifest" href="manifest.json">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo" aria-hidden="true"></span><span id="title">Work</span></div>
+  <div class="conn">
+    <button id="profileBtn" class="chip" title="Connection profiles"><span id="connDot" class="dot dot-off"></span><span id="profileName">Not connected</span></button>
+  </div>
+</header>
+
+<main id="views">
+  <!-- WORK -->
+  <section id="view-work" class="view active">
+    <div class="toolbar">
+      <div class="seg" id="taskFilter">
+        <button data-f="active" class="on">Active</button><button data-f="all">All</button><button data-f="archived">Archived</button>
+      </div>
+      <button class="btn primary" id="newTaskBtn">+ Task</button>
+    </div>
+    <div id="taskList" class="list"></div>
+  </section>
+
+  <!-- TERMINAL -->
+  <section id="view-terminal" class="view">
+    <div class="toolbar">
+      <select id="sessionPick" aria-label="Terminal session"></select>
+      <span id="termStatus" class="pill">No session</span>
+    </div>
+    <pre id="term" class="term" tabindex="0"></pre>
+    <div class="keys" id="keys">
+      <button data-k="CTRL" id="ctrlKey">Ctrl</button>
+      <button data-k="Escape">Esc</button>
+      <button data-k="Tab">Tab</button>
+      <button data-k="PageUp" title="Scroll back (Page Up)">PgUp</button><button data-k="PageDown" title="Scroll forward (Page Down)">PgDn</button>
+      <button data-k="Up">↑</button><button data-k="Down">↓</button><button data-k="Left">←</button><button data-k="Right">→</button>
+      <button data-k="Enter">Enter</button>
+      <button data-k="C-c">Ctrl+C</button>
+      <button data-k="C-b">Ctrl+B</button>
+    </div>
+    <form id="termForm" class="termform">
+      <input id="termInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type, then Send (adds Enter)">
+      <button class="btn primary">Send</button>
+    </form>
+    <div class="termtools">
+      <button class="btn" id="copyBtn">Copy</button>
+      <button class="btn" id="pasteBtn">Paste</button>
+      <button class="btn" id="fitBtn">Fit size</button>
+      <button class="btn" id="sshBtn">SSH attach</button>
+    </div>
+    <div id="sshInfo" class="card hidden"></div>
+  </section>
+
+  <!-- RESOURCES -->
+  <section id="view-resources" class="view">
+    <div id="hostCard" class="card"></div>
+    <div id="gauges" class="card"></div>
+    <div id="usageCard" class="card"></div>
+    <div id="thresholdCard" class="card"></div>
+  </section>
+
+  <!-- CHAT -->
+  <section id="view-chat" class="view">
+    <div id="chatLog" class="chatlog"></div>
+    <div id="chatHints" class="hints"></div>
+    <form id="chatForm" class="chatform">
+      <input id="chatInput" autocomplete="off" placeholder="Ask: “what is running?” / “tình trạng máy chủ”">
+      <button class="btn primary">Send</button>
+    </form>
+  </section>
+
+  <!-- INBOX -->
+  <section id="view-inbox" class="view">
+    <div class="toolbar">
+      <div class="seg" id="inboxFilter">
+        <button data-f="all" class="on">All</button><button data-f="unread">Unread</button><button data-f="approvals">Approvals</button><button data-f="problems">Problems</button>
+      </div>
+      <button class="btn" id="readAllBtn">Read all</button>
+    </div>
+    <div id="inboxList" class="list"></div>
+  </section>
+</main>
+
+<nav class="tabbar" id="tabbar">
+  <button data-tab="work" class="on"><span class="ico ico-work"></span>Work</button>
+  <button data-tab="terminal"><span class="ico ico-term"></span>Terminal</button>
+  <button data-tab="resources"><span class="ico ico-res"></span>Resources</button>
+  <button data-tab="chat"><span class="ico ico-chat"></span>Chat</button>
+  <button data-tab="inbox"><span class="ico ico-inbox"></span>Inbox<span id="inboxBadge" class="badge hidden">0</span></button>
+</nav>
+
+<div id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
+  <div class="sheet-body">
+    <div class="sheet-head"><h2 id="sheetTitle"></h2><button class="btn" id="sheetClose">Close</button></div>
+    <div id="sheetContent"></div>
+  </div>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="app.js"></script>
+</body>
+</html>

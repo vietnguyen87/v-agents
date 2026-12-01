@@ -1,0 +1,66 @@
+# hostd configuration — copy to ~/.personal-ai-workspace/config.yaml and edit.
+# Every value shown is the default unless marked "example". Defaults are safe for
+# localhost development; remote access must be enabled explicitly.
+
+server:
+  bind_address: 127.0.0.1      # localhost only. For LAN/VPN/Tailscale use that interface's address.
+  port: 8080
+  allow_remote: false          # must be true before a non-loopback bind_address is accepted
+  allow_insecure_remote: false # plain HTTP off-host; only for an already-encrypted segment
+  tls:
+    cert_file: ""              # example: ~/.personal-ai-workspace/tls/host.crt
+    key_file: ""               # example: ~/.personal-ai-workspace/tls/host.key
+  hook_port: 0                 # loopback port for agent hooks when the main listener is remote/TLS (0 = port+1)
+  allowed_origins: []          # extra browser origins allowed to call the API (CORS / WebSocket)
+
+storage:
+  data_dir: ~/.personal-ai-workspace
+  database_path: ""            # default: <data_dir>/data/workspace.db
+
+auth:
+  bootstrap_token_file: ""     # default: <data_dir>/bootstrap-token (written once, mode 0600)
+  max_failed_attempts: 10      # per client address, then locked out
+  lockout_seconds: 300
+
+workspace:
+  allowed_repository_paths: [] # example: [~/code, ~/work]  — tasks may only run inside these
+  worktree_root: ""            # default: <data_dir>/worktrees
+
+agents:
+  default_provider: claude
+  max_concurrent_tasks: 4
+  claude_path: claude
+  codex_path: codex
+  claude_permission_mode: default  # "default" keeps your own Claude Code setting; or manual, acceptEdits, plan…
+  enable_mock_provider: false      # deterministic test agent
+
+tmux:
+  path: tmux
+  socket_name: personal-ai-workspace  # dedicated tmux server (tmux -L …); your own tmux is untouched
+  session_prefix: "pa-"
+  width: 120
+  height: 40
+  history_limit: 10000
+
+resources:
+  sample_interval_seconds: 15
+  cpu_percent_threshold: 90
+  memory_percent_threshold: 90
+  disk_percent_threshold: 90
+  alert_cooldown_seconds: 600
+  metric_retention_hours: 72
+
+approvals:
+  timeout_seconds: 300         # then the agent's own prompt is left in the terminal
+
+events:
+  retention_days: 30
+  heartbeat_interval_seconds: 15
+
+logging:
+  level: info                  # debug | info | warn | error
+  file: ""                     # example: ~/.personal-ai-workspace/logs/hostd.log
+
+terminal:
+  web_input_enabled: true      # let authenticated clients type into managed sessions
+  ssh_port: 22                 # shown to clients for SSH attach

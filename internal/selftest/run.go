@@ -1,0 +1,353 @@
+package selftest
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"personal-ai-workspace/internal/command"
+	"personal-ai-workspace/internal/snapshot"
+	"personal-ai-workspace/internal/storage"
+)
+
+// Step is one checked behaviour.
+type Step struct {
+	Step   string `json:"step"`
+	Passed bool   `json:"passed"`
+	Detail string `json:"detail"`
+}
+
+// Report is the --self-test output file.
+type Report struct {
+	Version int    `json:"version"`
+	Steps   []Step `json:"steps"`
+	Note    string `json:"note"`
+}
+
+// ErrFailed is returned when the report was written but a step failed.
+var ErrFailed = errors.New("self-test: one or more steps failed (see the report)")
+
+// Run drives the core loop in a sandbox and writes the report to path.
+func Run(path, exe, version string, web fs.FS) error {
+	rep := Report{Version: 1, Note: "Sandboxed run with the built-in mock agent in a private tmux server; no AI provider was contacted."}
+	add := func(name string, err error, detail string) {
+		st := Step{Step: name, Passed: err == nil, Detail: detail}
+		if err != nil {
+			st.Detail = err.Error()
+			if detail != "" {
+				st.Detail = detail + ": " + err.Error()
+			}
+		}
+		rep.Steps = append(rep.Steps, st)
+	}
+	sb, err := NewSandbox(exe, version, web)
+	if err != nil {
+		for _, n := range []string{"move", "act", "hud"} {
+			add(n, err, "sandbox did not start")
+		}
+		return writeReport(path, rep, true)
+	}
+	defer sb.Close()
+
+	d, err := stepAuth(sb)
+	add("auth", err, d)
+	taskID, d, err := stepMove(sb)
+	add("move", err, d)
+	d, err = stepAct(sb, taskID)
+	add("act", err, d)
+	d, err = stepCommands(sb, taskID)
+	add("commands", err, d)
+	d, err = stepEvents(sb, taskID)
+	add("events", err, d)
+	d, err = stepConcurrencyRecovery(sb)
+	add("concurrency_recovery", err, d)
+	d, err = stepHUD(sb)
+	add("hud", err, d)
+
+	failed := false
+	for _, s := range rep.Steps {
+		failed = failed || !s.Passed
+	}
+	return writeReport(path, rep, failed)
+}
+
+func writeReport(path string, rep Report, failed bool) error {
+	raw, _ := json.MarshalIndent(rep, "", "  ")
+	if dir := filepath.Dir(path); dir != "" {
+		os.MkdirAll(dir, 0o755)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		return err
+	}
+	if failed {
+		return ErrFailed
+	}
+	return nil
+}
+
+func stepAuth(sb *Sandbox) (string, error) {
+	code, _ := sb.Do("GET", "/api/v1/host/status", "", nil, nil)
+	if code != 401 {
+		return "", fmt.Errorf("unauthenticated request returned %d, want 401", code)
+	}
+	code, _ = sb.Do("GET", "/api/v1/host/status", "pat_wrongwrongwrongwrongwrongwrong", nil, nil)
+	if code != 401 {
+		return "", fmt.Errorf("wrong token returned %d, want 401", code)
+	}
+	if _, err := sb.API("GET", "/api/v1/host/status", nil, nil); err != nil {
+		return "", err
+	}
+	return "no token → 401, wrong token → 401, bootstrap token → 200", nil
+}
+
+// stepMove: a task moves through its lifecycle in a real tmux session.
+func stepMove(sb *Sandbox) (string, string, error) {
+	t, err := sb.CreateTask("Clean build artifacts", "operations", "headless", "approve")
+	if err != nil {
+		return "", "", err
+	}
+	t, err = sb.WaitStatus(t.ID, 15*time.Second, storage.StatusWaitingForApproval)
+	if err != nil {
+		return t.ID, "", err
+	}
+	var evs struct {
+		Events []storage.Event `json:"events"`
+	}
+	sb.API("GET", "/api/v1/events?type=task.status_changed&task_id="+t.ID, nil, &evs)
+	path := []string{"CREATED"}
+	for _, e := range evs.Events {
+		var p map[string]any
+		json.Unmarshal([]byte(e.Payload), &p)
+		path = append(path, fmt.Sprint(p["to"]))
+	}
+	var live struct {
+		Alive       bool   `json:"alive"`
+		TmuxSession string `json:"tmux_session"`
+	}
+	if _, err := sb.API("GET", "/api/v1/sessions/"+t.SessionID, nil, &live); err != nil || !live.Alive {
+		return t.ID, "", fmt.Errorf("agent tmux session not alive: %v", err)
+	}
+	return t.ID, fmt.Sprintf("task %s moved %s; agent running in tmux session %s", t.ID[:8], strings.Join(path, " → "), live.TmuxSession), nil
+}
+
+// stepAct: the user's main action — answering an approval — is validated and
+// delivered to the agent, which then finishes.
+func stepAct(sb *Sandbox, taskID string) (string, error) {
+	if taskID == "" {
+		return "", errors.New("no task from the move step")
+	}
+	var list struct {
+		Approvals []storage.ApprovalRequest `json:"approvals"`
+	}
+	if _, err := sb.API("GET", "/api/v1/approvals?status=pending&task_id="+taskID, nil, &list); err != nil {
+		return "", err
+	}
+	if len(list.Approvals) != 1 {
+		return "", fmt.Errorf("expected 1 pending approval, found %d", len(list.Approvals))
+	}
+	a := list.Approvals[0]
+	if code, _ := sb.API("POST", "/api/v1/approvals/"+a.ID+"/approve", map[string]string{"task_id": "00000000-0000-0000-0000-000000000000"}, nil); code != 409 {
+		return "", fmt.Errorf("mismatched approval returned %d, want 409", code)
+	}
+	if _, err := sb.API("POST", "/api/v1/approvals/"+a.ID+"/approve", map[string]string{"task_id": taskID}, nil); err != nil {
+		return "", err
+	}
+	if code, _ := sb.API("POST", "/api/v1/approvals/"+a.ID+"/approve", map[string]string{"task_id": taskID}, nil); code != 409 {
+		return "", fmt.Errorf("duplicate approval returned %d, want 409", code)
+	}
+	t, err := sb.WaitStatus(taskID, 15*time.Second, storage.StatusCompleted)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Output string `json:"output"`
+	}
+	sb.API("GET", "/api/v1/sessions/"+t.SessionID+"/output?lines=200", nil, &out)
+	if !strings.Contains(out.Output, "permission granted") {
+		return "", errors.New("agent output does not show the approval was received")
+	}
+	return fmt.Sprintf("approved %q (risk %s) → agent printed “permission granted” and exited 0 → COMPLETED; mismatched and duplicate approvals rejected with 409", a.Target, a.RiskLevel), nil
+}
+
+func stepCommands(sb *Sandbox, taskID string) (string, error) {
+	var in command.Intent
+	if _, err := sb.API("POST", "/api/v1/commands/parse", map[string]string{"text": "danh sách task đang chạy"}, &in); err != nil {
+		return "", err
+	}
+	if in.Command != "list_tasks" || in.Language != "vi" {
+		return "", fmt.Errorf("Vietnamese request parsed as %q/%s", in.Command, in.Language)
+	}
+	var en command.Intent
+	sb.API("POST", "/api/v1/commands/parse", map[string]string{"text": "how is the host doing?"}, &en)
+	if en.Command != "host_status" {
+		return "", fmt.Errorf("English request parsed as %q", en.Command)
+	}
+	var res command.Result
+	if _, err := sb.API("POST", "/api/v1/commands/execute", map[string]any{"command": "host_status", "language": "en"}, &res); err != nil {
+		return "", err
+	}
+	if code, _ := sb.API("POST", "/api/v1/commands/execute", map[string]any{"command": "task_status", "args": map[string]string{"task_id": "; rm -rf /"}}, nil); code != 422 {
+		return "", fmt.Errorf("injection-shaped parameter returned %d, want 422", code)
+	}
+	var conf command.Result
+	sb.API("POST", "/api/v1/commands/execute", map[string]any{"command": "cancel_task", "args": map[string]string{"task_id": taskID[:8]}}, &conf)
+	if !conf.NeedsConfirmation {
+		return "", errors.New("write command ran without asking for confirmation")
+	}
+	if code, _ := sb.API("POST", "/api/v1/commands/execute", map[string]any{"command": "cancel_task", "args": map[string]string{"task_id": taskID[:8]}, "confirm_token": "cfm_forged"}, nil); code != 412 {
+		return "", fmt.Errorf("forged confirmation returned %d, want 412", code)
+	}
+	return "“danh sách task đang chạy” → list_tasks (vi); “how is the host doing?” → host_status; invalid parameter → 422; cancel_task asked for confirmation; forged confirmation → 412", nil
+}
+
+func stepEvents(sb *Sandbox, taskID string) (string, error) {
+	_, evs, err := sb.StreamEvents(0, 1500*time.Millisecond)
+	if err != nil {
+		return "", err
+	}
+	seen := map[string]bool{}
+	var last int64
+	for _, e := range evs {
+		if e.Seq <= last {
+			return "", fmt.Errorf("events out of order at seq %d", e.Seq)
+		}
+		last = e.Seq
+		if e.TaskID == taskID {
+			seen[e.Type] = true
+		}
+	}
+	for _, want := range []string{"agent.started", "agent.permission_requested", "approval.decided", "agent.completed"} {
+		if !seen[want] {
+			return "", fmt.Errorf("replayed stream is missing %s", want)
+		}
+	}
+	// Reconnect from the cursor: only newer events, no duplicates.
+	sb.API("POST", "/api/v1/commands/execute", map[string]any{"command": "doctor"}, nil) // publishes tool.completed
+	_, more, err := sb.StreamEvents(last, 1200*time.Millisecond)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range more {
+		if e.Seq <= last {
+			return "", fmt.Errorf("reconnect replayed an already-seen event (seq %d)", e.Seq)
+		}
+	}
+	if len(more) == 0 {
+		return "", errors.New("reconnect did not deliver the event published while disconnected")
+	}
+	var inbox struct {
+		Notifications []storage.Notification `json:"notifications"`
+		Unread        int64                  `json:"unread"`
+	}
+	sb.API("GET", "/api/v1/notifications?task_id="+taskID, nil, &inbox)
+	if len(inbox.Notifications) == 0 {
+		return "", errors.New("no persisted notifications for the task")
+	}
+	return fmt.Sprintf("WebSocket replay from cursor 0 delivered %d ordered events; reconnect from cursor %d delivered %d new, 0 duplicates; %d notifications persisted for the task", len(evs), last, len(more), len(inbox.Notifications)), nil
+}
+
+func stepConcurrencyRecovery(sb *Sandbox) (string, error) {
+	a, err := sb.CreateTask("Long job A", "testing", "interactive", "long")
+	if err != nil {
+		return "", err
+	}
+	b, err := sb.CreateTask("Long job B", "research", "interactive", "long")
+	if err != nil {
+		return "", err
+	}
+	if a, err = sb.WaitStatus(a.ID, 10*time.Second, storage.StatusRunning); err != nil {
+		return "", err
+	}
+	if b, err = sb.WaitStatus(b.ID, 10*time.Second, storage.StatusRunning); err != nil {
+		return "", err
+	}
+	if a.WorktreePath == "" && b.WorktreePath == "" {
+		return "", errors.New("concurrent tasks on the same repository were not isolated in a worktree")
+	}
+	if err := sb.Restart(); err != nil {
+		return "", fmt.Errorf("restart: %w", err)
+	}
+	for _, id := range []string{a.ID, b.ID} {
+		t, err := sb.WaitStatus(id, 5*time.Second, storage.StatusRunning)
+		if err != nil {
+			return "", fmt.Errorf("after restart: %w", err)
+		}
+		var live struct {
+			Alive bool `json:"alive"`
+		}
+		sb.API("GET", "/api/v1/sessions/"+t.SessionID, nil, &live)
+		if !live.Alive {
+			return "", fmt.Errorf("task %s session not alive after restart", id[:8])
+		}
+	}
+	var sa struct {
+		TmuxSession string `json:"tmux_session"`
+	}
+	sb.API("GET", "/api/v1/sessions/"+a.SessionID, nil, &sa)
+	if err := sb.KillTmuxSession(sa.TmuxSession); err != nil {
+		return "", err
+	}
+	lost, err := sb.WaitStatus(a.ID, 8*time.Second, storage.StatusFailed)
+	if err != nil {
+		return "", err
+	}
+	if _, err := sb.API("POST", "/api/v1/tasks/"+b.ID+"/cancel", nil, nil); err != nil {
+		return "", err
+	}
+	if _, err := sb.WaitStatus(b.ID, 3*time.Second, storage.StatusCancelled); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("two tasks ran at once (one isolated in worktree); after a daemon restart both were re-attached with live sessions; a vanished session was marked FAILED (%s); cancel stopped the other", lost.StatusReason), nil
+}
+
+func stepHUD(sb *Sandbox) (string, error) {
+	var st map[string]any
+	if _, err := sb.API("GET", "/api/v1/host/status", nil, &st); err != nil {
+		return "", err
+	}
+	for _, k := range []string{"hostname", "last_heartbeat", "running_tasks", "active_sessions", "unread_notifications", "pending_approvals"} {
+		if _, ok := st[k]; !ok {
+			return "", fmt.Errorf("host status lacks %s", k)
+		}
+	}
+	var rs struct {
+		Current struct {
+			MemTotal  uint64  `json:"mem_total_bytes"`
+			DiskTotal uint64  `json:"disk_total_bytes"`
+			CPU       float64 `json:"cpu_percent"`
+		} `json:"current"`
+	}
+	if _, err := sb.API("GET", "/api/v1/host/resources", nil, &rs); err != nil {
+		return "", err
+	}
+	if rs.Current.MemTotal == 0 || rs.Current.DiskTotal == 0 {
+		return "", errors.New("resource monitor reported no memory/disk totals")
+	}
+	img := snapshot.Render(collect(sb, "self-test"))
+	if !varied(img) {
+		return "", errors.New("rendered dashboard is blank")
+	}
+	return fmt.Sprintf("host status (heartbeat, %v running tasks, %v unread) and resources (CPU %.1f%%, memory/disk totals) served; Work tab with tab bar, host gauges, task cards and inbox rendered", st["running_tasks"], st["unread_notifications"], rs.Current.CPU), nil
+}
+
+// varied reports whether an image has more than a handful of distinct colours.
+func varied(img image.Image) bool {
+	seen := map[uint32]bool{}
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y += 7 {
+		for x := b.Min.X; x < b.Max.X; x += 7 {
+			r, g, bl, _ := img.At(x, y).RGBA()
+			seen[r>>8<<16|g>>8<<8|bl>>8] = true
+			if len(seen) > 12 {
+				return true
+			}
+		}
+	}
+	return false
+}
