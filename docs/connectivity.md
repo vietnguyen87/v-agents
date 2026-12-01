@@ -93,9 +93,8 @@ waiting; acting on it still needs one of the routes above to reach hostd.
 
 ## Alerts through a chat webhook (optional)
 hostd POSTs a small JSON message to one https URL when an agent needs approval or input,
-completes or fails, and on host threshold alerts. Only the task title and the kind of event
-leave the computer (host alerts carry the metric numbers); commands, paths and agent output
-never do.
+completes or fails. Only the task title and the kind of event leave the computer; commands,
+paths and agent output never do.
 
 ```json
 {"type": "message", "title": "Fix login test", "text": "Needs your approval to use Bash",

@@ -54,8 +54,7 @@ account can do anything you can. Treat tokens like SSH keys.
 - No source code or telemetry is sent anywhere by hostd. Agents talk only to their own
   provider (e.g. Anthropic for Claude Code) under your existing authorisation.
 - The one outbound connection hostd can make is opt-in: with `notifications.webhook_url`
-  set, it posts the task title and the kind of event (and host metric numbers) to that
-  https URL. Commands, paths, approval targets and agent output are never included. The
+  set, it posts the task title and the kind of event to that https URL. Commands, paths, approval targets and agent output are never included. The
   URL is a credential for the destination: it must be https, is never logged, and the
   config file holding it should be mode 0600. Task titles are text you wrote; do not put
   confidential details in them if the destination is not allowed to see them.

@@ -20,6 +20,8 @@ type Action struct {
 }
 
 // notifiable lists event types that create inbox entries and their default actions.
+// Host threshold events are left out: they offer nothing to act on, so they stay in
+// the event stream and the Resources tab instead of interrupting the user.
 var notifiable = map[string][]Action{
 	event.AgentStarted:        {{"open_task", "Open task"}, {"open_terminal", "Open terminal"}},
 	event.AgentCompleted:      {{"open_task", "Open task"}},
@@ -28,7 +30,6 @@ var notifiable = map[string][]Action{
 	event.AgentPermission:     {{"approve", "Approve"}, {"reject", "Reject"}, {"open_terminal", "Open terminal"}},
 	event.AgentApproval:       {{"approve", "Approve"}, {"reject", "Reject"}, {"open_terminal", "Open terminal"}},
 	event.SessionDisconnected: {{"open_task", "Open task"}},
-	event.HostThreshold:       {},
 	event.ToolCompleted:       {{"open_task", "Open task"}},
 	event.MergeRequestUpdated: {},
 }

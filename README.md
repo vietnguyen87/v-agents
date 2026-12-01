@@ -33,7 +33,7 @@ open http://127.0.0.1:8080
 | Codex CLI adapter | written from documented CLI; **unverified** (Codex not installed here) |
 | Event bus, WebSocket replay/reconnect/ack, Inbox | working, tested |
 | Chat commands (English + Vietnamese), validation, confirmations | working, tested |
-| Resource monitor + threshold alerts, usage tracker | working, tested |
+| Resource monitor with thresholds (shown in the Resources tab, not sent to the Inbox or chat), usage tracker | working, tested |
 | Alerts to a chat webhook while the app is closed (e.g. Teams) | working, tested; verified with a real Teams flow via `hostd notify-test` |
 | Mobile client | **phone-first web app** (Flutter SDK was not available; see below) |
 

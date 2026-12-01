@@ -103,16 +103,13 @@ func TestComposeTexts(t *testing.T) {
 		{event.AgentStarted, `{}`, "", false},
 		{event.SessionDisconnected, `{}`, "", false},
 		{event.ToolCompleted, `{}`, "", false},
+		{event.HostThreshold, `{}`, "", false},
 	}
 	for _, c := range cases {
 		p, ok := Compose(storage.Event{Type: c.typ, Payload: c.payload, Message: "must not appear"}, "T")
 		if ok != c.pushed || p.Text != c.want {
 			t.Errorf("%s %s: got %q pushed=%v, want %q pushed=%v", c.typ, c.payload, p.Text, ok, c.want, c.pushed)
 		}
-	}
-	p, _ := Compose(storage.Event{Type: event.HostThreshold, Message: "memory usage 95.0% is above the 90% threshold"}, "")
-	if p.Title != "Host" || !strings.HasPrefix(p.Text, "memory usage") {
-		t.Errorf("host threshold: %+v", p)
 	}
 }
 

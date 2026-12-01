@@ -15,11 +15,12 @@ import (
 	"personal-ai-workspace/internal/storage"
 )
 
-// pushTypes are the events worth interrupting the user for while the app is closed.
-// session.disconnected is left out because agent.failed always follows it.
+// pushTypes are the events worth interrupting the user for while the app is closed:
+// each one asks for, or ends, the user's involvement in a task. session.disconnected
+// is left out because agent.failed always follows it.
 var pushTypes = []string{
 	event.AgentPermission, event.AgentApproval, event.AgentWaitingInput,
-	event.AgentCompleted, event.AgentFailed, event.HostThreshold,
+	event.AgentCompleted, event.AgentFailed,
 }
 
 // Push is the outbound message. It deliberately carries only the task title and what
@@ -33,8 +34,8 @@ type Push struct {
 }
 
 // Compose builds the outbound message for ev, or reports false when ev is not pushed.
-// Except for host thresholds (metric numbers only), ev.Message is never forwarded:
-// it can contain the command or file an agent asked permission for.
+// ev.Message is never forwarded: it can contain the command or file an agent asked
+// permission for.
 func Compose(ev storage.Event, taskTitle string) (Push, bool) {
 	p := Push{Title: taskTitle, Severity: ev.Severity, EventType: ev.Type, TaskID: ev.TaskID}
 	if p.Title == "" {
@@ -64,8 +65,6 @@ func Compose(ev storage.Event, taskTitle string) (Push, bool) {
 		p.Text = "Completed"
 	case event.AgentFailed:
 		p.Text = "Failed"
-	case event.HostThreshold:
-		p.Title, p.Text = "Host", ev.Message
 	default:
 		return Push{}, false
 	}

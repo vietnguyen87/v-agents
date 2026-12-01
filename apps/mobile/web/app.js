@@ -394,7 +394,7 @@ async function loadResources() {
         <div class="field"><label>Memory %</label><input name="memory_percent" type="number" min="0" max="100" value="${c.thresholds.memory_percent}"></div>
         <div class="field"><label>Disk %</label><input name="disk_percent" type="number" min="0" max="100" value="${c.thresholds.disk_percent}"></div>
         <div class="actions"><button class="btn">Save</button></div>
-      </form><div class="meta">Crossing a threshold adds an Inbox notification (0 disables).</div>`;
+      </form><div class="meta">The gauges above are measured against these values. Crossings are recorded as events, not Inbox notifications (0 disables).</div>`;
   } catch (e) { renderError('#hostCard', e); }
 }
 function spark(hist) {
