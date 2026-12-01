@@ -605,6 +605,12 @@ func (m *Manager) Output(sessionID string, lines int, ansi bool) (string, bool, 
 	return strings.Join(parts, "\n"), false, nil
 }
 
+// textKeysPause separates typed text from the keys that follow it. TUIs such as Codex
+// treat a key arriving within the same input burst as part of a paste, so an Enter sent
+// right after the text is swallowed and the prompt is never submitted (codex-cli 0.172.0
+// dropped it every time with no pause and accepted it from 20 ms on).
+const textKeysPause = 150 * time.Millisecond
+
 // SendInput types text and/or named keys into an active session.
 func (m *Manager) SendInput(sessionID, text string, keys []string, actor string) error {
 	s, err := m.Session(sessionID)
@@ -628,6 +634,9 @@ func (m *Manager) SendInput(sessionID, text string, keys []string, actor string)
 	}
 	if err := m.tmux.SendText(s.TmuxSession, text); err != nil {
 		return err
+	}
+	if text != "" && len(keys) > 0 {
+		time.Sleep(textKeysPause)
 	}
 	if err := m.tmux.SendKeys(s.TmuxSession, keys...); err != nil {
 		return err
