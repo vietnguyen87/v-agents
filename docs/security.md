@@ -39,7 +39,15 @@ account can do anything you can. Treat tokens like SSH keys.
 - Phone approvals use Claude's PermissionRequest hook. A decision is delivered only if the
   request is pending, unexpired, matches its task, and the hook is still waiting; otherwise it
   is refused and Claude's own terminal prompt remains. Approvals are never simulated.
-- Codex has no programmatic approval interface here; its prompts are answered in the terminal.
+- Codex CLI: hostd registers its hooks per launch with `-c` overrides and never edits
+  `~/.codex/config.toml`. Phone approvals work for interactive sessions only (`codex exec` never
+  asks); with no answer in time, Codex's own terminal prompt remains.
+  `agents.codex_approval_policy` is empty by default, which keeps your Codex setting.
+- Codex hook trust: the registered hooks run `hostd hook` outside Codex's sandbox, so Codex asks
+  you to review them once ("Hooks need review"). Answer in the Terminal tab with "Trust all and
+  continue". Codex stores that trust in `~/.codex/config.toml`, keyed per hook event and content
+  hash, and asks again when `approvals.timeout_seconds` or the hostd path changes. Until trusted,
+  hooks do not run.
 
 ## Logging and audit
 - Logs pass through a redacting handler (tokens, bearer headers, API keys, private keys,

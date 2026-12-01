@@ -3,7 +3,8 @@
 ## Requirements
 - macOS or Linux, your normal user account (hostd refuses to run as root)
 - Go 1.25+ (build only), git, tmux 3.0+
-- Claude Code (`claude`) logged in, for real agent tasks; Codex CLI optional
+- Claude Code (`claude`) logged in, for real agent tasks; Codex CLI optional (verified with
+  codex-cli 0.172.0, see [Codex CLI](#codex-cli-optional))
 
 ## Build and configure
 ```bash
@@ -40,6 +41,19 @@ Issue a separate token per device and revoke any you lose:
    or **headless** (runs to completion, reports cost).
 3. The first time Claude runs in a folder it asks whether you trust it. Open the
    **Terminal** tab and answer with ↓ then Enter (the control center never answers this for you).
+
+## Codex CLI (optional)
+- Log in to `codex` as usual. hostd registers its hooks for each Codex launch, so no Codex
+  config edits are needed; your own `notify` setting keeps working.
+- First Codex task: the Terminal tab may show **Hooks need review**. Choose **Trust all and
+  continue** once. Until it is trusted, hooks do not run and the task stays RUNNING with no alerts.
+  It asks again if `approvals.timeout_seconds` or the hostd path changes.
+- Optional approval policy in `~/.personal-ai-workspace/config.yaml`:
+  ```yaml
+  agents:
+    codex_approval_policy: on-request   # empty (default) keeps your Codex setting; or on-failure, never
+  ```
+  Codex 0.172 rejects `untrusted`.
 
 ## Keep it running
 Run hostd under your login session (e.g. a launchd user agent or `systemd --user` unit) as

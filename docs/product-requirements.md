@@ -22,8 +22,8 @@ Branding and names from the reference (X Workspace, Xnotify, Thufir) are not use
 2. **Terminal:** browsers cannot speak SSH. The Terminal tab drives managed tmux sessions
    (output, typing, special keys, resize) through the authenticated API; full SSH is done with
    any native SSH app using the shown attach command and host fingerprints.
-3. **Agent state:** Claude Code hooks (official interface) instead of screen scraping.
-4. **Approvals:** Claude's PermissionRequest hook; fallback is Claude's own terminal prompt.
+3. **Agent state:** Claude Code and Codex CLI hooks (official interfaces) instead of screen scraping.
+4. **Approvals:** Claude's PermissionRequest hook (Codex's too, interactive sessions only); fallback is the agent's own terminal prompt.
 5. **Chat:** deterministic keyword/regex intent recognition for EN/VI (accent-insensitive)
    mapped to a registered command set; no LLM, no shell.
 6. **One binary:** `hostd` also provides the in-pane launcher and hook forwarder, so the spec's
@@ -71,7 +71,7 @@ Legend: ✅ demonstrated by automated test · 🟢 demonstrated with real Claude
 | Retrieve missed notifications after reconnection | ✅ |
 | Handle a supported approval request | ✅ 🟢 |
 | Reject unauthorised / duplicated approvals | ✅ |
-| Open related terminal when structured approval is unsupported | ✅ (notification action "Open terminal"; Codex/expired cases) |
+| Open related terminal when structured approval is unsupported | ✅ (notification action "Open terminal"; expired requests) |
 
 ### Security
 | Criterion | Status |
@@ -85,9 +85,9 @@ Legend: ✅ demonstrated by automated test · 🟢 demonstrated with real Claude
 
 ## Remaining gaps
 - Native Flutter app (secure OS keychain storage, built-in SSH terminal).
-- Codex adapter verification against an installed Codex CLI.
 - Optional GitLab commands (pending_merge_requests, check_mr, review_mr, approve_mr, merge_mr)
   and the `merge_request.updated` event source.
 - Bubble Tea desktop TUI (optional in spec).
 - Task progress percentage: no provider reports it, so it shows "not reported".
-- Interactive-session cost: Claude reports cost only for headless runs.
+- Interactive-session cost: Claude reports cost only for headless runs. Codex reports no usage
+  or cost for interactive sessions, and tokens only (no cost) for headless runs.

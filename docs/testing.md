@@ -13,6 +13,7 @@ GOTOOLCHAIN=local go test ./...
 | `internal/event` | global/per-session ordering, replay after cursor, lagged subscribers |
 | `internal/storage/sqlite` | idempotent migrations, WAL, backup/restore |
 | `internal/agent/claude` | hook registration, permission mode untouched, resume/headless argv, usage parsing, hook output format |
+| `internal/agent/codex` | per-event `-c hooks.<Event>` overrides and TOML quoting, launch argv order |
 | `internal/task` | lifecycle transition table |
 | `tests` (E2E) | builds `hostd`, runs `--self-test` and `--screenshot` against real tmux + git with the mock agent |
 
@@ -45,8 +46,22 @@ Last run on the build host (Claude Code 2.1.332): **passed** — approval `Bash 
 hook-check.txt"` (risk medium) delivered and executed; task reached WAITING_FOR_INPUT with a
 provider session id; headless usage recorded with cost from the stream-json result.
 
+## Real Codex CLI (opt-in, uses your Codex login)
+```bash
+GOTOOLCHAIN=local go test -tags realagent -run RealCodex -v ./tests/
+```
+Starts an interactive Codex task in a sandbox with `agents.codex_approval_policy: on-request`,
+answers Codex's folder-trust and "Hooks need review"
+prompts through the terminal API, and checks in order: an escalated `touch hook-check.txt`
+surfaces as a structured approval (WAITING_FOR_APPROVAL) and runs after approval; the Stop hook
+moves the task to WAITING_FOR_INPUT with a Codex session id; a new terminal prompt moves it back
+to RUNNING and ends again. Then a headless `codex exec` task completes and provider-reported
+token usage is stored. Costs a few cents. Verified with codex-cli 0.172.0.
+
+Side effect: the test build's hook trust is stored in `~/.codex/config.toml`, so the next Codex
+task started by your own hostd asks for "Hooks need review" once more.
+
 ## Not verified here
-- Codex CLI (not installed on the build host): adapter flags and JSON events are unverified.
 - FortiClient VPN, LAN-from-phone and Tailscale connectivity: configuration paths are
   implemented and documented; real connectivity must be tested in your environment.
 - The web client was syntax-checked and its API calls are the ones exercised by the E2E

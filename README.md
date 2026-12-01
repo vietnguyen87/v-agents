@@ -30,7 +30,7 @@ open http://127.0.0.1:8080
 | Tasks: create / start / queue / cancel / resume / archive, 8-state lifecycle | working, tested |
 | Persistent tmux sessions, worktree isolation, restart recovery | working, tested (real tmux) |
 | Claude Code adapter: hooks → events, phone approvals, usage | **verified with real Claude Code** |
-| Codex CLI adapter | written from documented CLI; **unverified** (Codex not installed here) |
+| Codex CLI adapter: hooks → events, phone approvals (interactive), resume, usage (headless) | **verified with codex-cli 0.172.0**; one-time hook trust in Codex ([install](docs/install.md#codex-cli-optional)) |
 | Event bus, WebSocket replay/reconnect/ack, Inbox | working, tested |
 | Chat commands (English + Vietnamese), validation, confirmations | working, tested |
 | Resource monitor with thresholds (shown in the Resources tab, not sent to the Inbox or chat), usage tracker | working, tested |

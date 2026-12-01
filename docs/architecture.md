@@ -13,7 +13,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 │ api (Gin)  REST /api/v1 · WS /api/v1/events/stream · static web client          │
 │   │                                                                            │
 │ task ── session(tmux) ── agent registry ─┬─ claude adapter                     │
-│   │          │                           ├─ codex adapter (unverified)         │
+│   │          │                           ├─ codex adapter                      │
 │   │          │                           └─ mock adapter (tests)               │
 │ approval   workspace (repos, worktrees, context, path guard)                   │
 │ event bus ─ notification inbox     command registry (chat)                     │
@@ -58,6 +58,9 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
    (SessionStart, UserPromptSubmit, Notification, PermissionRequest, PostToolUse, Stop,
    SessionEnd). Each hook runs `hostd hook`, which posts the event to the daemon on
    loopback with the task's hook token.
+   Codex CLI gets the same hooks per launch as `-c hooks.<Event>=[…]` overrides (SessionStart,
+   UserPromptSubmit, PostToolUse, PermissionRequest, Stop, SessionEnd; no Notification event).
+   `~/.codex/config.toml` is never edited.
 4. The monitor loop (2 s) checks each active session: dead pane → COMPLETED/FAILED by exit
    code; missing session → FAILED (lost) + `session.disconnected`.
 
@@ -72,6 +75,8 @@ Inbox entry with Approve/Reject. A decision is accepted only if the request is p
 not expired, matches the task, and a hook is still waiting; it is then returned to Claude
 as `{"behavior":"allow"|"deny"}`. With no answer in time, the hook returns nothing and
 Claude shows its own prompt in the terminal; the Inbox entry then offers "Open terminal".
+Codex uses the same PermissionRequest path in interactive sessions only; `codex exec` never asks
+for approval.
 
 ## Restart recovery
 
@@ -112,3 +117,7 @@ PostgreSQL and a push service of hostd's own are intentionally not implemented.
   is not collected. Cost is reported only by headless runs.
 - Claude's workspace-trust prompt (first run in a new folder) appears before hooks load,
   so it must be answered in the Terminal tab.
+- Interactive Codex sessions report no token usage or cost; headless `codex exec` reports
+  tokens only.
+- Codex hooks run only after the one-time "Hooks need review" trust (see
+  [install.md](install.md#codex-cli-optional)); until then the task shows RUNNING with no alerts.
