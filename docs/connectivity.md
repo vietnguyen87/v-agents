@@ -61,9 +61,32 @@ connectivity has **not** been tested by the developers; test it in your authoris
 environment.
 
 ## 4. Tailscale (optional)
+**Recommended: `tailscale serve`.** Keep hostd on `127.0.0.1` and let Tailscale publish it on
+the tailnet with HTTPS (it obtains and renews the certificate; enable *HTTPS Certificates* in
+the tailnet admin DNS page first):
+```bash
+tailscale serve --bg 8090        # https://<machine>.<tailnet>.ts.net → http://127.0.0.1:8090
+tailscale serve status           # must say "(tailnet only)"; never use `tailscale funnel`
+```
+The serve config is stored under the machine's name at the time: after renaming the machine
+in the Tailscale admin, run `tailscale serve reset && tailscale serve --bg 8090` again.
+Profile: type *Tailscale*, host = MagicDNS name, https, port blank. Through the proxy every
+request reaches hostd from loopback, so failed-login lockout and the audit log show
+`127.0.0.1`; the agent hook endpoint refuses requests carrying proxy headers
+(`X-Forwarded-*`, `Forwarded`, `Tailscale-User-Login`), so hooks stay local. This also avoids
+the macOS application firewall, which blocks a self-built hostd that listens on a
+non-loopback address (allowing it needs admin rights again after every rebuild).
+
+**Alternative: bind hostd to the Tailscale address.**
 1. With Tailscale on both devices, use the computer's Tailscale IP (`100.x.y.z`) or MagicDNS
    name as `bind_address` (100.64.0.0/10 is accepted as private).
 2. `tailscale cert <machine>.<tailnet>.ts.net` gives a trusted certificate for the MagicDNS name.
+   It needs *HTTPS Certificates* enabled in the tailnet admin (DNS page); the name then appears in
+   public Certificate Transparency logs. The macOS App Store build of Tailscale runs its CLI in a
+   sandbox and writes files into its own container, so write to stdout and split the output:
+   `tailscale cert --cert-file - --key-file - <name>` gives the certificate chain followed by
+   the private key (keep the key file mode 600). Certificates last 90 days; rerun and restart
+   hostd before they expire.
 3. Profile: type *Tailscale*, host = MagicDNS name, https, 8080.
 Tailscale is not required for anything else in the app.
 

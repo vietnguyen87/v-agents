@@ -29,7 +29,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 
 | Package | Role (spec §8) |
 |---|---|
-| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, resume, monitor loop, restart recovery, hook handling |
+| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, monitor loop, restart recovery, hook handling |
 | `session` | Session Manager: tmux wrapper (dedicated socket), in-pane launcher (`run-agent`) |
 | `agent` + `agent/claude`, `agent/codex`, `agent/mock` | Agent Adapter Registry and adapters; capabilities are explicit |
 | `workspace` | Context Manager: repositories, git worktrees, prompt assembly, category guidance |
@@ -39,6 +39,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 | `notification` | Inbox derived from important events; optional outbound webhook for alerts |
 | `resource` | Resource Monitor: CPU/memory/disk/load, thresholds, history |
 | `usage` | Usage Tracker: provider-reported tokens/cost only |
+| `power` | Keeps the Mac awake (`caffeinate`) while tasks are active |
 | `security` | Tokens, lockout, audit log, log redaction, filesystem boundaries |
 | `storage`, `storage/sqlite` | Records, SQLite open/migrate/backup/restore |
 | `api` | HTTP/WebSocket translation only; no business rules |
@@ -53,11 +54,18 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
    `tmux new-session -d … -- hostd run-agent --spec FILE`. Arguments are passed as argv,
    never through a shell.
 2. `run-agent` deletes the spec, runs the agent attached to the pane's PTY and records the
-   exit code (`remain-on-exit` keeps the last screen).
+   exit code (`remain-on-exit` keeps the last screen). The pane's raw bytes are also
+   appended to `<session>.log` via `pipe-pane`. Before hostd kills a session (cancel,
+   mark done, resume) it saves the rendered screen plus scrollback to `<session>.screen.txt`; once
+   tmux is gone the Terminal tab shows that file, or the raw log with control sequences
+   stripped if no screen was saved (full-screen agents then show text without layout).
 3. Claude Code is started with `--session-id` and `--settings` that register hooks
    (SessionStart, UserPromptSubmit, Notification, PermissionRequest, PostToolUse, Stop,
    SessionEnd). Each hook runs `hostd hook`, which posts the event to the daemon on
-   loopback with the task's hook token.
+   loopback with the task's hook token. The task's `provider_session_id` is stored only
+   when a hook (or the headless log) reports it, because Claude can exit at its trust
+   screen before the conversation exists; Resume without one starts the task again in a
+   new session.
    Codex CLI gets the same hooks per launch as `-c hooks.<Event>=[…]` overrides (SessionStart,
    UserPromptSubmit, PostToolUse, PermissionRequest, Stop, SessionEnd; no Notification event).
    `~/.codex/config.toml` is never edited.
@@ -117,7 +125,15 @@ PostgreSQL and a push service of hostd's own are intentionally not implemented.
   is not collected. Cost is reported only by headless runs.
 - Claude's workspace-trust prompt (first run in a new folder) appears before hooks load,
   so it must be answered in the Terminal tab.
+- Startup screens that no hook can report (Claude's workspace trust; Codex's hook trust and
+  folder trust) are recognised by text on the visible pane (`PromptDetector`), checked on each
+  poll only for interactive tasks, only until the first hook arrives and only in the first
+  2 minutes after launch (or while one is announced). The task moves to WAITING_FOR_APPROVAL
+  with an `agent.permission_requested` event (payload `terminal_prompt`, no approval id, so the
+  Inbox offers Open terminal), and back to RUNNING when the screen clears or a hook arrives.
+  This is the only screen reading; task state otherwise comes from hooks.
 - Interactive Codex sessions report no token usage or cost; headless `codex exec` reports
   tokens only.
 - Codex hooks run only after the one-time "Hooks need review" trust (see
-  [install.md](install.md#codex-cli-optional)); until then the task shows RUNNING with no alerts.
+  [install.md](install.md#codex-cli-optional)); until then the startup-screen check above is
+  what alerts you. Headless `codex exec` skips untrusted hooks silently.

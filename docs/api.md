@@ -11,7 +11,7 @@ Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream n
 |---|---|---|
 | GET | `/health` | no auth; `{status, version, time}` |
 | GET | `/api/v1/auth/check` | validates the token |
-| GET | `/api/v1/host/status` | hostname, heartbeat, uptime, tmux, task counts, unread, pending approvals, latest event seq |
+| GET | `/api/v1/host/status` | hostname, heartbeat, uptime, tmux, task counts, unread, pending approvals, latest event seq, `keep_awake {enabled, active}` |
 | GET | `/api/v1/host/resources?hours=1` | current sample, history, usage totals |
 | PUT | `/api/v1/host/thresholds` | `{cpu_percent, memory_percent, disk_percent}` |
 | GET | `/api/v1/host/ssh` | SSH username, port, host key fingerprints, tmux socket |
@@ -32,7 +32,8 @@ Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream n
 | GET | `/api/v1/tasks/{id}` | task, live session, approvals, notifications, usage, events |
 | POST | `/api/v1/tasks/{id}/start` | CREATED → RUNNING (or QUEUED when slots are full) |
 | POST | `/api/v1/tasks/{id}/cancel` | Ctrl+C, then the session is closed after 3 s |
-| POST | `/api/v1/tasks/{id}/resume` | finished task with a provider session id → new session |
+| POST | `/api/v1/tasks/{id}/complete` | "Mark done": WAITING_FOR_INPUT → COMPLETED (`marked done by user`), session closed as on cancel; other states `409` |
+| POST | `/api/v1/tasks/{id}/resume` | finished task → new terminal session. With a `provider_session_id` the conversation is resumed; without one (the agent never started a conversation) the task is started again with its original prompt. `provider_session_id` is only set once the agent's first hook (or headless log) confirms the session |
 | POST | `/api/v1/tasks/{id}/archive` | finished tasks only |
 
 ## Sessions (managed terminals)
@@ -40,7 +41,7 @@ Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream n
 |---|---|---|
 | GET | `/api/v1/sessions?active=1` | |
 | GET | `/api/v1/sessions/{id}` | `alive`, `exists`, `attached_clients`, `attach_command` |
-| GET | `/api/v1/sessions/{id}/output?lines=500&ansi=1` | live pane capture, or the saved log once the session is gone (`live: false`) |
+| GET | `/api/v1/sessions/{id}/output?lines=500&ansi=1` | live pane capture; once the session is gone (`live: false`), the final screen saved when hostd closed it (cancel/resume), else the raw output log with terminal control sequences stripped |
 | POST | `/api/v1/sessions/{id}/input` | `{text, keys:["Enter","C-c","Up",…]}`; keys are whitelisted |
 | POST | `/api/v1/sessions/{id}/resize` | `{cols, rows}`; `409` while a laptop/SSH tmux client is attached (that client owns the size). The window is left following the next attached client, never pinned |
 

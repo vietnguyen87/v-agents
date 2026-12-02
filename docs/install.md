@@ -46,7 +46,9 @@ Issue a separate token per device and revoke any you lose:
 - Log in to `codex` as usual. hostd registers its hooks for each Codex launch, so no Codex
   config edits are needed; your own `notify` setting keeps working.
 - First Codex task: the Terminal tab may show **Hooks need review**. Choose **Trust all and
-  continue** once. Until it is trusted, hooks do not run and the task stays RUNNING with no alerts.
+  continue** once. Until it is trusted, hooks do not run; hostd recognises the screen (and
+  Codex's "Trust this folder?") and moves the task to WAITING_FOR_APPROVAL with an Inbox item
+  (Open terminal) and an alert, then back to RUNNING once you answer.
   It asks again if `approvals.timeout_seconds` or the hostd path changes.
 - Optional approval policy in `~/.personal-ai-workspace/config.yaml`:
   ```yaml
@@ -56,9 +58,32 @@ Issue a separate token per device and revoke any you lose:
   Codex 0.172 rejects `untrusted`.
 
 ## Keep it running
-Run hostd under your login session (e.g. a launchd user agent or `systemd --user` unit) as
-your normal account. Stopping hostd does not stop agents: they keep running in tmux and are
+Run hostd under your login session as your normal account, so it starts at login and comes
+back if it exits. Without that, a crash, logout or reboot leaves the phone with a blank page
+and no alerts. Stopping hostd does not stop agents: they keep running in tmux and are
 re-attached on the next start.
+
+On macOS, use the launchd user agent (no admin rights needed):
+```bash
+deploy/launchd-agent.sh install     # after every rebuild, too
+deploy/launchd-agent.sh status
+deploy/launchd-agent.sh uninstall
+```
+`install` copies `bin/hostd` to `~/.personal-ai-workspace/bin/hostd` (launchd agents may not
+read `~/Documents`, `~/Desktop` or `~/Downloads`), stops a hostd started by hand (only the
+listening daemon, never the agents), and writes `~/Library/LaunchAgents/com.personal-ai-workspace.hostd.plist`
+with `RunAtLoad` and `KeepAlive` and a PATH that includes where tmux, git, claude and codex
+were found. Output goes to `~/.personal-ai-workspace/hostd.log`. Because the hostd path
+changes, Codex asks for the one-time hook trust again on its next task. On Linux, use an
+equivalent `systemd --user` unit.
+
+Sleep: a sleeping Mac pauses every agent and is unreachable from the phone. With
+`power.keep_awake: true` (default) hostd holds a macOS `caffeinate -i -s` assertion while any
+task is running or waiting for you, and releases it when none are; the Resources tab shows
+the state. The display may still turn off. Closing a laptop lid without an external display
+still sleeps the Mac. A task left waiting for input keeps the Mac awake, so close tasks you
+are done with: **Mark done** (task → COMPLETED) when the work is finished, **Cancel** when
+it is abandoned.
 
 ## Backup and restore
 ```bash

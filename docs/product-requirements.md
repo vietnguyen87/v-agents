@@ -84,6 +84,8 @@ Legend: ✅ demonstrated by automated test · 🟢 demonstrated with real Claude
 | Preserve provider permissions | ✅ 🟢 permission mode untouched by default |
 
 ## Remaining gaps
+Prioritised backlog with next steps: [project-roadmap.md](project-roadmap.md).
+
 - Native Flutter app (secure OS keychain storage, built-in SSH terminal).
 - Optional GitLab commands (pending_merge_requests, check_mr, review_mr, approve_mr, merge_mr)
   and the `merge_request.updated` event source.

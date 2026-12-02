@@ -45,6 +45,7 @@ spec, including gaps.
 - [Installation](docs/install.md) · [Connectivity: LAN, FortiClient VPN, Tailscale, SSH tunnel](docs/connectivity.md)
 - [Architecture](docs/architecture.md) · [REST & WebSocket API](docs/api.md)
 - [Security](docs/security.md) · [Testing](docs/testing.md) · [Mechanics sheet](MECHANICS.md)
+- [Roadmap and backlog](docs/project-roadmap.md)
 
 ## Commands
 

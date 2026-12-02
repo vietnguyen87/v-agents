@@ -12,6 +12,9 @@ account can do anything you can. Treat tokens like SSH keys.
 - Remote listening requires TLS (TLS 1.2+) unless `allow_insecure_remote` is explicitly set
   for an already-encrypted segment; the alternative is an SSH tunnel to a loopback bind.
 - Provider hook endpoints accept loopback peers only, plus a per-task random hook token.
+  Requests relayed by a local reverse proxy (e.g. `tailscale serve`) are refused by their
+  `X-Forwarded-*` / `Forwarded` / `Tailscale-User-Login` headers, since their peer is loopback
+  but the client is another device.
 - Proxy headers are not trusted; the TCP peer address is used for lockout and hook checks.
 
 ## Authentication
@@ -47,7 +50,8 @@ account can do anything you can. Treat tokens like SSH keys.
   you to review them once ("Hooks need review"). Answer in the Terminal tab with "Trust all and
   continue". Codex stores that trust in `~/.codex/config.toml`, keyed per hook event and content
   hash, and asks again when `approvals.timeout_seconds` or the hostd path changes. Until trusted,
-  hooks do not run.
+  hooks do not run; hostd alerts you from the visible screen text (a fixed label, never the
+  screen content itself) and never answers the prompt for you.
 
 ## Logging and audit
 - Logs pass through a redacting handler (tokens, bearer headers, API keys, private keys,

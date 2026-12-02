@@ -14,6 +14,7 @@ GOTOOLCHAIN=local go test ./...
 | `internal/storage/sqlite` | idempotent migrations, WAL, backup/restore |
 | `internal/agent/claude` | hook registration, permission mode untouched, resume/headless argv, usage parsing, hook output format |
 | `internal/agent/codex` | per-event `-c hooks.<Event>` overrides and TOML quoting, launch argv order |
+| `internal/session` | resize with/without attached clients, raw-log cleaning (all escape forms, cursor-positioned text), captured screen survives cleaning |
 | `internal/task` | lifecycle transition table |
 | `tests` (E2E) | builds `hostd`, runs `--self-test` and `--screenshot` against real tmux + git with the mock agent |
 
@@ -25,8 +26,10 @@ over HTTP/WebSocket:
 3. **act** — approve → agent receives it and exits 0 → COMPLETED; mismatched and duplicate approvals → 409
 4. **commands** — Vietnamese and English parsing, invalid parameter → 422, write command asks for confirmation, forged confirmation → 412
 5. **events** — WebSocket replay from 0 is ordered; reconnect from the cursor gets only new events; notifications persisted
-6. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
-7. **hud** — host status/resources served; Work tab rendered
+6. **startup_prompt** — a startup screen with no hook → WAITING_FOR_APPROVAL + Inbox item (Open terminal only); Enter clears it → RUNNING → COMPLETED
+7. **restart_and_done** — no provider session id before the first hook; resume after a cancel at the startup screen starts a new session; WAITING_FOR_INPUT → Mark done → COMPLETED, again → 409
+8. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
+9. **hud** — host status/resources served; Work tab rendered
 
 The mock agent (`internal/agent/mock`) is a real process using the same hook protocol as
 Claude Code, but it never contacts an AI service. Passing these steps proves the harness,
@@ -57,6 +60,12 @@ surfaces as a structured approval (WAITING_FOR_APPROVAL) and runs after approval
 moves the task to WAITING_FOR_INPUT with a Codex session id; a new terminal prompt moves it back
 to RUNNING and ends again. Then a headless `codex exec` task completes and provider-reported
 token usage is stored. Costs a few cents. Verified with codex-cli 0.172.0.
+
+Also run on 2026-12-02 against the user's own hostd (not a sandbox), through the public API with
+the real Teams webhook and untrusted hooks in a new folder: both startup screens ("Trust this
+folder?", "Hooks need review") were announced as WAITING_FOR_APPROVAL with an Inbox item and
+alert before being answered; the approval, "Waiting for your input" and next-prompt steps
+passed as above, and no webhook delivery was dropped.
 
 Side effect: the test build's hook trust is stored in `~/.codex/config.toml`, so the next Codex
 task started by your own hostd asks for "Hooks need review" once more.
