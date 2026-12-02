@@ -400,7 +400,11 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 	}
 	now := time.Now().UTC()
 	extra["session_id"] = sess.ID
-	extra["provider_session_id"] = launch.ProviderSessionID
+	// Only a resumed id is known to exist. A new session's id is recorded when the agent
+	// proves the conversation exists (its first hook, or the headless log at exit): an id
+	// assigned at launch is not enough, because Claude can exit at its workspace-trust
+	// screen before creating the conversation, and resuming that id then fails.
+	extra["provider_session_id"] = resumeID
 	extra["hook_token_hash"] = security.HashSecret(hookToken)
 	extra["exit_code"] = nil
 	extra["finished_at"] = nil
@@ -411,6 +415,8 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 	reason := "agent started"
 	if resumeID != "" {
 		reason = "agent resumed session " + resumeID
+	} else if t.StartedAt != nil {
+		reason = "agent restarted in a new session (no earlier conversation to resume)"
 	}
 	if err := m.transitionLocked(t, storage.StatusRunning, reason, extra); err != nil {
 		return err
@@ -472,24 +478,45 @@ func (m *Manager) needsWorktree(t storage.Task) bool {
 
 // Cancel stops a task. Active agents get Ctrl+C, then their session is closed.
 func (m *Manager) Cancel(id, actor string) (storage.Task, error) {
+	return m.end(id, actor, storage.StatusCancelled, "cancelled by user", "task.cancel", func(s storage.TaskStatus) error {
+		if s.Terminal() {
+			return fmt.Errorf("%w: task is already %s", ErrInvalidState, s)
+		}
+		return nil
+	})
+}
+
+// Complete records that the user considers the work done: an interactive agent that
+// finished its turn is closed and the task becomes COMPLETED. Cancel is for abandoned work.
+func (m *Manager) Complete(id, actor string) (storage.Task, error) {
+	return m.end(id, actor, storage.StatusCompleted, "marked done by user", "task.complete", func(s storage.TaskStatus) error {
+		if s != storage.StatusWaitingForInput {
+			return fmt.Errorf("%w: only a task waiting for your input can be marked done (task is %s)", ErrInvalidState, s)
+		}
+		return nil
+	})
+}
+
+// end moves a task to a final state chosen by the user and closes its agent session.
+func (m *Manager) end(id, actor string, to storage.TaskStatus, reason, action string, allowed func(storage.TaskStatus) error) (storage.Task, error) {
 	m.mu.Lock()
 	t, err := m.Get(id)
 	if err != nil {
 		m.mu.Unlock()
 		return t, err
 	}
-	if t.Status.Terminal() {
+	if err := allowed(t.Status); err != nil {
 		m.mu.Unlock()
-		return t, fmt.Errorf("%w: task is already %s", ErrInvalidState, t.Status)
+		return t, err
 	}
 	wasActive := t.Status.Active()
-	if err := m.transitionLocked(&t, storage.StatusCancelled, "cancelled by user", nil); err != nil {
+	if err := m.transitionLocked(&t, to, reason, nil); err != nil {
 		m.mu.Unlock()
 		return t, err
 	}
 	m.mu.Unlock()
-	m.audit.Record(actor, "task.cancel", t.ID, "")
-	m.approvals.CancelForTask(t.ID, "task cancelled")
+	m.audit.Record(actor, action, t.ID, "")
+	m.approvals.CancelForTask(t.ID, reason)
 	if wasActive {
 		if s, err := m.Session(t.SessionID); err == nil {
 			_ = m.tmux.SendKeys(s.TmuxSession, "C-c")
@@ -505,7 +532,9 @@ func (m *Manager) Cancel(id, actor string) (storage.Task, error) {
 	return t, nil
 }
 
-// Resume restarts a finished task's provider session in a new terminal session.
+// Resume continues a finished task's provider session in a new terminal session. When
+// the agent never started a conversation (no session id was confirmed), it starts the
+// task again in a new session instead.
 func (m *Manager) Resume(id, actor string) (storage.Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -517,14 +546,11 @@ func (m *Manager) Resume(id, actor string) (storage.Task, error) {
 	if err != nil {
 		return t, err
 	}
-	if !prov.Capabilities().Resume {
+	if t.ProviderSessionID != "" && !prov.Capabilities().Resume {
 		return t, fmt.Errorf("%w: %s", agent.ErrUnsupported, "resume")
 	}
 	if !t.Status.Terminal() {
 		return t, fmt.Errorf("%w: the agent is still active; open its terminal instead", ErrInvalidState)
-	}
-	if t.ProviderSessionID == "" {
-		return t, fmt.Errorf("%w: no provider session id was recorded for this task", ErrInvalidState)
 	}
 	if ok, why := m.reg.Detect(prov); !ok {
 		return t, fmt.Errorf("provider %s is not available: %s", t.Provider, why)
@@ -536,7 +562,7 @@ func (m *Manager) Resume(id, actor string) (storage.Task, error) {
 		m.closeSession(old)
 		m.db.Model(&old).Updates(map[string]any{"state": storage.SessionEnded, "ended_at": time.Now().UTC()})
 	}
-	m.audit.Record(actor, "task.resume", t.ID, t.ProviderSessionID)
+	m.audit.Record(actor, "task.resume", t.ID, nonEmpty(t.ProviderSessionID, "new session"))
 	return t, m.launchLocked(&t, t.ProviderSessionID)
 }
 

@@ -93,6 +93,7 @@ func NewRouter(d Deps) http.Handler {
 	v1.GET("/tasks/:id", s.getTask)
 	v1.POST("/tasks/:id/start", s.startTask)
 	v1.POST("/tasks/:id/cancel", s.cancelTask)
+	v1.POST("/tasks/:id/complete", s.completeTask)
 	v1.POST("/tasks/:id/resume", s.resumeTask)
 	v1.POST("/tasks/:id/archive", s.archiveTask)
 

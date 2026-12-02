@@ -162,8 +162,9 @@ async function openTask(id) {
     ${t.status_reason ? `<div class="meta">${esc(t.status_reason)}</div>` : ''}
     <div class="actions">
       ${t.status === 'CREATED' ? `<button class="btn primary" data-act="start" data-id="${t.id}">Start</button>` : ''}
+      ${t.status === 'WAITING_FOR_INPUT' ? `<button class="btn ok" data-act="complete" data-id="${t.id}">Mark done</button>` : ''}
       ${!ended ? `<button class="btn danger" data-act="cancel" data-id="${t.id}">Cancel</button>` : ''}
-      ${ended && t.provider_session_id ? `<button class="btn" data-act="resume" data-id="${t.id}">Resume session</button>` : ''}
+      ${ended ? `<button class="btn" data-act="resume" data-id="${t.id}">${t.provider_session_id ? 'Resume session' : 'Restart'}</button>` : ''}
       ${t.session_id ? `<button class="btn" data-act="openterm" data-session="${t.session_id}">Open terminal</button>` : ''}
       ${ended && !t.archived ? `<button class="btn" data-act="archive" data-id="${t.id}">Archive</button>` : ''}
     </div>
@@ -636,8 +637,9 @@ document.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-act]'); if (!btn) return;
   const d = btn.dataset;
   switch (d.act) {
-    case 'start': case 'cancel': case 'resume': case 'archive':
+    case 'start': case 'cancel': case 'complete': case 'resume': case 'archive':
       if (d.act === 'cancel' && !confirm('Cancel this task and stop its agent?')) return;
+      if (d.act === 'complete' && !confirm('Mark this task done and close its agent session?')) return;
       try { await api(`/api/v1/tasks/${d.id}/${d.act}`, { method: 'POST' }); toast(`Task ${d.act} requested`); openTask(d.id); loadTasks(); }
       catch (err) { toast(err.message, 'error'); }
       break;

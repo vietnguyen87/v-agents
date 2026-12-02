@@ -67,6 +67,8 @@ func Run(path, exe, version string, web fs.FS) error {
 	add("events", err, d)
 	d, err = stepStartupPrompt(sb)
 	add("startup_prompt", err, d)
+	d, err = stepRestartAndDone(sb)
+	add("restart_and_done", err, d)
 	d, err = stepConcurrencyRecovery(sb)
 	add("concurrency_recovery", err, d)
 	d, err = stepHUD(sb)
@@ -298,6 +300,62 @@ func stepStartupPrompt(sb *Sandbox) (string, error) {
 		return "", errors.New("task did not return to RUNNING when the prompt screen cleared")
 	}
 	return fmt.Sprintf("startup screen → WAITING_FOR_APPROVAL with Inbox item %q (Open terminal); Enter cleared it → RUNNING → COMPLETED", item.Message), nil
+}
+
+// stepRestartAndDone: a task whose agent stopped before starting a conversation is
+// restarted in a new session (there is nothing to resume), and a task waiting for
+// input can be marked done by the user.
+func stepRestartAndDone(sb *Sandbox) (string, error) {
+	t, err := sb.CreateTask("Declined startup screen", "testing", "interactive", "startup")
+	if err != nil {
+		return "", err
+	}
+	if t, err = sb.WaitStatus(t.ID, 10*time.Second, storage.StatusWaitingForApproval); err != nil {
+		return "", err
+	}
+	if t.ProviderSessionID != "" {
+		return "", fmt.Errorf("session id %q recorded before the agent sent any hook", t.ProviderSessionID)
+	}
+	if _, err := sb.API("POST", "/api/v1/tasks/"+t.ID+"/cancel", nil, nil); err != nil {
+		return "", err
+	}
+	if _, err := sb.API("POST", "/api/v1/tasks/"+t.ID+"/resume", nil, &t); err != nil {
+		return "", err
+	}
+	if !strings.Contains(t.StatusReason, "new session") {
+		return "", fmt.Errorf("resume without a conversation gave %q, want a restart in a new session", t.StatusReason)
+	}
+	if t, err = sb.WaitStatus(t.ID, 10*time.Second, storage.StatusWaitingForApproval); err != nil {
+		return "", err
+	}
+	if _, err := sb.API("POST", "/api/v1/sessions/"+t.SessionID+"/input", map[string]any{"keys": []string{"Enter"}}, nil); err != nil {
+		return "", err
+	}
+	if t, err = sb.WaitStatus(t.ID, 20*time.Second, storage.StatusCompleted); err != nil {
+		return "", err
+	}
+	if t.ProviderSessionID == "" {
+		return "", errors.New("no session id recorded after the agent's hooks arrived")
+	}
+
+	idle, err := sb.CreateTask("Finished turn", "testing", "interactive", "idle")
+	if err != nil {
+		return "", err
+	}
+	if _, err = sb.WaitStatus(idle.ID, 10*time.Second, storage.StatusWaitingForInput); err != nil {
+		return "", err
+	}
+	if _, err := sb.API("POST", "/api/v1/tasks/"+idle.ID+"/complete", nil, nil); err != nil {
+		return "", err
+	}
+	if idle, err = sb.WaitStatus(idle.ID, 5*time.Second, storage.StatusCompleted); err != nil {
+		return "", err
+	}
+	if code, _ := sb.API("POST", "/api/v1/tasks/"+idle.ID+"/complete", nil, nil); code != 409 {
+		return "", fmt.Errorf("marking a finished task done returned %d, want 409", code)
+	}
+	return fmt.Sprintf("no session id before the first hook; resume after cancel → %q → COMPLETED with id %s; "+
+		"WAITING_FOR_INPUT → Mark done → COMPLETED (%s), again → 409", "restarted in a new session", t.ProviderSessionID, idle.StatusReason), nil
 }
 
 func stepConcurrencyRecovery(sb *Sandbox) (string, error) {

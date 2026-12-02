@@ -200,6 +200,9 @@ func (s *Server) startTask(c *gin.Context) {
 func (s *Server) cancelTask(c *gin.Context) {
 	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Cancel(id, a) })
 }
+func (s *Server) completeTask(c *gin.Context) {
+	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Complete(id, a) })
+}
 func (s *Server) resumeTask(c *gin.Context) {
 	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Resume(id, a) })
 }
