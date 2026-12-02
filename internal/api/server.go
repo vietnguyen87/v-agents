@@ -208,9 +208,17 @@ func (s *Server) auth(c *gin.Context) {
 	c.Next()
 }
 
+// proxyHeaders mark a request relayed by a local reverse proxy such as `tailscale serve`:
+// its TCP peer is loopback, but the client is another device.
+var proxyHeaders = []string{"X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "Forwarded", "Tailscale-User-Login"}
+
 func (s *Server) loopbackOnly(c *gin.Context) {
 	ip := net.ParseIP(remoteIP(c.Request))
-	if ip == nil || !ip.IsLoopback() {
+	proxied := false
+	for _, h := range proxyHeaders {
+		proxied = proxied || c.GetHeader(h) != ""
+	}
+	if ip == nil || !ip.IsLoopback() || proxied {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "hooks are only accepted from this host"})
 		return
 	}
