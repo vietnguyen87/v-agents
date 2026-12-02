@@ -425,6 +425,27 @@ func jsonLogPath(s storage.AgentSession) string {
 	return strings.TrimSuffix(s.LogPath, ".log") + ".jsonl"
 }
 
+// screenPath is where the last rendered screen of a closed session is kept.
+func screenPath(s storage.AgentSession) string {
+	return strings.TrimSuffix(s.LogPath, ".log") + ".screen.txt"
+}
+
+// snapshotLines is how much scrollback is kept with the final screen; it matches
+// the largest output request the API accepts.
+const snapshotLines = 10000
+
+// closeSession saves the session's final rendered screen (with scrollback and
+// colours) and then kills it. The raw output log only holds the drawing commands of
+// full-screen agents, so this snapshot is what Output shows once tmux is gone.
+func (m *Manager) closeSession(s storage.AgentSession) {
+	if screen, err := m.tmux.Capture(s.TmuxSession, snapshotLines, true); err == nil && s.LogPath != "" {
+		if err := os.WriteFile(screenPath(s), []byte(screen), 0o600); err != nil {
+			m.log.Warn("could not save final terminal screen", "session", s.TmuxSession, "err", err)
+		}
+	}
+	_ = m.tmux.Kill(s.TmuxSession) // the raw output log stays on disk as a fallback
+}
+
 func displayName(p agent.Provider) string { return p.Capabilities().DisplayName }
 
 func (m *Manager) promptFor(t storage.Task, resumeID string) string {
@@ -472,12 +493,12 @@ func (m *Manager) Cancel(id, actor string) (storage.Task, error) {
 	if wasActive {
 		if s, err := m.Session(t.SessionID); err == nil {
 			_ = m.tmux.SendKeys(s.TmuxSession, "C-c")
-			go func(name, sid string) {
+			go func(s storage.AgentSession) {
 				time.Sleep(3 * time.Second)
-				_ = m.tmux.Kill(name)
-				m.db.Model(&storage.AgentSession{}).Where("id = ?", sid).
+				m.closeSession(s)
+				m.db.Model(&storage.AgentSession{}).Where("id = ?", s.ID).
 					Updates(map[string]any{"state": storage.SessionEnded, "ended_at": time.Now().UTC(), "updated_at": time.Now().UTC()})
-			}(s.TmuxSession, s.ID)
+			}(s)
 		}
 	}
 	m.schedule()
@@ -512,7 +533,7 @@ func (m *Manager) Resume(id, actor string) (storage.Task, error) {
 		return t, fmt.Errorf("all %d task slots are busy; try again when a task finishes", m.opt.MaxConcurrent)
 	}
 	if old, err := m.Session(t.SessionID); err == nil {
-		_ = m.tmux.Kill(old.TmuxSession) // its output log stays on disk
+		m.closeSession(old)
 		m.db.Model(&old).Updates(map[string]any{"state": storage.SessionEnded, "ended_at": time.Now().UTC()})
 	}
 	m.audit.Record(actor, "task.resume", t.ID, t.ProviderSessionID)
@@ -583,8 +604,10 @@ func (m *Manager) LiveSession(id string) (SessionStatus, error) {
 		AttachCommand: m.tmux.AttachCommand(s.TmuxSession)}, nil
 }
 
-// Output returns the session's terminal content; when the tmux session is gone it
-// falls back to the last lines of the persisted output log.
+// Output returns the session's terminal content. When the tmux session is gone it
+// returns the final screen saved when the session was closed, or, if none was saved
+// (the session vanished on its own), the persisted output log with its terminal
+// control sequences removed.
 func (m *Manager) Output(sessionID string, lines int, ansi bool) (string, bool, error) {
 	s, err := m.Session(sessionID)
 	if err != nil {
@@ -597,11 +620,14 @@ func (m *Manager) Output(sessionID string, lines int, ansi bool) (string, bool, 
 	if !errors.Is(err, session.ErrNoSession) {
 		return "", false, err
 	}
-	raw, rerr := os.ReadFile(s.LogPath)
-	if rerr != nil {
+	var text string
+	if screen, serr := os.ReadFile(screenPath(s)); serr == nil {
+		text = session.CleanTerminalLog(string(screen), ansi) // keeps its layout; drops colours unless ansi
+	} else if raw, rerr := os.ReadFile(s.LogPath); rerr == nil {
+		text = session.CleanTerminalLog(string(raw), ansi)
+	} else {
 		return "", false, errors.New("terminal session has ended and no output log was kept")
 	}
-	text := string(raw)
 	parts := strings.Split(text, "\n")
 	if lines > 0 && len(parts) > lines {
 		parts = parts[len(parts)-lines:]
