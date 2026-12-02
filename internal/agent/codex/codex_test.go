@@ -86,7 +86,7 @@ func TestLaunchArgvOrder(t *testing.T) {
 	if !h.Headless || exec < 0 || slices.Contains(h.Argv[exec:], "-c") {
 		t.Fatalf("-c options must precede exec: %v", h.Argv)
 	}
-	if got := h.Argv[exec:]; !slices.Equal(got, []string{"exec", "resume", "abc", "--json", "go"}) {
+	if got := h.Argv[exec:]; !slices.Equal(got, []string{"exec", "resume", "abc", "--json", "--", "go"}) {
 		t.Fatalf("headless tail = %v", got)
 	}
 	if !slices.Contains(h.Argv, `approval_policy="on-request"`) {
@@ -107,8 +107,29 @@ func TestLaunchWithoutHookCommandAddsNoOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(l.Argv, []string{"codex", "hi"}) {
+	if !slices.Equal(l.Argv, []string{"codex", "--", "hi"}) {
 		t.Fatalf("argv = %v", l.Argv)
+	}
+}
+
+// A prompt starting with "-" (a pasted bullet list) must reach Codex as the prompt, not as
+// an option: without "--" codex-cli exits with "unexpected argument".
+func TestLaunchSeparatesDashPromptFromOptions(t *testing.T) {
+	p := &Provider{Path: "codex"}
+	const prompt = "- fix the login bug\n- add a test"
+	for _, req := range []agent.LaunchRequest{
+		{Mode: agent.ModeInteractive, Prompt: prompt},
+		{Mode: agent.ModeInteractive, Prompt: prompt, ResumeSessionID: "abc"},
+		{Mode: agent.ModeHeadless, Prompt: prompt},
+		{Mode: agent.ModeHeadless, Prompt: prompt, ResumeSessionID: "abc"},
+	} {
+		l, err := p.Launch(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := l.Argv[len(l.Argv)-2:]; !slices.Equal(got, []string{"--", prompt}) {
+			t.Fatalf("mode %s resume %q: argv = %v", req.Mode, req.ResumeSessionID, l.Argv)
+		}
 	}
 }
 

@@ -70,8 +70,10 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 	} else if req.ResumeSessionID != "" {
 		argv = append(argv, "resume", req.ResumeSessionID)
 	}
+	// "--" keeps a prompt that starts with "-" (a pasted bullet list) from being parsed as
+	// an option; codex, codex exec and both resume forms all accept it before [PROMPT].
 	if strings.TrimSpace(req.Prompt) != "" {
-		argv = append(argv, req.Prompt)
+		argv = append(argv, "--", req.Prompt)
 	}
 	// A new session's id arrives with its first hook; a resumed one keeps its id.
 	return agent.Launch{Argv: argv, Headless: headless, ProviderSessionID: req.ResumeSessionID}, nil
