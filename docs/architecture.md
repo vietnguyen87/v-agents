@@ -32,7 +32,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 | `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, monitor loop, restart recovery, hook handling |
 | `session` | Session Manager: tmux wrapper (dedicated socket), in-pane launcher (`run-agent`) |
 | `agent` + `agent/claude`, `agent/codex`, `agent/mock` | Agent Adapter Registry and adapters; capabilities are explicit |
-| `workspace` | Context Manager: repositories, git worktrees, prompt assembly, category guidance |
+| `workspace` | Context Manager: repositories, git worktrees, prompt assembly, category guidance; read-only task diffs (`diff.go`) |
 | `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser |
 | `approval` | Permission Manager: requests, validation, delivery to waiting provider hooks |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
@@ -52,7 +52,8 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
    repository is busy), asks the provider for its command line, writes a private launch
    spec (argv, env with a per-task hook token) and starts
    `tmux new-session -d … -- hostd run-agent --spec FILE`. Arguments are passed as argv,
-   never through a shell.
+   never through a shell. On the first launch it also records the working tree's HEAD as
+   `base_commit`, the start of the task's diff.
 2. `run-agent` deletes the spec, runs the agent attached to the pane's PTY and records the
    exit code (`remain-on-exit` keeps the last screen). The pane's raw bytes are also
    appended to `<session>.log` via `pipe-pane`. Before hostd kills a session (cancel,
@@ -105,7 +106,8 @@ SQLite at `~/.personal-ai-workspace/data/workspace.db` (0600, WAL, busy timeout 
 foreign keys, one writer connection). Tables: tasks, agent_sessions, repositories, events,
 notifications, approval_requests, command_history, host_metrics, agent_usage,
 application_settings, audit_logs, client_tokens, schema_migrations. Migrations are embedded
-SQL files in `migrations/`, applied in order once.
+SQL files in `migrations/`, applied in order once. `tasks.base_commit` was added by
+migration `0002_task_base_commit.sql`; tasks recorded before it keep an empty value.
 
 ## Extension points
 
@@ -134,6 +136,9 @@ PostgreSQL and a push service of hostd's own are intentionally not implemented.
   This is the only screen reading; task state otherwise comes from hooks.
 - Interactive Codex sessions report no token usage or cost; headless `codex exec` reports
   tokens only.
+- Task diffs: tasks without a worktree work in the repository itself, so their diff includes
+  changes made outside the task. A single line longer than 256 KB is dropped when a patch is
+  cut. Files inside a nested git repository are not listed.
 - Codex hooks run only after the one-time "Hooks need review" trust (see
   [install.md](install.md#codex-cli-optional)); until then the startup-screen check above is
   what alerts you. Headless `codex exec` skips untrusted hooks silently.

@@ -15,7 +15,8 @@ GOTOOLCHAIN=local go test ./...
 | `internal/agent/claude` | hook registration, permission mode untouched, resume/headless argv, usage parsing, hook output format |
 | `internal/agent/codex` | per-event `-c hooks.<Event>` overrides and TOML quoting, launch argv order |
 | `internal/session` | resize with/without attached clients, raw-log cleaning (all escape forms, cursor-positioned text), captured screen survives cleaning |
-| `internal/task` | lifecycle transition table |
+| `internal/task` | lifecycle transition table; diff base resolution (recorded base, branch-start and HEAD fallbacks, missing base) |
+| `internal/workspace` | task diff on temp repos: commits, uncommitted and untracked files, filter drivers not run, literal pathspecs, symlinks not followed, unchanged paths refused, branch-start reflog |
 | `tests` (E2E) | builds `hostd`, runs `--self-test` and `--screenshot` against real tmux + git with the mock agent |
 
 ### The self-test (`hostd --self-test report.json`)
@@ -28,8 +29,9 @@ over HTTP/WebSocket:
 5. **events** — WebSocket replay from 0 is ordered; reconnect from the cursor gets only new events; notifications persisted
 6. **startup_prompt** — a startup screen with no hook → WAITING_FOR_APPROVAL + Inbox item (Open terminal only); Enter clears it → RUNNING → COMPLETED
 7. **restart_and_done** — no provider session id before the first hook; resume after a cancel at the startup screen starts a new session; WAITING_FOR_INPUT → Mark done → COMPLETED, again → 409
-8. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
-9. **hud** — host status/resources served; Work tab rendered
+8. **diff** — a task records `base_commit` at launch; the diff lists a modified tracked file and a new untracked file, marks the task not isolated with a note; a file patch is redacted; an unlisted path → 404
+9. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
+10. **hud** — host status/resources served; Work tab rendered
 
 The mock agent (`internal/agent/mock`) is a real process using the same hook protocol as
 Claude Code, but it never contacts an AI service. Passing these steps proves the harness,

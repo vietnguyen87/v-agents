@@ -21,7 +21,7 @@ this file is the working backlog.
 
 Items are grouped by the order to do them in (reviewed 2026-12-02). Numbers 1–11 are the
 original backlog ids, letters A–G were added in that review and H during the phone checks; all stay stable when items
-move. Items 1, 3, 5 and H are done; items 10 and 11 are closed.
+move. Items 1, 3, 5, B and H are done; items 10 and 11 are closed.
 
 ### Stage 1 — this week
 
@@ -93,9 +93,6 @@ move. Items 1, 3, 5 and H are done; items 10 and 11 are closed.
 
 ### Stage 3 — daily use from the phone
 
-- **#B View a task's changes (worktree diff).** Nothing shows a diff today, and it is the first
-   thing wanted after "Completed". Read-only: `git diff --stat` plus per-file diff, passed
-   through the existing secret redaction. Highest daily value of the new items.
 - **#D Quick reply from the Inbox.** For "Waiting for your input", type or pick a reply
    ("continue", "run tests", free text) in place instead of opening the Terminal tab. Uses the
    existing `SendInput`.
@@ -155,6 +152,12 @@ move. Items 1, 3, 5 and H are done; items 10 and 11 are closed.
    option. Checked against codex-cli 0.172.0 for `codex`, `codex resume`, `codex exec` and
    `codex exec resume`: without `--` it exits with "unexpected argument"; with it the full
    hostd argv parses.
+- ~~**#B View a task's changes (worktree diff).**~~ **Done 2026-12-02.** The task sheet's
+   "Changes" section lists what the task changed since its first launch (`base_commit`;
+   older tasks fall back to their branch start or HEAD, with a note): commits, uncommitted and
+   new untracked files. Tap a file for its coloured, redacted diff. Read-only git (see
+   [security.md](security.md)). Covered by the workspace and task unit tests and the `diff`
+   self-test step.
 - **Terminal tab after a session closes: done 2026-12-02.** The Terminal tab used to show
   raw drawing codes once tmux was gone. Cancel and resume now save the final rendered screen
   before closing the session; a session that vanished on its own shows its raw log with
@@ -172,7 +175,7 @@ move. Items 1, 3, 5 and H are done; items 10 and 11 are closed.
   with "No such file or directory" (seen in Codex logs on 2026-12-01).
 
 ## Suggested order
-Stage 1 (verify 7 for Codex; 3, 5 and H done) → A → E → B, D → C, G → 4 → F → spike for 2. Do 9 only if GitLab in
+Stage 1 (verify 7 for Codex; 3, 5 and H done) → A → E → D → C, G → 4 → F → spike for 2. Do 9 only if GitLab in
 the app is wanted.
 
 Changes from the previous order: items 3 and 5 moved to the front; item 1 widened into a

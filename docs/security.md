@@ -35,6 +35,18 @@ account can do anything you can. Treat tokens like SSH keys.
 - Terminal input is limited to literal text plus a whitelist of named keys, for managed
   sessions only. Disable with `terminal.web_input_enabled: false` to require SSH.
 - Data directory and database are 0700/0600.
+- Task diffs read the agent's repository without changing it. Git runs with argv only, with
+  `--no-optional-locks` (no index writes), `core.fsmonitor` off, literal pathspecs, and no
+  external diff or textconv programs. Every configured clean/process filter driver is blanked,
+  so repository filters never run as hostd and LFS or git-crypt files show their raw content
+  (a `required` filter is relaxed instead of failing the diff). Signature display is off, so
+  the repository's `gpg.program` never runs, and missing objects of a partial clone are not
+  fetched (`GIT_NO_LAZY_FETCH`). Each git call has a 20 s timeout and a 64 MB output cap.
+- Untracked files are read through `os.Root`. A symlink is shown as its target text and is
+  never followed, and a path replaced by a link between check and open is refused
+  (`O_NOFOLLOW`; `O_NONBLOCK` so a FIFO cannot hang the request).
+- Diff patches pass `security.Redact` (known secret shapes) before being cut at 256 KB, so a
+  cut never splits a secret. Only files listed as changed can be fetched.
 
 ## Agent permissions
 - Claude Code's own permission system stays in charge. hostd never adds

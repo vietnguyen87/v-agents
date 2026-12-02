@@ -29,7 +29,9 @@ Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream n
 |---|---|---|
 | GET | `/api/v1/tasks?active=1&archived=1&status=` | |
 | POST | `/api/v1/tasks` | `{title, description, provider, category, mode: interactive|headless, repository_id | working_dir, isolation: auto|worktree|none, start}` |
-| GET | `/api/v1/tasks/{id}` | task, live session, approvals, notifications, usage, events |
+| GET | `/api/v1/tasks/{id}` | task, live session, approvals, notifications, usage, events. The task's `base_commit` is the start of its diff: the working-tree HEAD at first launch (empty tree when the repo has no commits); resume keeps it; empty for tasks recorded before it existed |
+| GET | `/api/v1/tasks/{id}/diff` | what the task changed since its base: `{base, base_source: task_start|branch_start|head, isolated, files[{path, old_path, status, additions, deletions, binary, truncated}], truncated, note}`. Covers commits after base, uncommitted tracked changes and non-ignored untracked files; max 500 files. `status`: added, modified, deleted, renamed, copied, type_changed, untracked. `base_source` `branch_start` and `head` are the fallbacks for older tasks (see note). `410` working dir gone, `409` not a git repo |
+| GET | `/api/v1/tasks/{id}/diff?path=P` | `{path, patch, binary, truncated}` for one changed file; `404` when P is not in the file list (including non-local paths). Patch is redacted and cut at 256 KB on a line boundary; binary files have no patch |
 | POST | `/api/v1/tasks/{id}/start` | CREATED → RUNNING (or QUEUED when slots are full) |
 | POST | `/api/v1/tasks/{id}/cancel` | Ctrl+C, then the session is closed after 3 s |
 | POST | `/api/v1/tasks/{id}/complete` | "Mark done": WAITING_FOR_INPUT → COMPLETED (`marked done by user`), session closed as on cancel; other states `409` |
