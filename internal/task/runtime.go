@@ -40,9 +40,68 @@ func (m *Manager) Poll() {
 		if !t.Status.Active() {
 			continue
 		}
-		m.checkSession(t.ID, false)
+		if m.checkSession(t.ID, false) == "alive" {
+			m.watchStartupPrompt(t.ID)
+		}
 	}
 	m.schedule()
+}
+
+// startupPromptWindow bounds how long after launch the screen is checked for a startup
+// prompt, so later agent output that merely quotes a prompt's text is not mistaken for one.
+const startupPromptWindow = 2 * time.Minute
+
+// watchStartupPrompt covers the gap before the first hook: a provider startup screen (such
+// as Codex's hook or folder trust question) waits for the user while no hook can report
+// it. It moves the task to WAITING_FOR_APPROVAL with an Inbox item and alert, and back to
+// RUNNING once the screen is gone. The first hook ends the watch (see HandleHook).
+func (m *Manager) watchStartupPrompt(taskID string) {
+	t, err := m.Get(taskID)
+	if err != nil || t.Mode != agent.ModeInteractive || t.SessionID == "" {
+		return
+	}
+	if _, hooked := m.hooked.Load(t.SessionID); hooked {
+		return
+	}
+	prov, err := m.reg.Get(t.Provider)
+	if err != nil {
+		return
+	}
+	det, ok := prov.(agent.PromptDetector)
+	if !ok {
+		return
+	}
+	s, err := m.Session(t.SessionID)
+	if err != nil {
+		return
+	}
+	announced, _ := m.prompts.Load(s.ID)
+	if announced == nil && time.Since(s.CreatedAt) > startupPromptWindow {
+		return
+	}
+	screen, err := m.tmux.Capture(s.TmuxSession, 0, false)
+	if err != nil {
+		return
+	}
+	p, found := det.DetectPrompt(screen)
+	switch {
+	case found && p.Kind != announced:
+		m.prompts.Store(s.ID, p.Kind)
+		m.setStatusIf(t.ID, storage.StatusWaitingForApproval, "waiting at a terminal prompt: "+p.Label,
+			storage.StatusRunning, storage.StatusWaitingForInput)
+		m.bus.Publish(event.Event{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+			SessionID: s.ID, Message: t.Title + ": " + p.Label + " — answer it in the Terminal tab",
+			Payload: map[string]any{"terminal_prompt": p.Kind, "prompt_label": p.Label}})
+	case !found && announced != nil:
+		m.clearStartupPrompt(t.ID, s.ID)
+	}
+}
+
+// clearStartupPrompt ends an announced startup prompt wait for the session.
+func (m *Manager) clearStartupPrompt(taskID, sessionID string) {
+	if _, ok := m.prompts.LoadAndDelete(sessionID); ok {
+		m.setStatusIf(taskID, storage.StatusRunning, "terminal prompt answered", storage.StatusWaitingForApproval)
+	}
 }
 
 // checkSession reconciles one task with its tmux session. afterRestart changes the
@@ -207,6 +266,9 @@ func (m *Manager) HandleHook(provider, hookEvent, taskID, token string, body []b
 			return hookclient.Decision{}, fmt.Errorf("hook payload is not JSON: %w", err)
 		}
 	}
+	// A hook means the agent is past its startup screens.
+	m.hooked.Store(t.SessionID, true)
+	m.clearStartupPrompt(t.ID, t.SessionID)
 	if tp := agent.Str(p, "transcript_path"); tp != "" {
 		m.transcripts.Store(t.ID, tp)
 	}

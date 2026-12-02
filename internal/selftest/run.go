@@ -65,6 +65,8 @@ func Run(path, exe, version string, web fs.FS) error {
 	add("commands", err, d)
 	d, err = stepEvents(sb, taskID)
 	add("events", err, d)
+	d, err = stepStartupPrompt(sb)
+	add("startup_prompt", err, d)
 	d, err = stepConcurrencyRecovery(sb)
 	add("concurrency_recovery", err, d)
 	d, err = stepHUD(sb)
@@ -250,6 +252,52 @@ func stepEvents(sb *Sandbox, taskID string) (string, error) {
 		return "", errors.New("no persisted notifications for the task")
 	}
 	return fmt.Sprintf("WebSocket replay from cursor 0 delivered %d ordered events; reconnect from cursor %d delivered %d new, 0 duplicates; %d notifications persisted for the task", len(evs), last, len(more), len(inbox.Notifications)), nil
+}
+
+// stepStartupPrompt covers an agent that waits at a startup screen before any hook runs
+// (like Codex's hook or folder trust question): the task must not look RUNNING.
+func stepStartupPrompt(sb *Sandbox) (string, error) {
+	task, err := sb.CreateTask("Startup prompt", "testing", "interactive", "startup")
+	if err != nil {
+		return "", err
+	}
+	if task, err = sb.WaitStatus(task.ID, 10*time.Second, storage.StatusWaitingForApproval); err != nil {
+		return "", err
+	}
+	var inbox struct {
+		Notifications []storage.Notification `json:"notifications"`
+	}
+	sb.API("GET", "/api/v1/notifications?task_id="+task.ID, nil, &inbox)
+	var item *storage.Notification
+	for i, n := range inbox.Notifications {
+		if n.Type == "agent.permission_requested" {
+			item = &inbox.Notifications[i]
+		}
+	}
+	if item == nil {
+		return "", errors.New("no Inbox item for the startup prompt")
+	}
+	if !strings.Contains(item.Actions, "open_terminal") || strings.Contains(item.Actions, "approve") {
+		return "", fmt.Errorf("startup prompt Inbox actions are %s, want Open terminal only", item.Actions)
+	}
+	if _, err := sb.API("POST", "/api/v1/sessions/"+task.SessionID+"/input", map[string]any{"keys": []string{"Enter"}}, nil); err != nil {
+		return "", err
+	}
+	if _, err := sb.WaitStatus(task.ID, 20*time.Second, storage.StatusCompleted); err != nil {
+		return "", err
+	}
+	_, evs, err := sb.StreamEvents(0, 1500*time.Millisecond)
+	if err != nil {
+		return "", err
+	}
+	answered := false
+	for _, e := range evs {
+		answered = answered || (e.TaskID == task.ID && e.Type == "task.status_changed" && strings.Contains(e.Payload, "terminal prompt answered"))
+	}
+	if !answered {
+		return "", errors.New("task did not return to RUNNING when the prompt screen cleared")
+	}
+	return fmt.Sprintf("startup screen → WAITING_FOR_APPROVAL with Inbox item %q (Open terminal); Enter cleared it → RUNNING → COMPLETED", item.Message), nil
 }
 
 func stepConcurrencyRecovery(sb *Sandbox) (string, error) {

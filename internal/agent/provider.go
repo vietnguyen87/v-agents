@@ -86,6 +86,19 @@ type Provider interface {
 	Usage(src UsageSource) (*Usage, error)
 }
 
+// TerminalPrompt is a screen on which the agent waits for the user before any hook runs,
+// such as a startup trust question. Label is fixed provider text, safe to send in alerts.
+type TerminalPrompt struct {
+	Kind  string
+	Label string
+}
+
+// PromptDetector is implemented by providers whose agent can stop at a startup screen
+// that no hook reports. DetectPrompt looks at the visible terminal screen.
+type PromptDetector interface {
+	DetectPrompt(screen string) (TerminalPrompt, bool)
+}
+
 // Registry holds the configured providers.
 type Registry struct {
 	mu        sync.RWMutex

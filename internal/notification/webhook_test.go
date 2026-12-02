@@ -97,6 +97,8 @@ func TestComposeTexts(t *testing.T) {
 	}{
 		{event.AgentPermission, `{"expired_approval_id":"a1"}`, "Approval timed out: answer the prompt in the terminal", true},
 		{event.AgentPermission, `{}`, "Needs permission: answer the prompt in the terminal", true},
+		{event.AgentPermission, `{"terminal_prompt":"codex_hooks_review","prompt_label":"Trust hooks"}`,
+			"Waiting at a startup prompt: answer it in the terminal (Trust hooks)", true},
 		{event.AgentWaitingInput, `{}`, "Waiting for your input", true},
 		{event.AgentCompleted, `{}`, "Completed", true},
 		{event.AgentFailed, `{}`, "Failed", true},

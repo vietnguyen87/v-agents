@@ -141,3 +141,23 @@ func TestTOMLString(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectPromptRecognisesStartupScreens(t *testing.T) {
+	p := &Provider{}
+	cases := []struct {
+		screen, kind string
+	}{
+		{"  Hooks need review\n  6 hooks are new or changed\n› 1. Review", "codex_hooks_review"},
+		{"> You are in /tmp/wt\n  Trust this folder?\n  1. Yes, continue", "codex_folder_trust"},
+		{"• Working (3s • esc to interrupt)\n› Run the tests", ""},
+	}
+	for _, c := range cases {
+		got, ok := p.DetectPrompt(c.screen)
+		if ok != (c.kind != "") || got.Kind != c.kind {
+			t.Errorf("screen %q: got %q ok=%v, want %q", c.screen, got.Kind, ok, c.kind)
+		}
+		if ok && got.Label == "" {
+			t.Errorf("prompt %s has no label for the alert", got.Kind)
+		}
+	}
+}

@@ -56,6 +56,12 @@ func Compose(ev storage.Event, taskTitle string) (Push, bool) {
 			}
 		case payload["expired_approval_id"] != nil:
 			p.Text = "Approval timed out: answer the prompt in the terminal"
+		case payload["terminal_prompt"] != nil:
+			// The label is fixed provider text (agent.TerminalPrompt), not agent output.
+			p.Text = "Waiting at a startup prompt: answer it in the terminal"
+			if label, _ := payload["prompt_label"].(string); label != "" {
+				p.Text += " (" + label + ")"
+			}
 		default:
 			p.Text = "Needs permission: answer the prompt in the terminal"
 		}

@@ -9,6 +9,8 @@
 //	fail               prints and exits 3
 //	long               runs for 30 seconds (concurrency and recovery tests)
 //	idle               finishes a turn, then waits for terminal input
+//	startup            waits at a startup prompt before any hook (like Codex's trust
+//	                   screens), then clears the screen and finishes
 package mock
 
 import (
@@ -68,6 +70,17 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 
 func (p *Provider) Usage(agent.UsageSource) (*agent.Usage, error) { return nil, nil }
 
+// startupMarker is the text of the mock's startup prompt (scenario "startup").
+const startupMarker = "Startup check: press Enter to continue"
+
+// DetectPrompt reports the mock's startup prompt.
+func (p *Provider) DetectPrompt(screen string) (agent.TerminalPrompt, bool) {
+	if strings.Contains(screen, startupMarker) {
+		return agent.TerminalPrompt{Kind: "mock_startup", Label: "Mock agent startup check"}, true
+	}
+	return agent.TerminalPrompt{}, false
+}
+
 // Run is the mock agent process body (`hostd mock-agent`).
 func Run(scenario, sessionID string) int {
 	c, err := hookclient.FromEnv()
@@ -87,10 +100,18 @@ func Run(scenario, sessionID string) int {
 	}
 	say := func(s string) { fmt.Println("[mock] " + s) }
 
+	if scenario == "startup" {
+		// Like a TUI trust screen: no hook runs until the user answers, then the screen
+		// is redrawn. The pause lets the daemon see the cleared screen before the first hook.
+		fmt.Println(startupMarker)
+		bufio.NewReader(os.Stdin).ReadString('\n')
+		fmt.Print("\033[2J\033[H")
+		time.Sleep(5 * time.Second)
+	}
 	send("SessionStart", map[string]any{}, 5*time.Second)
 	say("starting scenario " + scenario)
 	switch scenario {
-	case "quick":
+	case "quick", "startup":
 		say("analysing repository… done")
 		send("Stop", map[string]any{}, 5*time.Second)
 		return 0

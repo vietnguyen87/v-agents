@@ -94,3 +94,14 @@ func TestPermissionHookOutput(t *testing.T) {
 		t.Fatalf("deny output = %+v", out)
 	}
 }
+
+func TestDetectPromptRecognisesWorkspaceTrust(t *testing.T) {
+	p := &Provider{}
+	screen := " Do you trust the files in this folder?\n ❯ 1. Yes, I trust this folder\n   2. No, exit"
+	if got, ok := p.DetectPrompt(screen); !ok || got.Kind != "claude_folder_trust" || got.Label == "" {
+		t.Fatalf("workspace-trust screen not detected: %+v %v", got, ok)
+	}
+	if _, ok := p.DetectPrompt("⏺ Running tests…"); ok {
+		t.Fatal("ordinary output detected as a prompt")
+	}
+}

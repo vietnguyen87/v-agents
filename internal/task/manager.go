@@ -83,6 +83,8 @@ type Manager struct {
 
 	mu          sync.Mutex // serialises state changes and scheduling
 	transcripts sync.Map   // task ID -> provider transcript path reported by hooks
+	hooked      sync.Map   // session ID -> true once any hook arrived from that session
+	prompts     sync.Map   // session ID -> kind of the startup prompt currently announced
 }
 
 func NewManager(db *gorm.DB, bus *event.Bus, reg *agent.Registry, tmux *session.Tmux, ws *workspace.Manager,
@@ -279,6 +281,8 @@ func (m *Manager) transitionLocked(t *storage.Task, to storage.TaskStatus, reaso
 	}
 	if to.Terminal() {
 		updates["finished_at"] = now
+		m.hooked.Delete(t.SessionID)
+		m.prompts.Delete(t.SessionID)
 	}
 	if err := m.db.Model(&storage.Task{}).Where("id = ?", t.ID).Updates(updates).Error; err != nil {
 		return err

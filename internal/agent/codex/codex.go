@@ -37,7 +37,7 @@ func (p *Provider) Capabilities() agent.Capabilities {
 		UsageCost:            false,
 		Notes: []string{
 			"Structured events come from Codex hooks registered per task with -c hooks.<Event>=…; verified with codex-cli 0.172.0.",
-			"First Codex task: Codex shows \"Hooks need review\" in the Terminal tab; choose \"Trust all and continue\" once. Codex keeps one trusted entry per hook event, so it asks again after approvals.timeout_seconds or the hostd path changes, or after another hostd build (such as the realagent test) launched Codex. Until then hooks do not run, the task shows RUNNING with no alert, and headless runs skip hooks silently.",
+			"First Codex task: Codex shows \"Hooks need review\" in the Terminal tab; choose \"Trust all and continue\" once. Codex keeps one trusted entry per hook event, so it asks again after approvals.timeout_seconds or the hostd path changes, or after another hostd build (such as the realagent test) launched Codex. Until then hooks do not run; an interactive task waiting on this screen (or on \"Trust this folder?\") moves to WAITING_FOR_APPROVAL with an Inbox item and alert, while headless runs skip hooks silently.",
 			"Approvals (interactive mode; `codex exec` never asks) use the PermissionRequest hook; with no phone answer before the timeout, Codex's own prompt appears in the terminal.",
 			"Headless runs use `codex exec --json`; token usage is read from its JSON lines. Interactive runs report no usage. Codex reports no cost, so none is estimated.",
 		},
@@ -45,6 +45,30 @@ func (p *Provider) Capabilities() agent.Capabilities {
 }
 
 func (p *Provider) Detect() (bool, string) { return agent.DetectBinary(p.Path) }
+
+// startupPrompts are Codex screens shown before any hook can run: hook trust ("Hooks need
+// review") and per-folder trust ("Trust this folder?"), matched case-insensitively.
+var startupPrompts = []struct {
+	marker string
+	prompt agent.TerminalPrompt
+}{
+	{"hooks need review", agent.TerminalPrompt{Kind: "codex_hooks_review",
+		Label: "Codex asks you to trust hostd's hooks once (choose \"Trust all and continue\")"}},
+	{"trust this folder", agent.TerminalPrompt{Kind: "codex_folder_trust",
+		Label: "Codex asks whether to trust this folder"}},
+}
+
+// DetectPrompt reports a Codex startup screen that waits for the user. Codex runs no hook
+// while it shows one, so without this the task would look RUNNING.
+func (p *Provider) DetectPrompt(screen string) (agent.TerminalPrompt, bool) {
+	low := strings.ToLower(screen)
+	for _, s := range startupPrompts {
+		if strings.Contains(low, s.marker) {
+			return s.prompt, true
+		}
+	}
+	return agent.TerminalPrompt{}, false
+}
 
 // hookEvents are the Codex hook events forwarded to the daemon (Codex has no Notification event).
 var hookEvents = []string{"SessionStart", "UserPromptSubmit", "PostToolUse", "PermissionRequest", "Stop", "SessionEnd"}
