@@ -371,6 +371,7 @@ async function loadResources() {
       <dt>Agent sessions</dt><dd>${st.active_sessions} live</dd>
       <dt>Running tasks</dt><dd>${st.running_tasks} / ${st.max_concurrent_tasks} slots</dd>
       <dt>Pending approvals</dt><dd>${st.pending_approvals}</dd>
+      <dt>Sleep</dt><dd>${!st.keep_awake?.enabled ? 'not managed' : st.keep_awake.active ? 'kept awake (tasks active)' : 'allowed (no active tasks)'}</dd>
       <dt>tmux</dt><dd>${st.tmux.available ? esc(st.tmux.version) : '<span class="bad">not installed</span>'}</dd>
       <dt>Listening</dt><dd>${esc(st.bind_address)}${st.tls ? ' · TLS' : ''}${st.loopback_only ? ' · localhost only' : ''}</dd>
       <dt>Platform</dt><dd>${esc(c.os)}/${esc(c.arch)} · ${c.cpu_cores} cores</dd></dl>`;

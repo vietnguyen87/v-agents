@@ -29,6 +29,14 @@ type Config struct {
 	Terminal  TerminalConfig  `yaml:"terminal"`
 	// Notifications configures delivery outside the app (off by default).
 	Notifications NotificationsConfig `yaml:"notifications"`
+	Power         PowerConfig         `yaml:"power"`
+}
+
+// PowerConfig keeps the computer awake while agents work.
+type PowerConfig struct {
+	// KeepAwake prevents idle sleep while any task is RUNNING or waiting for the user
+	// (macOS caffeinate; no effect on other systems).
+	KeepAwake bool `yaml:"keep_awake"`
 }
 
 type ServerConfig struct {
@@ -159,6 +167,7 @@ func Default() Config {
 		Events:    EventConfig{RetentionDays: 30, HeartbeatIntervalSeconds: 15},
 		Logging:   LoggingConfig{Level: "info"},
 		Terminal:  TerminalConfig{WebInputEnabled: true, SSHPort: 22},
+		Power:     PowerConfig{KeepAwake: true},
 	}
 }
 

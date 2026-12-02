@@ -17,6 +17,7 @@ import (
 	"personal-ai-workspace/internal/command"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/power"
 	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/task"
 )
@@ -42,6 +43,8 @@ func (s *Server) hostStatus(c *gin.Context) {
 		"max_concurrent_tasks": s.d.Tasks.MaxConcurrent(), "unread_notifications": s.d.Inbox.UnreadCount(),
 		"pending_approvals": countPending(s.d.Approvals), "latest_event_seq": s.d.Bus.LatestSeq(),
 		"connected_clients": s.d.Bus.SubscriberCount(),
+		"keep_awake": gin.H{"enabled": s.d.Config.Power.KeepAwake && power.Supported(),
+			"active": s.d.Power != nil && s.d.Power.Active()},
 	})
 }
 

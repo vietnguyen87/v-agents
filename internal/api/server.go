@@ -21,6 +21,7 @@ import (
 	"personal-ai-workspace/internal/config"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/power"
 	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/session"
@@ -50,6 +51,8 @@ type Deps struct {
 	StartedAt time.Time
 	// AckStore remembers each client's last acknowledged event cursor.
 	AckStore func(clientID string, seq int64)
+	// Power keeps the computer awake while tasks are active; nil in tests.
+	Power *power.Keeper
 }
 
 type Server struct {

@@ -66,6 +66,10 @@ terminal:
   web_input_enabled: true      # let authenticated clients type into managed sessions
   ssh_port: 22                 # shown to clients for SSH attach
 
+power:
+  keep_awake: true             # macOS: prevent idle sleep (caffeinate -i -s) while any task is running or
+                               # waiting for you; released when none are. Closing a laptop lid still sleeps.
+
 notifications:
   # Optional. An https URL that receives a JSON POST when an agent needs approval or
   # input, completes or fails — e.g. a Teams workflow

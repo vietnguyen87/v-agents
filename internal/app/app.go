@@ -29,6 +29,7 @@ import (
 	"personal-ai-workspace/internal/config"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/power"
 	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/session"
@@ -57,6 +58,7 @@ type App struct {
 	Usage     *usage.Tracker
 	Commands  *command.Registry
 	Tmux      *session.Tmux
+	Power     *power.Keeper
 	Handler   http.Handler
 	StartedAt time.Time
 	Version   string
@@ -121,11 +123,12 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	a.Commands = command.NewRegistry(db, a.Bus, a.Audit)
 	command.RegisterBuiltins(a.Commands, command.Deps{Tasks: a.Tasks, Usage: a.Usage, Monitor: a.Monitor, Workspace: a.Workspace})
 
+	a.Power = power.NewKeeper(log)
 	a.Handler = api.NewRouter(api.Deps{
 		Config: cfg, Log: log, Tokens: a.Tokens, Audit: a.Audit, Bus: a.Bus, Inbox: a.Inbox, Approvals: a.Approvals,
 		Tasks: a.Tasks, Providers: a.Providers, Workspace: a.Workspace, Monitor: a.Monitor, Usage: a.Usage,
 		Commands: a.Commands, Tmux: a.Tmux, WebFS: opt.WebFS, Version: opt.Version, StartedAt: a.StartedAt,
-		AckStore: a.storeAck,
+		AckStore: a.storeAck, Power: a.Power,
 	})
 	return a, nil
 }
@@ -188,6 +191,9 @@ func (a *App) Serve(ctx context.Context) error {
 	run := func(f func(context.Context)) { wg.Add(1); go func() { defer wg.Done(); f(ctx) }() }
 	run(a.Monitor.Run)
 	run(a.Tasks.Run)
+	if a.Cfg.Power.KeepAwake && power.Supported() {
+		run(func(ctx context.Context) { a.Power.Run(ctx, a.Tasks.RunningTaskCount, 10*time.Second) })
+	}
 	if a.Push != nil {
 		run(a.Push.Run)
 		a.Log.Info("push webhook enabled: attention events are sent to notifications.webhook_url")
