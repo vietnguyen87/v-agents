@@ -185,6 +185,25 @@ func (s *Server) getTask(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
+// taskDiff lists what a task changed; with ?path= it returns that file's patch.
+func (s *Server) taskDiff(c *gin.Context) {
+	if path := c.Query("path"); path != "" {
+		d, err := s.d.Tasks.DiffFile(c.Param("id"), path)
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, d)
+		return
+	}
+	d, err := s.d.Tasks.Diff(c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, d)
+}
+
 func (s *Server) taskAction(c *gin.Context, fn func(id, actor string) (any, error)) {
 	t, err := fn(c.Param("id"), actor(c))
 	if err != nil {

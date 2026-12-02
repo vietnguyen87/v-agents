@@ -69,6 +69,8 @@ func Run(path, exe, version string, web fs.FS) error {
 	add("startup_prompt", err, d)
 	d, err = stepRestartAndDone(sb)
 	add("restart_and_done", err, d)
+	d, err = stepDiff(sb)
+	add("diff", err, d)
 	d, err = stepConcurrencyRecovery(sb)
 	add("concurrency_recovery", err, d)
 	d, err = stepHUD(sb)
@@ -356,6 +358,68 @@ func stepRestartAndDone(sb *Sandbox) (string, error) {
 	}
 	return fmt.Sprintf("no session id before the first hook; resume after cancel → %q → COMPLETED with id %s; "+
 		"WAITING_FOR_INPUT → Mark done → COMPLETED (%s), again → 409", "restarted in a new session", t.ProviderSessionID, idle.StatusReason), nil
+}
+
+// stepDiff: a task records where its work tree started, and the diff API lists what changed
+// since then (tracked and new files), serves listed files only, and redacts secrets.
+func stepDiff(sb *Sandbox) (string, error) {
+	t, err := sb.CreateTask("Diff check", "testing", "interactive", "quick")
+	if err != nil {
+		return "", err
+	}
+	if t, err = sb.WaitStatus(t.ID, 15*time.Second, storage.StatusCompleted); err != nil {
+		return "", err
+	}
+	if t.BaseCommit == "" {
+		return "", errors.New("no base commit recorded at launch")
+	}
+	readme := filepath.Join(sb.Repo, "README.md")
+	fresh := filepath.Join(sb.Repo, "diff-check.txt")
+	orig, _ := os.ReadFile(readme)
+	defer func() { os.WriteFile(readme, orig, 0o600); os.Remove(fresh) }()
+	secret := "pat_" + strings.Repeat("s", 24)
+	if err := os.WriteFile(readme, append(orig, []byte("changed by the diff check\n")...), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(fresh, []byte("hello\ntoken "+secret+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	var d struct {
+		Isolated bool   `json:"isolated"`
+		Note     string `json:"note"`
+		Files    []struct {
+			Path, Status         string
+			Additions, Deletions int
+		} `json:"files"`
+	}
+	if _, err := sb.API("GET", "/api/v1/tasks/"+t.ID+"/diff", nil, &d); err != nil {
+		return "", err
+	}
+	got := map[string]string{}
+	for _, f := range d.Files {
+		got[f.Path] = fmt.Sprintf("%s +%d -%d", f.Status, f.Additions, f.Deletions)
+	}
+	if got["README.md"] != "modified +1 -0" || got["diff-check.txt"] != "untracked +2 -0" || len(got) != 2 {
+		return "", fmt.Errorf("diff listed %v", got)
+	}
+	if d.Isolated || d.Note == "" {
+		return "", errors.New("a task without a worktree must be reported as not isolated, with a note")
+	}
+	var p struct {
+		Patch string `json:"patch"`
+	}
+	if _, err := sb.API("GET", "/api/v1/tasks/"+t.ID+"/diff?path=diff-check.txt", nil, &p); err != nil {
+		return "", err
+	}
+	if !strings.Contains(p.Patch, "+hello") || strings.Contains(p.Patch, secret) || !strings.Contains(p.Patch, "[REDACTED]") {
+		return "", fmt.Errorf("file patch not rendered or not redacted: %q", p.Patch)
+	}
+	if code, _ := sb.API("GET", "/api/v1/tasks/"+t.ID+"/diff?path=../../etc/passwd", nil, nil); code != 404 {
+		return "", fmt.Errorf("a path outside the change list returned %d, want 404", code)
+	}
+	return fmt.Sprintf("base %s recorded at launch; diff listed README.md (%s) and diff-check.txt (%s), "+
+		"not isolated with a note; file patch redacted the token; unlisted path → 404",
+		t.BaseCommit[:8], got["README.md"], got["diff-check.txt"]), nil
 }
 
 func stepConcurrencyRecovery(sb *Sandbox) (string, error) {

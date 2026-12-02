@@ -182,12 +182,65 @@ async function openTask(id) {
       <dt>Progress</dt><dd>${t.progress != null ? Math.round(t.progress * 100) + '%' : '<span class="meta">not reported</span>'}</dd>
       <dt>Usage</dt><dd>${usage}</dd>
     </dl>
+    ${t.working_dir ? `<h3>Changes</h3><div id="changes" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>` : ''}
     ${d.session ? `<div class="meta">SSH: <code>${esc(d.session.attach_command)}</code></div>` : ''}
     ${t.description ? `<h3>Description</h3><div class="card">${esc(t.description)}</div>` : ''}
     ${output ? `<h3>Latest output</h3><div class="output">${ansiToHtml(output.trimEnd().split('\n').slice(-40).join('\n'))}</div>` : ''}
     <h3>Timeline</h3>
     <div class="timeline">${(d.events || []).slice(-30).reverse().map((e) => `<div>${new Date(e.created_at).toLocaleTimeString()} · ${esc(e.message || e.type)}</div>`).join('') || '—'}</div>
   `);
+  if (t.working_dir) loadChanges(t.id);
+}
+
+const FILE_STATUS = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R', copied: 'C', type_changed: 'T', untracked: 'U' };
+
+// What the task changed since it started. The list is one request; each file's diff is
+// fetched only when tapped, to keep mobile data low.
+async function loadChanges(id) {
+  let d;
+  try { d = await api(`/api/v1/tasks/${id}/diff`); } catch (e) { d = { error: e.message }; }
+  const box = $('#changes');
+  if (!box || box.dataset.task !== id) return; // the sheet moved on to another task
+  if (d.error) { box.innerHTML = `<div class="meta">${esc(d.error)}</div>`; return; }
+  const add = d.files.reduce((n, f) => n + f.additions, 0);
+  const del = d.files.reduce((n, f) => n + f.deletions, 0);
+  const count = d.files.length ? `${d.files.length} file${d.files.length === 1 ? '' : 's'} · <span class="d-add">+${add}</span> <span class="d-del">−${del}</span>` : 'No changes';
+  box.innerHTML = `
+    <div class="meta">${count}${d.truncated ? ' · list cut at 500 files' : ''} · since <code>${esc(d.base.slice(0, 8))}</code></div>
+    ${d.note ? `<div class="meta warn">${esc(d.note)}</div>` : ''}
+    <ul class="files">${d.files.map((f) => `<li>
+      <button class="filebtn" data-act="difffile" data-id="${esc(id)}" data-path="${esc(f.path)}">
+        <span class="fst" title="${esc(f.status)}">${FILE_STATUS[f.status] || '?'}</span>
+        <span class="fpath">${esc(f.old_path ? `${f.old_path} → ${f.path}` : f.path)}</span>
+        <span class="fnum">${f.binary ? 'binary' : `<span class="d-add">+${f.truncated ? '≥' : ''}${f.additions}</span> <span class="d-del">−${f.deletions}</span>`}</span>
+      </button><div class="patch hidden"></div></li>`).join('')}</ul>`;
+}
+
+async function toggleFileDiff(btn) {
+  const box = btn.nextElementSibling;
+  if (box.classList.toggle('hidden')) return; // tapped again: collapsed
+  if (box.dataset.loaded) return;
+  box.innerHTML = '<div class="meta">Loading…</div>';
+  try {
+    const d = await api(`/api/v1/tasks/${btn.dataset.id}/diff?path=${encodeURIComponent(btn.dataset.path)}`);
+    box.dataset.loaded = '1';
+    box.innerHTML = d.binary ? '<div class="meta">Binary file: no text diff.</div>'
+      : `<div class="output diff">${diffToHtml(d.patch)}</div>${d.truncated ? '<div class="meta">Diff cut at 256 KB.</div>' : ''}`;
+  } catch (e) { box.innerHTML = `<div class="meta">${esc(e.message)}</div>`; }
+}
+
+// File headers run from "diff --git" to the first "@@"; only there do "---"/"+++" lines
+// name files. Inside hunks a line's first character alone decides (a removed line may
+// itself start with "--").
+function diffToHtml(patch) {
+  let header = false;
+  return patch.replace(/\n$/, '').split('\n').map((l) => {
+    if (l.startsWith('diff ')) header = true;
+    else if (l.startsWith('@@')) header = false;
+    const cls = l.startsWith('@@') ? 'd-hunk' : header || l.startsWith('\\') ? 'd-meta'
+      : l.startsWith('+') ? 'd-add' : l.startsWith('-') ? 'd-del' : '';
+    return `<span class="${cls}">${esc(l) || ' '}</span>`;
+  }).join('');
 }
 
 function approvalCard(a) {
@@ -645,6 +698,7 @@ document.addEventListener('click', async (e) => {
       break;
     case 'approve': case 'reject': await decide(d.id, d.task, d.act === 'approve'); openTask(d.task); break;
     case 'openterm': closeSheet(); showTab('terminal'); loadSessions(d.session); break;
+    case 'difffile': toggleFileDiff(btn); break;
     case 'addrepo': addRepoForm(); break;
     case 'profiles': profilesSheet(); break;
     case 'useprofile': store.set('activeProfile', d.id); S.seen.clear(); connectEvents(); profilesSheet(); showTab(S.tab); break;

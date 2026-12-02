@@ -91,6 +91,7 @@ func NewRouter(d Deps) http.Handler {
 	v1.GET("/tasks", s.listTasks)
 	v1.POST("/tasks", s.createTask)
 	v1.GET("/tasks/:id", s.getTask)
+	v1.GET("/tasks/:id/diff", s.taskDiff)
 	v1.POST("/tasks/:id/start", s.startTask)
 	v1.POST("/tasks/:id/cancel", s.cancelTask)
 	v1.POST("/tasks/:id/complete", s.completeTask)
@@ -249,12 +250,12 @@ func actor(c *gin.Context) string {
 func fail(c *gin.Context, err error) {
 	code := http.StatusBadRequest
 	switch {
-	case errors.Is(err, task.ErrNotFound), errors.Is(err, approval.ErrNotFound):
+	case errors.Is(err, task.ErrNotFound), errors.Is(err, approval.ErrNotFound), errors.Is(err, workspace.ErrNotInChanges):
 		code = http.StatusNotFound
 	case errors.Is(err, task.ErrInvalidState), errors.Is(err, approval.ErrDuplicate), errors.Is(err, approval.ErrMismatch), errors.Is(err, approval.ErrNotWaiting),
 		errors.Is(err, session.ErrClientAttached):
 		code = http.StatusConflict
-	case errors.Is(err, approval.ErrExpired):
+	case errors.Is(err, approval.ErrExpired), errors.Is(err, task.ErrWorkdirGone):
 		code = http.StatusGone
 	case errors.Is(err, command.ErrUnknownCommand):
 		code = http.StatusNotFound

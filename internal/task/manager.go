@@ -351,6 +351,18 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 		extra["worktree_path"], extra["branch"], extra["working_dir"] = wt, branch, dir
 		t.WorkingDir = dir
 	}
+	// The first launch records where the work tree started (the empty tree in a repository
+	// without commits); resume and restart keep it, so the task's diff covers everything the
+	// agent did across sessions. Tasks first launched before this was recorded keep an empty
+	// base and fall back to their branch start at diff time.
+	if t.StartedAt == nil && t.BaseCommit == "" && workspace.IsGitRepo(dir) {
+		base, err := workspace.HeadCommit(dir)
+		if err != nil {
+			base = workspace.EmptyTree(dir)
+		}
+		t.BaseCommit = base
+		extra["base_commit"] = base
+	}
 	taskDir := filepath.Join(m.opt.TasksDir, t.ID)
 	if err := os.MkdirAll(taskDir, 0o700); err != nil {
 		return fail(err)
