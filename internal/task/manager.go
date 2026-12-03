@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -32,6 +34,8 @@ var (
 	ErrNotFound         = errors.New("task not found")
 	ErrInvalidState     = errors.New("operation not allowed in the task's current state")
 	ErrHookUnauthorized = errors.New("hook token does not match the task")
+	// ErrNotWaiting means a reply arrived for a task that is no longer waiting for input.
+	ErrNotWaiting = fmt.Errorf("%w: the task is no longer waiting for your input", ErrInvalidState)
 )
 
 // transitions is the lifecycle state machine. Resume re-enters RUNNING from a
@@ -711,6 +715,46 @@ func (m *Manager) SendInput(sessionID, text string, keys []string, actor string)
 	}
 	m.audit.Record(actor, "terminal.input", s.ID, fmt.Sprintf("chars=%d keys=%v", len(text), keys))
 	return nil
+}
+
+// replyMax caps, in characters, a quick reply typed into a waiting task.
+const replyMax = 2000
+
+// Reply types a one-line answer plus Enter into an interactive task that is waiting for
+// input. Unlike SendInput it checks the task first: an Inbox item can be stale, and text
+// typed into an agent that is working again would land in the middle of its turn. Newlines
+// become spaces, because each one would press Enter and submit the answer early. It returns
+// the task as found, so a caller can report the current status on ErrNotWaiting.
+func (m *Manager) Reply(taskID, text, actor string) (storage.Task, error) {
+	t, err := m.Get(taskID)
+	if err != nil {
+		return t, err
+	}
+	if t.Mode != agent.ModeInteractive || t.Status != storage.StatusWaitingForInput {
+		return t, fmt.Errorf("%w (task is %s)", ErrNotWaiting, t.Status)
+	}
+	// Control characters (newline, Escape, Ctrl-C, Tab…) would act as keys in the agent's
+	// terminal; the reply stays plain text on one line.
+	text = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, strings.ReplaceAll(text, "\r\n", "\n")))
+	n := utf8.RuneCountInString(text)
+	if n == 0 || n > replyMax {
+		return t, fmt.Errorf("a reply must be 1–%d characters (got %d)", replyMax, n)
+	}
+	if err := m.SendInput(t.SessionID, text, []string{"Enter"}, actor); err != nil {
+		return t, err
+	}
+	m.audit.Record(actor, "task.reply", t.ID, fmt.Sprintf("chars=%d", n))
+	// The question is answered: its inbox entries no longer need attention.
+	if err := m.db.Model(&storage.Notification{}).Where("task_id = ? AND type = ? AND read_at IS NULL", t.ID, event.AgentWaitingInput).
+		Update("read_at", time.Now().UTC()).Error; err != nil {
+		m.log.Warn("reply sent but its inbox entries were not marked read", "task", t.ID, "err", err)
+	}
+	return t, nil
 }
 
 // Resize changes a session's terminal size.

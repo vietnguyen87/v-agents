@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"personal-ai-workspace/internal/agent/mock"
 	"personal-ai-workspace/internal/command"
 	"personal-ai-workspace/internal/snapshot"
 	"personal-ai-workspace/internal/storage"
@@ -69,6 +70,8 @@ func Run(path, exe, version string, web fs.FS) error {
 	add("startup_prompt", err, d)
 	d, err = stepRestartAndDone(sb)
 	add("restart_and_done", err, d)
+	d, err = stepReply(sb)
+	add("reply", err, d)
 	d, err = stepDiff(sb)
 	add("diff", err, d)
 	d, err = stepConcurrencyRecovery(sb)
@@ -358,6 +361,51 @@ func stepRestartAndDone(sb *Sandbox) (string, error) {
 	}
 	return fmt.Sprintf("no session id before the first hook; resume after cancel → %q → COMPLETED with id %s; "+
 		"WAITING_FOR_INPUT → Mark done → COMPLETED (%s), again → 409", "restarted in a new session", t.ProviderSessionID, idle.StatusReason), nil
+}
+
+// stepReply: the Inbox item of a task waiting for input carries the agent's last reply,
+// and a quick reply reaches the agent; a reply once the task moved on is refused.
+func stepReply(sb *Sandbox) (string, error) {
+	t, err := sb.CreateTask("Quick reply", "testing", "interactive", "idle")
+	if err != nil {
+		return "", err
+	}
+	if _, err = sb.WaitStatus(t.ID, 10*time.Second, storage.StatusWaitingForInput); err != nil {
+		return "", err
+	}
+	detail := func() (string, error) {
+		var inbox struct {
+			Notifications []storage.Notification `json:"notifications"`
+		}
+		if _, err := sb.API("GET", "/api/v1/notifications?type=agent.waiting_for_input&task_id="+t.ID, nil, &inbox); err != nil {
+			return "", err
+		}
+		if len(inbox.Notifications) == 0 {
+			return "", errors.New("no waiting-for-input Inbox item")
+		}
+		return inbox.Notifications[0].Detail, nil // newest first
+	}
+	got, err := detail()
+	if err != nil {
+		return "", err
+	}
+	if got != mock.IdleQuestion {
+		return "", fmt.Errorf("Inbox detail = %q, want the agent's last reply %q", got, mock.IdleQuestion)
+	}
+	if _, err := sb.API("POST", "/api/v1/tasks/"+t.ID+"/reply", map[string]any{"text": "go\non"}, nil); err != nil {
+		return "", fmt.Errorf("reply: %w", err)
+	}
+	if _, err = sb.WaitStatus(t.ID, 10*time.Second, storage.StatusCompleted); err != nil {
+		return "", err
+	}
+	if got, err = detail(); err != nil || got != "Received: go on" {
+		return "", fmt.Errorf("after the reply the agent's last message is %q (%v), want %q", got, err, "Received: go on")
+	}
+	if code, _ := sb.API("POST", "/api/v1/tasks/"+t.ID+"/reply", map[string]any{"text": "again"}, nil); code != 409 {
+		return "", fmt.Errorf("reply to a finished task returned %d, want 409", code)
+	}
+	return fmt.Sprintf("Inbox detail %q; reply \"go\\non\" reached the agent as one line (%q); reply after it finished → 409",
+		mock.IdleQuestion, "Received: go on"), nil
 }
 
 // stepDiff: a task records where its work tree started, and the diff API lists what changed

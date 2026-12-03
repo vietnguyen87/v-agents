@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"os/exec"
@@ -260,9 +261,17 @@ func (s *Server) sessionOutput(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"output": out, "live": live, "captured_at": time.Now().UTC()})
 }
 
-func (s *Server) sessionInput(c *gin.Context) {
+// webInputAllowed answers 403 and returns false when clients may not type into sessions.
+func (s *Server) webInputAllowed(c *gin.Context) bool {
 	if !s.d.Config.Terminal.WebInputEnabled {
 		c.JSON(http.StatusForbidden, gin.H{"error": "terminal input from clients is disabled (terminal.web_input_enabled); use SSH"})
+		return false
+	}
+	return true
+}
+
+func (s *Server) sessionInput(c *gin.Context) {
+	if !s.webInputAllowed(c) {
 		return
 	}
 	var req struct {
@@ -274,6 +283,30 @@ func (s *Server) sessionInput(c *gin.Context) {
 		return
 	}
 	if err := s.d.Tasks.SendInput(c.Param("id"), req.Text, req.Keys, actor(c)); err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"sent": true})
+}
+
+// replyTask types a one-line answer into a task that is waiting for input (Inbox quick reply).
+func (s *Server) replyTask(c *gin.Context) {
+	if !s.webInputAllowed(c) {
+		return
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, err)
+		return
+	}
+	t, err := s.d.Tasks.Reply(c.Param("id"), req.Text, actor(c))
+	if errors.Is(err, task.ErrNotWaiting) {
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": err.Error(), "status": t.Status})
+		return
+	}
+	if err != nil {
 		fail(c, err)
 		return
 	}
