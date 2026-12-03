@@ -34,6 +34,9 @@ account can do anything you can. Treat tokens like SSH keys.
   shell. Write commands require a single-use confirmation bound to the exact arguments.
 - Terminal input is limited to literal text plus a whitelist of named keys, for managed
   sessions only. Disable with `terminal.web_input_enabled: false` to require SSH.
+- The Inbox quick reply (`POST /api/v1/tasks/{id}/reply`) uses the same input path: one line
+  of text plus Enter, only for an interactive task that is waiting for input. The same
+  switch disables it.
 - Data directory and database are 0700/0600.
 - Task diffs read the agent's repository without changing it. Git runs with argv only, with
   `--no-optional-locks` (no index writes), `core.fsmonitor` off, literal pathspecs, and no
@@ -68,8 +71,13 @@ account can do anything you can. Treat tokens like SSH keys.
 ## Logging and audit
 - Logs pass through a redacting handler (tokens, bearer headers, API keys, private keys,
   sensitive attribute names). Command history and audit details are redacted too.
-- `audit_logs` records auth failures, token changes, task transitions, terminal input
-  (sizes, not content), commands, and approval decisions. View with `GET /api/v1/audit`.
+- `audit_logs` records auth failures, token changes, task transitions, terminal input and
+  quick replies (sizes, not content), commands, and approval decisions. View with
+  `GET /api/v1/audit`.
+- The agent's last reply is kept when a task starts waiting for input: redacted, at most
+  4,000 characters, stored with the event and the Inbox entry. It is therefore in the
+  database and in `hostd backup` copies. Redaction only removes known secret shapes, not
+  other business content, so protect backups like the database itself.
 
 ## Corporate environments
 - No VPN code, no VPN credentials, no tunnels or relays created by the app.
@@ -78,9 +86,14 @@ account can do anything you can. Treat tokens like SSH keys.
 - No source code or telemetry is sent anywhere by hostd. Agents talk only to their own
   provider (e.g. Anthropic for Claude Code) under your existing authorisation.
 - The one outbound connection hostd can make is opt-in: with `notifications.webhook_url`
-  set, it posts the task title and the kind of event to that https URL. Commands, paths, approval targets and agent output are never included. The
-  URL is a credential for the destination: it must be https, is never logged, and the
-  config file holding it should be mode 0600. Task titles are text you wrote; do not put
+  set, it posts the task title, a short text for the kind of event (for approvals, the tool
+  name) and ids to that https URL. With `notifications.app_url` set, each alert also carries
+  a link to the task's Inbox item, made of ids only; the link does reveal the app's host name
+  (e.g. the Tailscale machine and tailnet name) to the destination. Commands, paths and approval targets
+  are never included. Agent output is never included, unless `notifications.include_excerpt`
+  is on: then up to 280 characters of the agent's last reply (secrets masked, other content
+  not filtered) go to the destination. The URL is a credential for the destination: it must
+  be https, is never logged, and the config file holding it should be mode 0600. Task titles are text you wrote; do not put
   confidential details in them if the destination is not allowed to see them.
 
 ## Not covered

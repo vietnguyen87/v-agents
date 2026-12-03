@@ -2,7 +2,7 @@
 
 Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream needs
 `Authorization: Bearer pat_…`. Errors are `{"error": "..."}` with these codes:
-400 invalid input · 401 auth · 404 not found · 409 conflict/state/duplicate ·
+400 invalid input · 401 auth · 403 disabled by config · 404 not found · 409 conflict/state/duplicate ·
 410 expired · 412 bad confirmation · 422 invalid command parameters · 429 locked out ·
 501 unsupported by provider.
 
@@ -35,6 +35,7 @@ Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream n
 | POST | `/api/v1/tasks/{id}/start` | CREATED → RUNNING (or QUEUED when slots are full) |
 | POST | `/api/v1/tasks/{id}/cancel` | Ctrl+C, then the session is closed after 3 s |
 | POST | `/api/v1/tasks/{id}/complete` | "Mark done": WAITING_FOR_INPUT → COMPLETED (`marked done by user`), session closed as on cancel; other states `409` |
+| POST | `/api/v1/tasks/{id}/reply` | body `{text}`. Types the text plus Enter into the task's session. Only for an interactive task in WAITING_FOR_INPUT, else `409` with `{error, status}`. `text` is 1–2,000 characters after trimming (`400` otherwise); control characters (newlines, Tab, Esc) become spaces, so it is one line. `403` when `terminal.web_input_enabled` is off. `200 {sent: true}`. Marks the task's unread `agent.waiting_for_input` notifications read. Audited as `task.reply` with the length only |
 | POST | `/api/v1/tasks/{id}/resume` | finished task → new terminal session. With a `provider_session_id` the conversation is resumed; without one (the agent never started a conversation) the task is started again with its original prompt. `provider_session_id` is only set once the agent's first hook (or headless log) confirms the session |
 | POST | `/api/v1/tasks/{id}/archive` | finished tasks only |
 
@@ -51,7 +52,7 @@ Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream n
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/v1/events?since=SEQ&task_id=&session_id=&type=a,b` | ascending seq |
-| GET | `/api/v1/notifications?unread=1&type=&severity=&task_id=&since=` | newest first, plus `unread` count |
+| GET | `/api/v1/notifications?unread=1&type=&severity=&task_id=&since=` | newest first, plus `unread` count. `detail` is the agent's last reply for waiting-for-input items (redacted, at most 4,000 characters); `""` for other and older items |
 | POST | `/api/v1/notifications/{id}/read` · `/api/v1/notifications/read-all` | |
 | GET | `/api/v1/approvals?status=pending&task_id=` | |
 | POST | `/api/v1/approvals/{id}/approve` · `/reject` | body `{task_id, note?}`; task_id must match |
@@ -90,3 +91,7 @@ Event types: `task.created`, `task.status_changed`, `agent.started`, `agent.comp
 `agent.failed`, `agent.waiting_for_input`, `agent.permission_requested`,
 `approval.decided`, `session.disconnected`, `host.threshold_exceeded`, `tool.completed`,
 `usage.updated` (`merge_request.updated` is reserved for the optional GitLab integration).
+
+`agent.waiting_for_input` payload: `last_message` is the agent's last reply (redacted, at most
+4,000 characters; `last_message_truncated: true` when cut). The key is absent when the agent
+sent no text.

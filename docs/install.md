@@ -4,7 +4,8 @@
 - macOS or Linux, your normal user account (hostd refuses to run as root)
 - Go 1.25+ (build only), git, tmux 3.0+
 - Claude Code (`claude`) logged in, for real agent tasks; Codex CLI optional (verified with
-  codex-cli 0.172.0, see [Codex CLI](#codex-cli-optional))
+  codex-cli 0.172.0, see [Codex CLI](#codex-cli-optional); the last-reply capture and phone
+  quick reply were checked with 0.173.0)
 
 ## Build and configure
 ```bash
@@ -92,6 +93,8 @@ it is abandoned.
 ./bin/hostd restore --from ~/backups/workspace-2026-11-29.db
 ```
 Restore checks the file's integrity and keeps the previous database beside it.
+Backups hold the agent's last reply kept with each waiting-for-input item (redacted, at most
+4,000 characters), so store them like the database itself.
 
 ## Uninstall
 Stop hostd, `tmux -L personal-ai-workspace kill-server` (ends managed agents), and delete

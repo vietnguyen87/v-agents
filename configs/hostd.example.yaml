@@ -74,6 +74,14 @@ notifications:
   # Optional. An https URL that receives a JSON POST when an agent needs approval or
   # input, completes or fails — e.g. a Teams workflow
   # that posts to a chat, so the phone is alerted while the web app is closed.
-  # Only the task title and the kind of event are sent; never commands or output.
+  # Only the task title, a short text for the kind of event and ids are sent; never commands,
+  # paths or agent output (unless include_excerpt is true).
   # The URL is a secret: keep this file private (chmod 600). Test: hostd notify-test
   webhook_url: ""
+  # Optional. The web app's https address as the phone reaches it, with no path, query or
+  # fragment. When set, each alert links to the task's Inbox item (ids only).
+  # example: https://<machine>.<tailnet>.ts.net
+  app_url: ""
+  # Off by default. When true, waiting-for-input alerts also carry up to 280 characters of
+  # the agent's last reply (secrets masked; other content is not filtered).
+  include_excerpt: false

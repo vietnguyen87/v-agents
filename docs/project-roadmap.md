@@ -1,6 +1,6 @@
 # Project roadmap
 
-Last updated: 2026-12-02. Status of what exists and a prioritised backlog to pick up later.
+Last updated: 2026-12-03. Status of what exists and a prioritised backlog to pick up later.
 Acceptance status against the spec lives in [product-requirements.md](product-requirements.md);
 this file is the working backlog.
 
@@ -20,8 +20,10 @@ this file is the working backlog.
 ## Backlog
 
 Items are grouped by the order to do them in (reviewed 2026-12-02). Numbers 1–11 are the
-original backlog ids, letters A–G were added in that review and H during the phone checks; all stay stable when items
-move. Items 1, 3, 5, B and H are done; items 10 and 11 are closed.
+original backlog ids, letters A–G were added in that review and H during the phone checks;
+I–M were added on 2026-12-03 after comparing with Orca (see
+[Reference: Orca review](#reference-orca-review-2026-12-03)). All ids stay stable when items
+move. Items 1, 3, 5, 7, B, D, E, H and I are done; items 10 and 11 are closed.
 
 ### Stage 1 — this week
 
@@ -77,7 +79,57 @@ move. Items 1, 3, 5, B and H are done; items 10 and 11 are closed.
    - A Home Screen web app on iOS has its own storage, separate from Safari: the profile and
      token must be entered again inside it.
 
-### Stage 2 — stalled-task detection and alert links
+### Stage 2 — answer an agent from the phone in one step
+
+The daily loop: an alert arrives, the user reads what the agent said and replies, without
+the Terminal tab. On the iPhone the Terminal keys were slow and error-prone (item H came from
+a wrong Enter). Orca's phone app already does this ("Needs you" list, short replies, preview
+of the agent's latest response); D, E and I are built and tested together.
+
+- ~~**#I Show the agent's last message (added 2026-12-03).**~~ **Done 2026-12-03.** The Stop
+   hook payload carries `last_assistant_message` for both providers (Claude Code 2.1.334,
+   interactive and headless; Codex 0.173.0), so no transcript is read. It is redacted, cut to
+   4,000 characters, stored as the notification's `detail` and shown in the Inbox as plain
+   text. Alerts carry a 280-character excerpt only with `notifications.include_excerpt` (off
+   by default).
+- ~~**#D Quick reply from the Inbox.**~~ **Done 2026-12-03.** `POST /api/v1/tasks/{id}/reply`
+   types one line + Enter only while the task is still waiting (409 otherwise); the Inbox has
+   the chips "Continue", "Yes, go ahead", "Run the tests" and a free-text field.
+- ~~**#E Direct link in webhook alerts.**~~ **Done 2026-12-03.** With `notifications.app_url`
+   set, every alert links to `<app_url>/#tab=inbox&task=<id>` (ids only); the web app opens the
+   Inbox at that task's newest item. The Teams flow message must include `url` (see
+   [connectivity.md](connectivity.md)).
+- **Checked on the iPhone 2026-12-03** (Tailscale serve, Teams alerts): Codex and Claude
+   interactive tasks: alert → link → Inbox item with the real last message → reply from the
+   Inbox (`task.reply` in the audit log) → agent continued → waiting again with its new reply.
+   Found and fixed on the way: the Home Screen app kept the previous `app.js` after a rebuild
+   (embedded files had no cache validator; web files are now sent with `Cache-Control:
+   no-cache`), and a link tapped in Teams opens Safari or Teams' browser, not the Home Screen
+   app.
+
+### Stage 3 — worktree lifecycle
+
+- **#K Copy ignored local files into new worktrees (added 2026-12-03).** `CreateWorktree`
+   (`internal/workspace/workspace.go`) only runs `git worktree add`, so a worktree has none of
+   the repository's gitignored local files (`.env`, local config). A service that needs them
+   fails to build or test in the worktree, or the agent invents a config. Copy the paths
+   listed in a per-repository include file (same idea as Orca's `.worktreeinclude`) when the
+   worktree is created; paths must stay inside the repository and links are not followed.
+   Note: worktrees still share ports, databases and credentials; this is not isolation.
+- **#C Clean up worktrees.** The code only runs `git worktree add`; nothing calls
+   `worktree remove` or `prune`, and archiving a task leaves its worktree and branch. On
+   archive, remove the worktree when it is clean; when it has uncommitted changes keep it
+   and warn.
+
+### Stage 4 — review from the phone
+
+- **#J Annotate the diff and send it to the agent (added 2026-12-03).** Extends item B: add a
+   note to a changed line or file in the task's Changes section, then send all notes as one
+   prompt (`path:line — note`) through `SendInput` to the task's session. Orca has this on
+   desktop only; its phone app can only add pull-request review comments, so this is where
+   the app does more than Orca from the phone.
+
+### Stage 5 — stalled tasks and plan limits
 
 - **#A Detect stalled tasks (extends item 1; absorbs items 6 and 7).** When a RUNNING task has
    had no hook for N minutes, read its tmux screen (`Tmux.Capture`) and match known patterns:
@@ -91,21 +143,16 @@ move. Items 1, 3, 5, B and H are done; items 10 and 11 are closed.
    - Item 6 (stale WAITING_FOR_APPROVAL after an expired phone approval when the user then
      denies Codex's own prompt; Codex has no Notification hook to clear it) is mostly resolved
      by re-checking the screen; close it here.
-- **#E Direct link in webhook alerts.** `notification.Compose` sends no URL today. Add a link to
-   the Inbox item (ids only, no content) so one tap from Teams opens the approval.
+- **#L Plan limits and reset times (added 2026-12-03).** On a Claude Max or ChatGPT plan the
+   limit, not the cost, is what stops work. Show % used and time to reset (5-hour and weekly
+   windows) for Claude and Codex in the Resources tab, and the reset time in item A's
+   rate-limit alert. `internal/usage` only sums tokens and cost today. Orca says it "reads
+   local agent state", so the data likely exists on the Mac, but the source is not named:
+   time-box a spike to find it for each agent. If there is no reliable source, keep only the
+   reset time parsed from the rate-limit screen in item A.
 
-### Stage 3 — daily use from the phone
+### Stage 6 — operations and token safety
 
-- **#D Quick reply from the Inbox.** For "Waiting for your input", type or pick a reply
-   ("continue", "run tests", free text) in place instead of opening the Terminal tab. Uses the
-   existing `SendInput`.
-
-### Stage 4 — operations
-
-- **#C Clean up worktrees.** The code only runs `git worktree add`; nothing calls
-   `worktree remove` or `prune`, and archiving a task leaves its worktree and branch. On
-   archive, remove the worktree when it is clean; when it has uncommitted changes keep it
-   and warn.
 - **#G Host asleep or hostd down.**
    - Sleep: **done 2026-12-02.** `power.keep_awake` (default on, macOS) holds
      `caffeinate -i -s -w <hostd pid>` while any task is RUNNING or waiting for the user and
@@ -119,9 +166,6 @@ move. Items 1, 3, 5, B and H are done; items 10 and 11 are closed.
      200; Claude and Codex were found on the agent's PATH.
    - Still open: the app should tell "host not responding" (Tailscale up, hostd down: 502)
      apart from "network error", instead of a blank page.
-
-### Stage 5 — usage and token safety
-
 - **#4 Token usage for interactive Codex.** Hooks report `transcript_path`
    (`~/.codex/sessions/…/rollout-*.jsonl`); `codex.Provider.Usage` ignores it today. Parse the
    rollout's token events and validate the path is under `~/.codex` (as Claude does for
@@ -129,7 +173,7 @@ move. Items 1, 3, 5, B and H are done; items 10 and 11 are closed.
 - **#F Protect the token without a native app.** Per-device tokens with expiry or sliding
    expiry, plus "sign out other devices". Covers most of the reason for item 8.
 
-### Stage 6 — larger or conditional
+### Stage 7 — larger or conditional
 
 - **#2 Adopt Claude/Codex sessions started outside hostd.** Sessions launched directly in a
    terminal are invisible to the app; the workaround is to always start them through hostd.
@@ -141,6 +185,10 @@ move. Items 1, 3, 5, B and H are done; items 10 and 11 are closed.
 - **#9** GitLab commands (pending_merge_requests, check_mr, review_mr, approve_mr, merge_mr) and the
    `merge_request.updated` event source. Only if reviewing MRs from this app is actually
    wanted; otherwise drop (other tools already cover it).
+- **#M Start a task from a Jira issue or GitLab issue/MR (added 2026-12-03).** Paste a Jira
+   key/URL or GitLab issue/MR link when creating a task; the title and description are
+   pre-filled and the task keeps the link. Orca does this for Jira, GitLab, GitHub and Linear.
+   Only when copying ticket text into new tasks becomes a frequent chore.
 
 ### Done
 
@@ -178,9 +226,42 @@ move. Items 1, 3, 5, B and H are done; items 10 and 11 are closed.
   with "No such file or directory" (seen in Codex logs on 2026-12-01).
 
 ## Suggested order
-Stage 1 (3, 5, 7 and H done) → A → E → D → C, G → 4 → F → spike for 2. Do 9 only if GitLab in
-the app is wanted.
+I + D + E → K + C → J → A + L → rest of G → 4 → F → spike for 2. Do 9 and M only if GitLab or
+Jira in the app is wanted.
 
-Changes from the previous order: items 3 and 5 moved to the front; item 1 widened into a
-general stalled-task detector (A); diff view (B), worktree cleanup (C) and host sleep (G)
-added because the old backlog did not cover them; items 10 and 11 closed for lack of data.
+Changes on 2026-12-03 (after the Orca review): the phone reply loop (I, D, E) moved to the
+front because it is used every day; worktree setup (K) joined cleanup (C) because missing
+local files break builds in worktrees today; diff notes (J) added; plan limits (L) paired with
+stalled-task detection (A), which moved down from first place.
+
+Changes on 2026-12-02: items 3 and 5 moved to the front; item 1 widened into a general
+stalled-task detector (A); diff view (B), worktree cleanup (C) and host sleep (G) added because
+the old backlog did not cover them; items 10 and 11 closed for lack of data.
+
+## Reference: Orca review (2026-12-03)
+
+[Orca](https://orca.dev) (Stably AI, MIT, macOS/Windows/Linux desktop plus iOS/Android
+companion) solves the same problem with far more scope. Read from its docs and changelog
+(version 1.4.287); Orca was not installed or run.
+
+**Taken into the backlog:** last-message preview and short replies from the phone (I, D),
+`.worktreeinclude`-style file copy (K), workspace cleanup (C), diff notes sent to the agent
+(J), plan limits and reset times (L), start from Jira/GitLab (M).
+
+**Not taken, and why:**
+- Coordinator/worker orchestration, bots, Slack/Linear triggers: built for teams of agents; a
+  single supervisor with up to 4 parallel tasks does not need them.
+- Orca Relay, cloud VMs, remote servers: Tailscale + launchd + caffeinate already cover access
+  and uptime; Relay needs an Orca sign-in and processes connection metadata, a poor fit for a
+  company-managed Mac.
+- Embedded browser, design mode, computer use, mobile emulator, plugins, dictation, 27+
+  agents: no observed pain point; each extra agent is an adapter to maintain.
+- Scheduled automations: useful later, not needed now.
+
+**Where this app differs:** alerts to Teams (Orca sends only push notifications through
+APNs/FCM; its webhooks are inbound only, and Teams is not mentioned); no Orca account or
+relay, a browser is enough on the phone; diff notes from the phone once J is done.
+
+**Open:** how Orca's phone app behaves over FortiClient VPN, and whether prompts or terminal
+output pass through Orca Relay (its telemetry page only says payloads are encrypted and
+metadata is processed).
