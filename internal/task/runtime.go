@@ -287,7 +287,7 @@ func (m *Manager) HandleHook(provider, hookEvent, taskID, token string, body []b
 	case "Notification":
 		m.onNotification(t, p)
 	case "Stop":
-		m.onStop(t)
+		m.onStop(t, p)
 	case "SessionEnd":
 		if s, err := m.Session(t.SessionID); err == nil {
 			m.collectUsage(t, s)
@@ -316,7 +316,7 @@ func (m *Manager) setStatusIf(taskID string, to storage.TaskStatus, reason strin
 	return false
 }
 
-func (m *Manager) onStop(t storage.Task) {
+func (m *Manager) onStop(t storage.Task, p map[string]any) {
 	if s, err := m.Session(t.SessionID); err == nil {
 		m.collectUsage(t, s)
 	}
@@ -325,8 +325,28 @@ func (m *Manager) onStop(t storage.Task) {
 	}
 	if m.setStatusIf(t.ID, storage.StatusWaitingForInput, "agent finished its turn", storage.StatusRunning) {
 		m.bus.Publish(event.Event{Type: event.AgentWaitingInput, Source: t.Provider, TaskID: t.ID, SessionID: t.SessionID,
-			Message: t.Title + ": agent finished its turn and is waiting for your input"})
+			Message: t.Title + ": agent finished its turn and is waiting for your input", Payload: lastMessagePayload(p)})
 	}
+}
+
+// lastMessageMax caps, in characters, the agent's final reply kept with a waiting-for-input event.
+const lastMessageMax = 4000
+
+// lastMessagePayload returns the agent's final reply from a Stop hook payload, so the user
+// can read what to answer without the terminal. Secrets are masked before the cut, so a
+// secret split by the cut is still masked. Returns nil when the payload has no reply.
+func lastMessagePayload(p map[string]any) map[string]any {
+	msg := strings.TrimSpace(agent.Str(p, "last_assistant_message"))
+	if msg == "" {
+		return nil
+	}
+	msg = security.Redact(msg)
+	out := map[string]any{"last_message": msg}
+	if r := []rune(msg); len(r) > lastMessageMax {
+		out["last_message"] = string(r[:lastMessageMax])
+		out["last_message_truncated"] = true
+	}
+	return out
 }
 
 func (m *Manager) onNotification(t storage.Task, p map[string]any) {

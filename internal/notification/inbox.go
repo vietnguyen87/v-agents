@@ -48,6 +48,7 @@ func (n *Inbox) Hook(tx *gorm.DB, ev storage.Event) error {
 	var payload map[string]any
 	_ = json.Unmarshal([]byte(ev.Payload), &payload)
 	approvalID, _ := payload["approval_id"].(string)
+	detail, _ := payload["last_message"].(string)
 	if approvalID == "" {
 		// Without a structured approval, approve/reject cannot be offered: the user
 		// answers the provider's own prompt in the terminal.
@@ -72,7 +73,7 @@ func (n *Inbox) Hook(tx *gorm.DB, ev storage.Event) error {
 	rec := storage.Notification{
 		ID: uuid.NewString(), EventSeq: ev.Seq, EventID: ev.ID, Type: ev.Type, Source: ev.Source,
 		Severity: ev.Severity, TaskID: ev.TaskID, SessionID: ev.SessionID, ApprovalID: approvalID,
-		Message: ev.Message, Actions: string(raw), CreatedAt: ev.CreatedAt,
+		Message: ev.Message, Detail: detail, Actions: string(raw), CreatedAt: ev.CreatedAt,
 	}
 	return tx.Create(&rec).Error
 }

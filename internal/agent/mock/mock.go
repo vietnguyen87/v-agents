@@ -70,6 +70,9 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 
 func (p *Provider) Usage(agent.UsageSource) (*agent.Usage, error) { return nil, nil }
 
+// IdleQuestion is the final reply the "idle" scenario reports when its first turn ends.
+const IdleQuestion = "The analysis is done.\nShould I continue with the cleanup?"
+
 // startupMarker is the text of the mock's startup prompt (scenario "startup").
 const startupMarker = "Startup check: press Enter to continue"
 
@@ -127,11 +130,11 @@ func Run(scenario, sessionID string) int {
 		return 0
 	case "idle":
 		say("turn finished; waiting for input (type a line)")
-		send("Stop", map[string]any{}, 5*time.Second)
+		send("Stop", map[string]any{"last_assistant_message": IdleQuestion}, 5*time.Second)
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		send("UserPromptSubmit", map[string]any{"prompt": strings.TrimSpace(line)}, 5*time.Second)
 		say("received: " + strings.TrimSpace(line))
-		send("Stop", map[string]any{}, 5*time.Second)
+		send("Stop", map[string]any{"last_assistant_message": "Received: " + strings.TrimSpace(line)}, 5*time.Second)
 		return 0
 	default: // approve
 		say("planning cleanup of build artifacts")

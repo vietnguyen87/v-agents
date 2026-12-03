@@ -124,6 +124,7 @@ type Notification struct {
 	SessionID  string     `json:"session_id"`
 	ApprovalID string     `json:"approval_id"`
 	Message    string     `json:"message"`
+	Detail     string     `json:"detail"` // agent's last reply (redacted, capped) for waiting-for-input entries
 	Actions    string     `json:"actions"`
 	ReadAt     *time.Time `json:"read_at"`
 	CreatedAt  time.Time  `json:"created_at"`

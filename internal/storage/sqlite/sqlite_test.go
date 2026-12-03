@@ -52,3 +52,32 @@ func TestMigrateIsIdempotentAndBackupRestores(t *testing.T) {
 		t.Fatalf("restored database has %d tasks, want 1", n)
 	}
 }
+
+// TestNotificationDetailMigrationKeepsOldRows applies the detail column to a database
+// created before it existed: existing notifications get an empty detail.
+func TestNotificationDetailMigrationKeepsOldRows(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Roll the schema back to before the detail column.
+	for _, q := range []string{`ALTER TABLE notifications DROP COLUMN detail`, `DELETE FROM schema_migrations WHERE version >= 3`} {
+		if err := db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Exec(`INSERT INTO notifications (id, event_seq, event_id, type, source, severity, task_id, session_id, approval_id, message, actions, created_at)
+		VALUES ('n1', 1, 'e1', 'agent.waiting_for_input', 'claude', 'info', 't1', 's1', '', 'old', '[]', ?)`, time.Now().UTC()).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	var n storage.Notification
+	if err := db.First(&n, "id = ?", "n1").Error; err != nil {
+		t.Fatal(err)
+	}
+	if n.Detail != "" || n.Message != "old" {
+		t.Fatalf("old row after migration: detail=%q message=%q", n.Detail, n.Message)
+	}
+}
