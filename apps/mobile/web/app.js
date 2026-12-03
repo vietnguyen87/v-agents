@@ -80,7 +80,9 @@ async function api(path, opts = {}, profile = activeProfile()) {
 const S = {
   tab: 'work', taskFilter: 'active', inboxFilter: 'all', tasks: [], providers: [], repos: [],
   session: null, termTimer: null, ctrl: false, follow: true, ws: null, wsBackoff: 1000, seen: new Set(),
-  unread: 0, chatPending: null,
+  unread: 0, chatPending: null, drafts: {}, inboxStale: false,
+  focusTask: null, focusScrolled: false, // task an alert link opened the Inbox at
+  replied: new Map(), // task id -> time of a sent reply, until the task's next event
 };
 
 function toast(msg, sev = 'info') {
@@ -98,6 +100,7 @@ function setConn(state, label) {
 const TITLES = { work: 'Work', terminal: 'Terminal', resources: 'Resources', chat: 'Chat', inbox: 'Inbox' };
 function showTab(tab) {
   S.tab = tab;
+  if (tab !== 'inbox') S.focusTask = null;
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${tab}`));
   $$('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   $('#title').textContent = TITLES[tab];
@@ -506,17 +509,77 @@ async function loadInbox() {
     if (S.inboxFilter === 'approvals') ns = ns.filter((n) => n.type.includes('permission') || n.type.includes('approval'));
     if (S.inboxFilter === 'problems') ns = ns.filter((n) => n.severity !== 'info');
     setUnread(d.unread);
-    const pend = new Set(((await api('/api/v1/approvals?status=pending')).approvals || []).map((a) => a.id));
+    const [appr, waitingTasks] = await Promise.all([api('/api/v1/approvals?status=pending'),
+      api('/api/v1/tasks?status=WAITING_FOR_INPUT').catch(() => ({ tasks: [] }))]);
+    const pend = new Set((appr.approvals || []).map((a) => a.id));
+    // Only the newest question of a task that is still waiting gets a reply box; older
+    // entries are history and show the message only.
+    const waiting = new Set((waitingTasks.tasks || []).filter((t) => t.mode === 'interactive').map((t) => t.id));
+    const replyFor = new Set();
+    for (const n of ns) {
+      if (n.type === 'agent.waiting_for_input' && waiting.has(n.task_id) && !replyFor.has(n.task_id)) {
+        replyFor.add(n.task_id);
+        // Right after a reply the task still reads WAITING until the agent's hook arrives;
+        // a second Send in that gap would type into the agent's new turn.
+        n.replyBox = !(Date.now() - (S.replied.get(n.task_id) || 0) < 15000);
+      }
+    }
     $('#inboxList').innerHTML = ns.length ? ns.map((n) => {
       const acts = JSON.parse(n.actions || '[]').filter((a) => (a.id !== 'approve' && a.id !== 'reject') || pend.has(n.approval_id));
-      return `<div class="card note ${n.read_at ? '' : 'unread'}" data-note="${esc(n.id)}">
+      return `<div class="card note ${n.read_at ? '' : 'unread'}" data-note="${esc(n.id)}" data-for="${esc(n.task_id)}">
         <div class="sev ${esc(n.severity)}"></div>
         <div class="body"><div class="msgtext">${esc(n.message)}</div>
         <div class="meta">${esc(n.type)} · ${esc(n.source)} · ${ago(n.created_at)}${n.task_id ? ' · #' + short(n.task_id) : ''}</div>
+        ${lastMessageHTML(n.detail)}${n.replyBox ? replyFormHTML(n.task_id) : ''}
         ${acts.length ? `<div class="acts">${acts.map((a) => `<button class="btn small ${a.id === 'approve' ? 'ok' : a.id === 'reject' ? 'danger' : ''}" data-nact="${esc(a.id)}" data-note="${esc(n.id)}" data-task="${esc(n.task_id)}" data-session="${esc(n.session_id)}" data-approval="${esc(n.approval_id)}">${esc(a.label)}</button>`).join('')}</div>` : ''}
         </div></div>`;
     }).join('') : '<div class="empty">Nothing here.</div>';
+    $$('#inboxList form[data-reply]').forEach((f) => { f.elements.text.value = S.drafts[f.dataset.reply] || ''; });
+    if (S.focusTask) focusInboxTask();
   } catch (e) { renderError('#inboxList', e); }
+}
+// focusInboxTask highlights the newest item of the task an alert link named and shows its
+// whole message; it scrolls there once. Redraws (e.g. replayed events right after opening)
+// keep the highlight until the user taps in the list or leaves the tab. An unknown task
+// leaves the plain Inbox.
+function focusInboxTask() {
+  const card = $(`#inboxList .note[data-for="${CSS.escape(S.focusTask)}"]`);
+  if (!card) { S.focusTask = null; return; }
+  const msg = card.querySelector('.lastmsg.clamp');
+  if (msg) { msg.classList.remove('clamp'); msg.nextElementSibling.textContent = 'Show less'; }
+  card.classList.add('focus');
+  if (!S.focusScrolled) { S.focusScrolled = true; card.scrollIntoView({ block: 'start' }); }
+}
+// The agent's last reply, as plain text (never rendered as HTML), clamped when long.
+function lastMessageHTML(text) {
+  if (!text) return '';
+  const long = text.split('\n').length > 6 || text.length > 360;
+  return `<div class="lastmsg${long ? ' clamp' : ''}">${esc(text)}</div>${long ? '<button type="button" class="linkbtn" data-more>Show all</button>' : ''}`;
+}
+const REPLY_CHIPS = ['Continue', 'Yes, go ahead', 'Run the tests'];
+function replyFormHTML(taskId) {
+  return `<form class="reply" data-reply="${esc(taskId)}">
+    <div class="chips">${REPLY_CHIPS.map((c) => `<button type="button" class="btn small" data-chip="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+    <div class="termform"><input name="text" maxlength="2000" placeholder="Reply to the agent" autocomplete="off" enterkeyhint="send">
+    <button class="btn primary small" type="submit">Send</button></div></form>`;
+}
+const replyFocused = () => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest('form[data-reply]'));
+// sendReply answers a waiting task from its Inbox item. The answer is one line: the
+// server turns newlines into spaces so Enter is pressed only once.
+async function sendReply(f) {
+  const inp = f.elements.text, btn = f.querySelector('[type=submit]'), id = f.dataset.reply;
+  const text = inp.value.trim();
+  if (!text || btn.disabled) { inp.focus(); return; }
+  btn.disabled = true;
+  try {
+    await api(`/api/v1/tasks/${id}/reply`, { method: 'POST', body: { text } });
+    delete S.drafts[id]; inp.value = ''; inp.blur(); S.replied.set(id, Date.now());
+    toast('Reply sent to the agent');
+  } catch (e) {
+    if (e.status === 409) toast('No longer waiting: the task has moved on', 'info'); else toast(e.message, 'error');
+  }
+  btn.disabled = false;
+  S.inboxStale = false; loadInbox(); refreshUnread();
 }
 function setUnread(n) {
   S.unread = n; const b = $('#inboxBadge');
@@ -563,6 +626,7 @@ function onEvent(ev, ws, p) {
   const cur = store.get(cursorKey(p), 0);
   if (ev.seq <= cur || S.seen.has(ev.id)) return; // duplicate (replay overlap)
   S.seen.add(ev.id);
+  if (ev.task_id) S.replied.delete(ev.task_id); // the task moved on: its next question may be answered
   store.set(cursorKey(p), ev.seq);
   ws.send(JSON.stringify({ type: 'ack', seq: ev.seq }));
   const live = Date.now() - new Date(ev.created_at).getTime() < 60000;
@@ -574,7 +638,9 @@ function onEvent(ev, ws, p) {
   refreshTimer = setTimeout(() => {
     refreshUnread();
     if (S.tab === 'work') loadTasks();
-    if (S.tab === 'inbox') loadInbox();
+    // Redrawing the Inbox while the user types a reply would close the phone keyboard;
+    // refresh once the field loses focus instead.
+    if (S.tab === 'inbox') { if (replyFocused()) S.inboxStale = true; else loadInbox(); }
     if (S.tab === 'terminal' && ev.type.startsWith('agent.started')) loadSessions(S.session);
   }, 300);
 }
@@ -664,6 +730,7 @@ async function testProfile(id) {
 
 // ---------------------------------------------------------------- wiring
 document.addEventListener('click', async (e) => {
+  if (S.focusTask && e.target.closest('#inboxList')) S.focusTask = null; // the user took over
   const tab = e.target.closest('#tabbar button'); if (tab) { showTab(tab.dataset.tab); return; }
   const tf = e.target.closest('#taskFilter button');
   if (tf) { S.taskFilter = tf.dataset.f; $$('#taskFilter button').forEach((b) => b.classList.toggle('on', b === tf)); loadTasks(); return; }
@@ -685,8 +752,12 @@ document.addEventListener('click', async (e) => {
     if (d.nact === 'open_terminal') { showTab('terminal'); loadSessions(d.session); }
     return;
   }
+  const chip = e.target.closest('[data-chip]');
+  if (chip) { const f = chip.closest('form'); f.elements.text.value = chip.dataset.chip; S.drafts[f.dataset.reply] = chip.dataset.chip; f.elements.text.focus(); return; }
+  const more = e.target.closest('[data-more]');
+  if (more) { const clamped = more.previousElementSibling.classList.toggle('clamp'); more.textContent = clamped ? 'Show all' : 'Show less'; return; }
   const note = e.target.closest('[data-note].note');
-  if (note && !e.target.closest('button')) { await api(`/api/v1/notifications/${note.dataset.note}/read`, { method: 'POST' }).catch(() => {}); loadInbox(); return; }
+  if (note && !e.target.closest('button, .reply')) { await api(`/api/v1/notifications/${note.dataset.note}/read`, { method: 'POST' }).catch(() => {}); loadInbox(); return; }
   const btn = e.target.closest('[data-act]'); if (!btn) return;
   const d = btn.dataset;
   switch (d.act) {
@@ -721,6 +792,7 @@ document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target;
   if (f.id === 'taskForm') submitTask(f);
+  if (f.dataset.reply) sendReply(f);
   if (f.id === 'repoForm') {
     try { await api('/api/v1/repositories', { method: 'POST', body: Object.fromEntries(new FormData(f).entries()) }); toast('Repository registered'); newTaskForm(); }
     catch (err) { toast(err.message, 'error'); }
@@ -736,6 +808,14 @@ document.addEventListener('submit', async (e) => {
     input.value = ''; sendTerm(text, ['Enter']);
   }
   if (f.id === 'chatForm') { const i = $('#chatInput'); const t = i.value.trim(); if (t) { i.value = ''; sendChat(t); } }
+});
+document.addEventListener('input', (e) => {
+  const f = e.target.closest && e.target.closest('form[data-reply]');
+  if (f) S.drafts[f.dataset.reply] = e.target.value;
+});
+document.addEventListener('focusout', (e) => {
+  if (!S.inboxStale || !(e.target.closest && e.target.closest('form[data-reply]'))) return;
+  setTimeout(() => { if (S.inboxStale && !replyFocused()) { S.inboxStale = false; loadInbox(); } }, 300);
 });
 $('#termInput').addEventListener('input', (e) => {
   if (S.ctrl && e.target.value.length) { sendTerm('', [`C-${e.target.value[0].toLowerCase()}`]); e.target.value = ''; S.ctrl = false; $('#ctrlKey').classList.remove('on'); }
@@ -761,11 +841,32 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden && S.tab === 'terminal' && S.session) startTerm();
 });
 
-// Boot: a one-time ?token= link (e.g. from `hostd pair`) is stored, then removed from the URL.
-(function boot() {
+// routeFromHash reads the URL fragment once and removes it: a one-time #token= link (e.g.
+// from a pairing link) is stored, and an alert link #tab=inbox&task=<id> picks the tab and
+// the task to show. Returns the tab to open, if any.
+function routeFromHash() {
   const qs = new URLSearchParams(location.hash.slice(1));
-  if (qs.get('token')) { localStorage.setItem(tokenKey(activeProfile()), qs.get('token')); history.replaceState(null, '', location.pathname); }
+  if (qs.get('token')) localStorage.setItem(tokenKey(activeProfile()), qs.get('token'));
+  const tab = Object.prototype.hasOwnProperty.call(TITLES, qs.get('tab') || '') ? qs.get('tab') : null;
+  if (tab === 'inbox' && qs.get('task')) {
+    S.focusTask = qs.get('task'); S.focusScrolled = false;
+    // A filter could hide the linked item: show everything.
+    S.inboxFilter = 'all'; $$('#inboxFilter button').forEach((b) => b.classList.toggle('on', b.dataset.f === 'all'));
+  }
+  if (location.hash) history.replaceState(null, '', location.pathname);
+  return tab;
+}
+// A link tapped while the app is already open only changes the fragment.
+window.addEventListener('hashchange', () => {
+  const newToken = new URLSearchParams(location.hash.slice(1)).has('token');
+  const tab = routeFromHash();
+  if (newToken) { S.wsBackoff = 1000; connectEvents(); }
+  if (tab) showTab(tab);
+});
+
+(function boot() {
+  const tab = routeFromHash();
   connectEvents();
-  showTab('work');
+  showTab(tab || 'work');
   if (!localStorage.getItem(tokenKey(activeProfile()))) profilesSheet();
 }());

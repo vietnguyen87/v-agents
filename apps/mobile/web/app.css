@@ -94,12 +94,21 @@ th { color: var(--muted); font-weight: 500; }
 
 .note { display: flex; gap: 10px; }
 .note.unread { border-color: #3a4a74; }
+.note { scroll-margin-top: calc(var(--topbar) + env(safe-area-inset-top) + 10px); }
+.note.focus { border-color: var(--accent); }
 .note .sev { width: 4px; border-radius: 4px; flex: none; background: var(--accent); }
 .note .sev.warning { background: var(--amber); } .note .sev.critical { background: var(--red); }
 .note .body { flex: 1; min-width: 0; }
 .note .msgtext { overflow-wrap: anywhere; }
 .note.unread .msgtext { font-weight: 600; }
 .note .acts { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.note .lastmsg { margin-top: 8px; padding: 8px 10px; background: var(--surface2); border-radius: 10px;
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
+.note .lastmsg.clamp { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.linkbtn { border: 0; background: none; color: var(--accent); padding: 4px 0; font-size: 13px; cursor: pointer; }
+.note .reply { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.note .reply .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.note .reply input { font-size: 16px; } /* below 16px iOS zooms the page on focus */
 
 .tabbar { position: fixed; bottom: 0; left: 0; right: 0; height: calc(var(--tabbar) + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom); display: flex; background: rgba(15,20,32,.97); border-top: 1px solid var(--border); z-index: 10; }

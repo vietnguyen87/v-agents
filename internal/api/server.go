@@ -129,6 +129,10 @@ func NewRouter(d Deps) http.Handler {
 				c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 				return
 			}
+			// Embedded files carry no modification time, so browsers get no validator and an
+			// iOS Home Screen app kept running the previous app.js after hostd was rebuilt.
+			// The files are small and served on the local network: always fetch fresh.
+			c.Header("Cache-Control", "no-cache")
 			static.ServeHTTP(c.Writer, c.Request)
 		})
 	}

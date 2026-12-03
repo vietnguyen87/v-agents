@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/fstest"
 
 	"github.com/gin-gonic/gin"
 )
@@ -33,6 +34,20 @@ func TestLoopbackOnlyRejectsRemoteAndProxiedRequests(t *testing.T) {
 		r.ServeHTTP(w, req)
 		if w.Code != c.want {
 			t.Errorf("%s: got %d, want %d", c.name, w.Code, c.want)
+		}
+	}
+}
+
+// TestWebFilesAreRevalidated: the embedded web client must not be served from a stale
+// browser cache after hostd is rebuilt (iOS Home Screen apps kept old app.js).
+func TestWebFilesAreRevalidated(t *testing.T) {
+	web := fstest.MapFS{"app.js": {Data: []byte("x")}, "index.html": {Data: []byte("<html></html>")}}
+	h := NewRouter(Deps{WebFS: web})
+	for _, p := range []string{"/app.js", "/"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("GET %s: %d, Cache-Control %q", p, w.Code, w.Header().Get("Cache-Control"))
 		}
 	}
 }
