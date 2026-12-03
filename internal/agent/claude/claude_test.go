@@ -26,6 +26,10 @@ func TestLaunchRegistersHooksAndKeepsPermissions(t *testing.T) {
 	if !slices.Contains(l.Argv, "--session-id") || l.ProviderSessionID == "" || l.Argv[len(l.Argv)-1] != "do it" {
 		t.Fatalf("argv = %v", l.Argv)
 	}
+	// The fullscreen renderer would leave tmux without scrollback for the web Terminal.
+	if l.Env["CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"] != "1" {
+		t.Fatalf("env = %v", l.Env)
+	}
 	var settings struct {
 		Hooks map[string][]struct {
 			Hooks []struct {

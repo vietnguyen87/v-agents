@@ -94,7 +94,7 @@ func TestLaunchArgvOrder(t *testing.T) {
 	}
 
 	i, _ := p.Launch(agent.LaunchRequest{Mode: agent.ModeInteractive, ResumeSessionID: "abc", HookCommand: hook})
-	if got := i.Argv[len(i.Argv)-2:]; i.Headless || !slices.Equal(got, []string{"resume", "abc"}) {
+	if got := i.Argv[len(i.Argv)-3:]; i.Headless || !slices.Equal(got, []string{"resume", "abc", "--no-alt-screen"}) {
 		t.Fatalf("interactive resume argv = %v", i.Argv)
 	}
 	if i.ProviderSessionID != "abc" || h.ProviderSessionID != "abc" {
@@ -107,7 +107,7 @@ func TestLaunchWithoutHookCommandAddsNoOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(l.Argv, []string{"codex", "--", "hi"}) {
+	if !slices.Equal(l.Argv, []string{"codex", "--no-alt-screen", "--", "hi"}) {
 		t.Fatalf("argv = %v", l.Argv)
 	}
 }

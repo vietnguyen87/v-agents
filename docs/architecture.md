@@ -60,6 +60,9 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
    mark done, resume) it saves the rendered screen plus scrollback to `<session>.screen.txt`; once
    tmux is gone the Terminal tab shows that file, or the raw log with control sequences
    stripped if no screen was saved (full-screen agents then show text without layout).
+   Interactive agents run without the alternate screen (Claude:
+   `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`; Codex: `--no-alt-screen`), because tmux keeps no
+   scrollback there and the Terminal tab could only show the last screenful.
 3. Claude Code is started with `--session-id` and `--settings` that register hooks
    (SessionStart, UserPromptSubmit, Notification, PermissionRequest, PostToolUse, Stop,
    SessionEnd). Each hook runs `hostd hook`, which posts the event to the daemon on

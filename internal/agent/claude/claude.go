@@ -111,7 +111,11 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 		argv = append(argv, "--", req.Prompt)
 	}
 	return agent.Launch{
-		Argv:              argv,
+		Argv: argv,
+		// Claude's fullscreen renderer draws on the alternate screen, where tmux keeps no
+		// scrollback, so the web Terminal could only show the last screenful. The classic
+		// renderer writes into normal history, which capture-pane can return.
+		Env:               map[string]string{"CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1"},
 		Headless:          req.Mode == agent.ModeHeadless,
 		Files:             map[string][]byte{"claude-settings.json": settings},
 		ProviderSessionID: sessionID,

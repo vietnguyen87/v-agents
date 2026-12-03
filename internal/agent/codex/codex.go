@@ -91,8 +91,13 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 			argv = append(argv, "resume", req.ResumeSessionID)
 		}
 		argv = append(argv, "--json")
-	} else if req.ResumeSessionID != "" {
-		argv = append(argv, "resume", req.ResumeSessionID)
+	} else {
+		if req.ResumeSessionID != "" {
+			argv = append(argv, "resume", req.ResumeSessionID)
+		}
+		// Inline mode keeps the conversation in tmux history; on the alternate screen the
+		// web Terminal could only show the last screenful.
+		argv = append(argv, "--no-alt-screen")
 	}
 	// "--" keeps a prompt that starts with "-" (a pasted bullet list) from being parsed as
 	// an option; codex, codex exec and both resume forms all accept it before [PROMPT].
