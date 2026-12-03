@@ -15,8 +15,9 @@ GOTOOLCHAIN=local go test ./...
 | `internal/agent/claude` | hook registration, permission mode untouched, resume/headless argv, usage parsing, hook output format |
 | `internal/agent/codex` | per-event `-c hooks.<Event>` overrides and TOML quoting, launch argv order |
 | `internal/session` | resize with/without attached clients, raw-log cleaning (all escape forms, cursor-positioned text), captured screen survives cleaning |
-| `internal/task` | lifecycle transition table; diff base resolution (recorded base, branch-start and HEAD fallbacks, missing base) |
-| `internal/workspace` | task diff on temp repos: commits, uncommitted and untracked files, filter drivers not run, literal pathspecs, symlinks not followed, unchanged paths refused, branch-start reflog |
+| `internal/task` | lifecycle transition table; diff base resolution (recorded base, branch-start and HEAD fallbacks, missing base); launch copies `.worktreeinclude` files and keeps the worktree on failure; copy warnings are capped and redacted |
+| `internal/api` | archive body and 409 with preview; worktree preview and removal endpoints |
+| `internal/workspace` | task diff on temp repos: commits, uncommitted and untracked files, filter drivers not run, literal pathspecs, symlinks not followed, unchanged paths refused, branch-start reflog; `.worktreeinclude` copy (ignored literal paths only, no overwrite, cap copies nothing, linked list refused); worktree removal (clean branch deleted, blockers, reset-away commits, ignored-file losses, location, prune and restore) |
 | `tests` (E2E) | builds `hostd`, runs `--self-test` and `--screenshot` against real tmux + git with the mock agent |
 
 ### The self-test (`hostd --self-test report.json`)
@@ -29,13 +30,16 @@ over HTTP/WebSocket:
 5. **events** — WebSocket replay from 0 is ordered; reconnect from the cursor gets only new events; notifications persisted
 6. **startup_prompt** — a startup screen with no hook → WAITING_FOR_APPROVAL + Inbox item (Open terminal only); Enter clears it → RUNNING → COMPLETED
 7. **restart_and_done** — no provider session id before the first hook; resume after a cancel at the startup screen starts a new session; WAITING_FOR_INPUT → Mark done → COMPLETED, again → 409
-8. **diff** — a task records `base_commit` at launch; the diff lists a modified tracked file and a new untracked file, marks the task not isolated with a note; a file patch is redacted; an unlisted path → 404
-9. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
-10. **hud** — host status/resources served; Work tab rendered
+8. **reply** — the Inbox item of a task waiting for input carries the agent's last reply; a quick reply reaches the agent; a reply once the task moved on is refused
+9. **diff** — a task records `base_commit` at launch; the diff lists a modified tracked file and a new untracked file, marks the task not isolated with a note; a file patch is redacted; an unlisted path → 404
+10. **worktree_lifecycle** — the sandbox repo ignores `.env` and `plans/` through `core.excludesFile`, and `.worktreeinclude` lists `.env`. A worktree task gets `.env`; a clean archive removes the worktree and its empty branch; a task that writes `plans/r.md` keeps its worktree on archive, with a `worktree.warning` Inbox item naming `plans/`; a stale `loss_hash` → 409; the confirmed hash → removed; resume recreates the worktree at the same path with `.env`; an untracked file is a blocker: removal → 409, archive keeps it
+11. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
+12. **hud** — host status/resources served; Work tab rendered
 
 The mock agent (`internal/agent/mock`) is a real process using the same hook protocol as
-Claude Code, but it never contacts an AI service. Passing these steps proves the harness,
-not a provider.
+Claude Code, but it never contacts an AI service. Its `write_files` scenario writes the files
+named in `files:a,b` (relative to its working directory, never outside it), then waits like
+`idle`. Passing these steps proves the harness, not a provider.
 
 ## Real Claude Code (opt-in, uses your Claude account)
 ```bash
@@ -73,6 +77,9 @@ Side effect: the test build's hook trust is stored in `~/.codex/config.toml`, so
 task started by your own hostd asks for "Hooks need review" once more.
 
 ## Not verified here
+- Worktree lifecycle on a real repository (a real Claude task on `be-paylater` with that repository's
+  own `.worktreeinclude`): pending, it needs the user's file. The self-test and unit tests use
+  sandbox repositories only. See the [roadmap](project-roadmap.md).
 - FortiClient VPN, LAN-from-phone and Tailscale connectivity: configuration paths are
   implemented and documented; real connectivity must be tested in your environment.
 - The web client was syntax-checked and its API calls are the ones exercised by the E2E

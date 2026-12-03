@@ -36,8 +36,40 @@ Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream n
 | POST | `/api/v1/tasks/{id}/cancel` | Ctrl+C, then the session is closed after 3 s |
 | POST | `/api/v1/tasks/{id}/complete` | "Mark done": WAITING_FOR_INPUT → COMPLETED (`marked done by user`), session closed as on cancel; other states `409` |
 | POST | `/api/v1/tasks/{id}/reply` | body `{text}`. Types the text plus Enter into the task's session. Only for an interactive task in WAITING_FOR_INPUT, else `409` with `{error, status}`. `text` is 1–2,000 characters after trimming (`400` otherwise); control characters (newlines, Tab, Esc) become spaces, so it is one line. `403` when `terminal.web_input_enabled` is off. `200 {sent: true}`. Marks the task's unread `agent.waiting_for_input` notifications read. Audited as `task.reply` with the length only |
-| POST | `/api/v1/tasks/{id}/resume` | finished task → new terminal session. With a `provider_session_id` the conversation is resumed; without one (the agent never started a conversation) the task is started again with its original prompt. `provider_session_id` is only set once the agent's first hook (or headless log) confirms the session |
-| POST | `/api/v1/tasks/{id}/archive` | finished tasks only |
+| POST | `/api/v1/tasks/{id}/resume` | finished task → new terminal session. With a `provider_session_id` the conversation is resumed; without one (the agent never started a conversation) the task is started again with its original prompt. `provider_session_id` is only set once the agent's first hook (or headless log) confirms the session. A removed worktree is recreated at the same path first: from its branch, or as a new branch of the same name at `base_commit`; `.worktreeinclude` files are copied again and `worktree_removed_at` is cleared. A branch checked out in another worktree is refused |
+| POST | `/api/v1/tasks/{id}/archive` | finished tasks only. Optional body `{remove_worktree, loss_hash, keep_worktree}`; empty body = archive as before. Response: task JSON plus `worktree {removed, kept_reason?, branch_deleted, branch_reason?}` (omitted for a task without a worktree). See [Worktree removal](#worktree-removal) |
+| GET | `/api/v1/tasks/{id}/worktree` | preview of removing the worktree: `{exists, path, branch, blockers[{kind, message, paths?}], losses[{path, kind, files, bytes, commits?}], branch_action: delete|keep, branch_reason?, loss_hash}`. Read-only. Finished tasks only, `409` otherwise |
+| POST | `/api/v1/tasks/{id}/worktree/remove` | body `{loss_hash?}`. Removes the worktree a finished task kept, under the archive rules. An empty `loss_hash` means "only if nothing would be lost". `409` with no worktree, when blocked, or when the list changed (`409` with `{error, preview}` for the last two). Response: task JSON plus `worktree` as for archive |
+
+### Worktree removal
+Removal never moves files and never forces git. Losses are ignored files that would be deleted
+(they differ from, or are missing in, the main checkout); blockers are uncommitted files, commits
+only on a detached HEAD, or a folder that is not a registered worktree of the repository.
+`loss_hash` identifies the exact loss list; the server recomputes it right before removal.
+
+Archive body: `{"remove_worktree": true, "loss_hash": "<loss_hash from GET …/worktree>", "keep_worktree": false}`
+
+| Worktree state | Body | Result |
+|---|---|---|
+| No worktree, or already removed | any | archived; no `worktree` key |
+| Any | `keep_worktree: true` | archived, worktree kept (`kept_reason: user_choice`) |
+| Blockers | any | archived, worktree kept (`kept_reason: blockers`) |
+| No losses | empty, or `remove_worktree: true` | worktree removed |
+| Losses | empty, or `remove_worktree: false` | archived, worktree kept (`kept_reason: unconfirmed_losses`) |
+| Losses | `remove_worktree: true` and current `loss_hash` | worktree removed |
+| Losses | `remove_worktree: true`, stale or missing `loss_hash` | `409 {error, preview}`; task **not** archived, nothing removed |
+| git fails | any | archived, worktree kept (`kept_reason: error`), retry with `worktree/remove` |
+
+- A removed worktree sets `worktree_removed_at` on the task (`null` while the worktree is present).
+  When the branch `agent/<id>` holds nothing beyond the task's start (tip and every reflog entry
+  equal `base_commit`, no other worktree has it checked out), it is deleted too:
+  `branch_deleted: true`; otherwise it is kept with `branch_reason`. Tasks without `base_commit`
+  keep their branch.
+- A worktree kept for blockers, unconfirmed losses or a git error adds one Inbox item,
+  `worktree.warning` with `kind: worktree_kept`, listing the reasons (redacted). It sends no webhook
+  alert. A worktree kept with `keep_worktree: true` adds no item.
+- `POST /worktree/remove` and archive are refused with `409` while another start, resume, archive or
+  removal is changing the same task's worktree (`worktree is being changed`); retry shortly.
 
 ## Sessions (managed terminals)
 | Method | Path | Notes |

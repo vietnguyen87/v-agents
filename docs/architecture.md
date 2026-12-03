@@ -29,10 +29,10 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 
 | Package | Role (spec §8) |
 |---|---|
-| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, monitor loop, restart recovery, hook handling |
+| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, archive and worktree removal (`worktree.go`), monitor loop, restart recovery, hook handling |
 | `session` | Session Manager: tmux wrapper (dedicated socket), in-pane launcher (`run-agent`) |
 | `agent` + `agent/claude`, `agent/codex`, `agent/mock` | Agent Adapter Registry and adapters; capabilities are explicit |
-| `workspace` | Context Manager: repositories, git worktrees, prompt assembly, category guidance; read-only task diffs (`diff.go`) |
+| `workspace` | Context Manager: repositories, git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly, category guidance; read-only task diffs (`diff.go`); the shared hardened git runner (`gitrun.go`) |
 | `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser |
 | `approval` | Permission Manager: requests, validation, delivery to waiting provider hooks |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
@@ -49,7 +49,8 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 ## Agent execution
 
 1. `task.Manager.launchLocked` picks the working directory (creating a worktree when the
-   repository is busy), asks the provider for its command line, writes a private launch
+   repository is busy, see [Worktree lifecycle](#worktree-lifecycle)), asks the provider for its
+   command line, writes a private launch
    spec (argv, env with a per-task hook token) and starts
    `tmux new-session -d … -- hostd run-agent --spec FILE`. Arguments are passed as argv,
    never through a shell. On the first launch it also records the working tree's HEAD as
@@ -78,6 +79,46 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 
 Client connections never change task state. Closing the app or losing the network leaves
 agents running; reconnecting replays missed events from the client's cursor.
+
+## Worktree lifecycle
+
+**Launch** (a task that needs isolation, first launch):
+1. `workspace.CreateWorktree` runs `git worktree add -b agent/<id8> <worktree_root>/<repo>-<id8> HEAD`.
+2. `worktree_path`, `branch` and `working_dir` are saved at once, before the agent starts, so a
+   later launch failure cannot lose track of the branch.
+3. `workspace.CopyIncluded` copies the main checkout's `.worktreeinclude` files (see
+   [install](install.md#local-files-in-worktrees)). A problem becomes one `worktree.warning`;
+   the launch goes on.
+
+**Archive and removal** (`task.Manager.Archive`, `RemoveWorktree`):
+1. A still-open agent session of the task is closed and waited for (up to 5 s), so the agent
+   stops writing into the worktree.
+2. `workspace.PreviewRemoval` reads blockers, losses, the branch action and `loss_hash`. Nothing
+   changes yet.
+3. `workspace.RemoveWorktree` builds the preview again, refuses on blockers, and compares
+   `loss_hash` with the one the user confirmed. Only then `git worktree remove <path>` runs
+   (never `--force`; a missing folder is pruned with `git worktree prune`). Files are never moved.
+4. The branch is deleted with `git update-ref -d refs/heads/<branch> <base_commit>` only when it
+   holds nothing new (rules in [api.md](api.md#worktree-removal)).
+5. `tasks.worktree_removed_at` is set. The outcome goes to the audit log as counts only.
+
+**Resume after removal** (`restoreWorktreeLocked`): the folder is gone, so git's list is pruned,
+the worktree is added back at the same path from the branch (or as a new branch at `base_commit`),
+`worktree_removed_at` is cleared in its own update, `.worktreeinclude` is copied again, and the
+agent starts in the same `working_dir`.
+
+**Locking:** archive and removal run their git calls outside the task manager's lock. A per-task
+busy mark makes concurrent start, resume, archive or removal of that task fail with 409 until the
+first one ends. Launch is different: worktree creation, restore and the include copy run while
+the task manager's lock is held. This was accepted on 2026-12-03 and is to be measured on a real
+repository (see [roadmap](project-roadmap.md)).
+
+**Git runner** (`workspace/gitrun.go`): every git call uses the same hardened runner as task
+diffs: `core.fsmonitor=false`, `--no-optional-locks`, literal pathspecs, clean and process filter
+drivers blanked, `GIT_NO_LAZY_FETCH=1`, 64 MB output cap. Reads time out after 20 s; mutating calls
+(`worktree add/remove/prune`, `update-ref`) after 2 min and also run with `core.hooksPath` set to
+`/dev/null`. Smudge filters are not blanked, so they run during `worktree add` and restore (see
+[security](security.md)).
 
 ## Approvals
 
@@ -111,6 +152,8 @@ notifications, approval_requests, command_history, host_metrics, agent_usage,
 application_settings, audit_logs, client_tokens, schema_migrations. Migrations are embedded
 SQL files in `migrations/`, applied in order once. `tasks.base_commit` was added by
 migration `0002_task_base_commit.sql`; tasks recorded before it keep an empty value.
+`tasks.worktree_removed_at` was added by `0004_task_worktree_removed.sql` (null while the worktree
+is present).
 
 ## Extension points
 
@@ -142,6 +185,11 @@ PostgreSQL and a push service of hostd's own are intentionally not implemented.
 - Task diffs: tasks without a worktree work in the repository itself, so their diff includes
   changes made outside the task. A single line longer than 256 KB is dropped when a patch is
   cut. Files inside a nested git repository are not listed.
+- Worktrees share ports, databases and credentials with the main checkout. Copied local files are
+  copies, not isolation.
+- A `worktree add` killed by its 2-minute timeout can leave an `agent/<id>` branch the database
+  does not know; a re-launch then fails because the branch exists, and it must be deleted by hand
+  (deferred, see [roadmap](project-roadmap.md)).
 - Codex hooks run only after the one-time "Hooks need review" trust (see
   [install.md](install.md#codex-cli-optional)); until then the startup-screen check above is
   what alerts you. Headless `codex exec` skips untrusted hooks silently.

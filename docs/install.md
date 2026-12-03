@@ -43,6 +43,34 @@ Issue a separate token per device and revoke any you lose:
 3. The first time Claude runs in a folder it asks whether you trust it. Open the
    **Terminal** tab and answer with ↓ then Enter (the control center never answers this for you).
 
+## Local files in worktrees
+A task that runs in its own worktree gets a checkout of tracked files only, so gitignored
+local files (instructions, `.env`, local config) are missing there. List the paths to copy in
+`.worktreeinclude` in the **main checkout** of the repository:
+```text
+# Local files the agent needs (all gitignored in this repository)
+CLAUDE.md
+AGENTS.md
+.env.local
+.claude/settings.local.json
+```
+- One literal path per line: a file or a directory. `#` starts a comment, blank lines are
+  skipped, one trailing `/` is removed.
+- Globs (`* ? [`), `\`, negations (`!`), absolute paths, `..` and any `.git` component are not
+  supported: the line is skipped with a warning. Write one line per path instead.
+- Only paths that exist and are gitignored are copied. A tracked or non-ignored path is skipped
+  ("not gitignored"); a missing path is skipped silently.
+- A directory copies every regular file under it. Symbolic links are never followed or copied,
+  nested repositories are skipped, existing files in the worktree are never overwritten, and file
+  modes are kept.
+- Caps: the list file is read up to 64 KB. More than 1,000 files or 100 MB listed in total means
+  nothing is copied.
+- Copying runs when a worktree is created, and again when Resume or Restart recreates a removed
+  worktree. A problem never blocks the launch: the task starts, and one Inbox item lists the
+  skipped paths with reasons (redacted, at most 50 lines). It also sends one webhook alert,
+  "Some local files were not copied into the worktree", without paths. The audit log records
+  `worktree.include copied=N bytes=B skipped=S`.
+
 ## Codex CLI (optional)
 - Log in to `codex` as usual. hostd registers its hooks for each Codex launch, so no Codex
   config edits are needed; your own `notify` setting keeps working.

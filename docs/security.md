@@ -41,8 +41,9 @@ account can do anything you can. Treat tokens like SSH keys.
 - Task diffs read the agent's repository without changing it. Git runs with argv only, with
   `--no-optional-locks` (no index writes), `core.fsmonitor` off, literal pathspecs, and no
   external diff or textconv programs. Every configured clean/process filter driver is blanked,
-  so repository filters never run as hostd and LFS or git-crypt files show their raw content
-  (a `required` filter is relaxed instead of failing the diff). Signature display is off, so
+  so those filters never run as hostd and LFS or git-crypt files show their raw content
+  (a `required` filter is relaxed instead of failing the diff); smudge filters are the one
+  exception, see Worktree lifecycle below. Signature display is off, so
   the repository's `gpg.program` never runs, and missing objects of a partial clone are not
   fetched (`GIT_NO_LAZY_FETCH`). Each git call has a 20 s timeout and a 64 MB output cap.
 - Untracked files are read through `os.Root`. A symlink is shown as its target text and is
@@ -50,6 +51,29 @@ account can do anything you can. Treat tokens like SSH keys.
   (`O_NOFOLLOW`; `O_NONBLOCK` so a FIFO cannot hang the request).
 - Diff patches pass `security.Redact` (known secret shapes) before being cut at 256 KB, so a
   cut never splits a secret. Only files listed as changed can be fetched.
+
+### Worktree lifecycle
+- Creating, restoring and removing worktrees (`git worktree add/remove/prune`, `update-ref -d`)
+  use the same runner with `core.hooksPath=/dev/null`, so no repository hook runs. Each call has
+  a 2-minute timeout.
+- **Exception (accepted 2026-12-03): smudge filters run.** The git-lfs and git-crypt smudge filters
+  are not blanked during `worktree add` and restore, so LFS and git-crypt worktrees stay usable.
+  Clean and process filters are still blanked. This is the one place a repository's filter runs
+  as hostd.
+- Removal never uses `--force` and never moves files. Git refuses to remove modified or untracked
+  files, and hostd refuses first. Ignored files that removal would delete are listed and must be
+  confirmed with the exact `loss_hash`.
+- `.worktreeinclude` copies read through `os.Root` with `O_NOFOLLOW|O_NONBLOCK`. Symbolic links
+  are never followed or copied, a path swapped for a link after listing is refused, and the list
+  file is read the same way and capped at 64 KB. Absolute paths, `..` and `.git` components are
+  not copied.
+- Copied local files (for example `.env`) live in `worktree_root` (created with mode 0700) and are
+  removed with their worktree.
+- A committed `.worktreeinclude` can only name files of the user's own main checkout, and they are
+  copied into a folder of the same user. This is accepted, as in Claude Code and Orca: a committed
+  list cannot reach anything outside the main checkout, but it can make hostd copy the user's
+  gitignored local files into a worktree.
+- Copy problems are shown in the Inbox redacted, and the webhook alert carries no paths.
 
 ## Agent permissions
 - Claude Code's own permission system stays in charge. hostd never adds
@@ -72,8 +96,9 @@ account can do anything you can. Treat tokens like SSH keys.
 - Logs pass through a redacting handler (tokens, bearer headers, API keys, private keys,
   sensitive attribute names). Command history and audit details are redacted too.
 - `audit_logs` records auth failures, token changes, task transitions, terminal input and
-  quick replies (sizes, not content), commands, and approval decisions. View with
-  `GET /api/v1/audit`.
+  quick replies (sizes, not content), commands, and approval decisions. Worktree copies,
+  archive and removal outcomes, and restores are recorded without file names (counts, outcomes,
+  branch names). View with `GET /api/v1/audit`.
 - The agent's last reply is kept when a task starts waiting for input: redacted, at most
   4,000 characters, stored with the event and the Inbox entry. It is therefore in the
   database and in `hostd backup` copies. Redaction only removes known secret shapes, not

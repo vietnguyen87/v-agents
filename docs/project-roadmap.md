@@ -10,7 +10,7 @@ this file is the working backlog.
 |---|---|
 | `hostd` daemon: YAML config, SQLite (WAL) + migrations, backup/restore | working, tested |
 | Token auth (hashed, rotate, revoke, lockout), audit log, secret redaction, no public exposure | working, tested |
-| Tasks: 8-state lifecycle, queue, cancel, resume, archive; tmux sessions survive client and daemon restarts; worktree isolation | working, tested |
+| Tasks: 8-state lifecycle, queue, cancel, resume, archive; tmux sessions survive client and daemon restarts; worktree isolation, local files copied into worktrees, worktree removal on archive with confirmation | working, tested |
 | Claude Code adapter: hooks → status, phone approvals, tokens + cost | verified with real Claude Code |
 | Codex CLI adapter: hooks via `-c` → status, phone approvals (interactive only), resume, tokens (headless only) | verified with codex-cli 0.172.0; one-time hook trust ([install](install.md#codex-cli-optional)) |
 | Web app (phone-first), five tabs: Work, Terminal, Resources, Chat (EN/VI commands), Inbox (Approve / Reject / Open terminal) | working, tested |
@@ -23,7 +23,7 @@ Items are grouped by the order to do them in (reviewed 2026-12-02). Numbers 1–
 original backlog ids, letters A–G were added in that review and H during the phone checks;
 I–M were added on 2026-12-03 after comparing with Orca (see
 [Reference: Orca review](#reference-orca-review-2026-12-03)). All ids stay stable when items
-move. Items 1, 3, 5, 7, B, D, E, H and I are done; items 10 and 11 are closed.
+move. Items 1, 3, 5, 7, B, D, E, H, I, K and C are done; items 10 and 11 are closed.
 
 ### Stage 1 — this week
 
@@ -109,17 +109,40 @@ of the agent's latest response); D, E and I are built and tested together.
 
 ### Stage 3 — worktree lifecycle
 
-- **#K Copy ignored local files into new worktrees (added 2026-12-03).** `CreateWorktree`
-   (`internal/workspace/workspace.go`) only runs `git worktree add`, so a worktree has none of
-   the repository's gitignored local files (`.env`, local config). A service that needs them
-   fails to build or test in the worktree, or the agent invents a config. Copy the paths
-   listed in a per-repository include file (same idea as Orca's `.worktreeinclude`) when the
-   worktree is created; paths must stay inside the repository and links are not followed.
-   Note: worktrees still share ports, databases and credentials; this is not isolation.
-- **#C Clean up worktrees.** The code only runs `git worktree add`; nothing calls
-   `worktree remove` or `prune`, and archiving a task leaves its worktree and branch. On
-   archive, remove the worktree when it is clean; when it has uncommitted changes keep it
-   and warn.
+- ~~**#K Copy ignored local files into new worktrees (added 2026-12-03).**~~ **Done 2026-12-03.**
+   A worktree had none of the repository's gitignored
+   local files (`.env`, local config), so builds failed or the agent invented config. The main
+   checkout's `.worktreeinclude` lists literal paths (files or directories, gitignored only);
+   they are copied when a worktree is created and again when Resume recreates it. Problems
+   never block the launch: one Inbox warning and one webhook alert. Usage:
+   [install](install.md#local-files-in-worktrees).
+   - Checked: `go test ./...`; `hostd --self-test` 12/12, including `worktree_lifecycle`; unit
+     tests on temp git repositories for the copy rules and caps.
+   - Real check 2026-12-03 on `be-paylater` (Claude task): its `.worktreeinclude` (CLAUDE.md,
+     AGENTS.md, `.env.local.debug`, `.claude/settings.local.json`) copied 4 files and the agent
+     followed the repository's CLAUDE.md. `.worktreeinclude` is in `~/.gitignore_global` so it
+     is never committed to a team repository; hostd reads it either way.
+- ~~**#C Clean up worktrees.**~~ **Done 2026-12-03.** Archive removes a finished task's worktree when that deletes nothing, or when the
+   user confirms the exact list of ignored files it would delete (`loss_hash`). Otherwise the
+   worktree is kept and the Inbox says why; "Remove worktree" retries on a finished task. The
+   `agent/<id>` branch is deleted only when it holds no commits beyond the task's start. Nothing
+   is moved, `--force` is never used, and Resume recreates a removed worktree. API:
+   [api.md](api.md#worktree-removal). Design and the Orca comparison:
+   [plan](../plans/261203-1723-worktree-lifecycle/plan.md#reference-orca-worktrees-read-2026-12-03).
+   - Checked: `go test ./...`; `hostd --self-test` 12/12; unit tests on temp git repositories
+     (blockers, losses, reflog, branch rules, restore); web app at 390 px (preview sheet,
+     "Remove worktree", "(worktree removed)" in the Branch row).
+   - Real check 2026-12-03 on `be-paylater`: the agent wrote an ignored `plans/` report; Archive
+     kept the worktree with an Inbox note listing `plans/ — 1 files`; "Remove worktree" after
+     confirming removed the folder and the empty `agent/<id>` branch; the main checkout was
+     untouched. **Not yet checked on a real task:** Resume recreating a removed worktree
+     (covered by unit tests and the self-test).
+   - **Open, deferred:** a `worktree add` killed by its 2-minute git timeout can leave an
+     `agent/<id>` branch the database does not know; a re-launch then fails with "branch already
+     exists" until that branch is deleted by hand.
+   - **Lock note (accepted 2026-12-03):** worktree creation, restore and the include copy run
+     while the task manager's lock is held. Measure on `be-paylater`; revisit if status updates
+     stall.
 
 ### Stage 4 — review from the phone
 
