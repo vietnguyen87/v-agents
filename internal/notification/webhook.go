@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"personal-ai-workspace/internal/event"
@@ -23,20 +24,55 @@ var pushTypes = []string{
 	event.AgentCompleted, event.AgentFailed,
 }
 
-// Push is the outbound message. It deliberately carries only the task title and what
-// kind of attention is needed: commands, paths and agent output stay on the host.
+// Push is the outbound message. It carries the task title, what kind of attention is
+// needed and, when configured, a link made of ids: commands and paths stay on the host.
+// Agent output leaves only as Excerpt, and only when the user opted in.
 type Push struct {
 	Title     string
 	Text      string
 	Severity  string
 	EventType string
 	TaskID    string
+	URL       string // web app link to the task's Inbox item; empty without app_url
+	Excerpt   string // start of the agent's last reply; empty unless include_excerpt is on
+}
+
+// PushOptions are the user's choices for what an alert may carry beyond its fixed text.
+type PushOptions struct {
+	AppURL         string // validated https://host, no trailing slash
+	IncludeExcerpt bool
+}
+
+// excerptMax caps, in characters, the agent text an alert may carry.
+const excerptMax = 280
+
+// InboxLink returns the web app address that opens the Inbox at taskID's newest item,
+// or the Inbox itself when taskID is empty.
+func InboxLink(appURL, taskID string) string {
+	if appURL == "" {
+		return ""
+	}
+	link := appURL + "/#tab=inbox"
+	if taskID != "" {
+		link += "&task=" + url.QueryEscape(taskID)
+	}
+	return link
+}
+
+// excerpt flattens an (already redacted) agent reply to one line of at most excerptMax
+// characters, ending in "…" when cut.
+func excerpt(s string) string {
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	if len(r) <= excerptMax {
+		return string(r)
+	}
+	return strings.TrimSpace(string(r[:excerptMax-1])) + "…"
 }
 
 // Compose builds the outbound message for ev, or reports false when ev is not pushed.
 // ev.Message is never forwarded: it can contain the command or file an agent asked
 // permission for.
-func Compose(ev storage.Event, taskTitle string) (Push, bool) {
+func Compose(ev storage.Event, taskTitle string, opt PushOptions) (Push, bool) {
 	p := Push{Title: taskTitle, Severity: ev.Severity, EventType: ev.Type, TaskID: ev.TaskID}
 	if p.Title == "" {
 		p.Title = "Agent task"
@@ -67,6 +103,11 @@ func Compose(ev storage.Event, taskTitle string) (Push, bool) {
 		}
 	case event.AgentWaitingInput:
 		p.Text = "Waiting for your input"
+		if opt.IncludeExcerpt {
+			// last_message was redacted when the hook arrived (task.lastMessagePayload).
+			msg, _ := payload["last_message"].(string)
+			p.Excerpt = excerpt(msg)
+		}
 	case event.AgentCompleted:
 		p.Text = "Completed"
 	case event.AgentFailed:
@@ -74,33 +115,45 @@ func Compose(ev storage.Event, taskTitle string) (Push, bool) {
 	default:
 		return Push{}, false
 	}
+	if ev.TaskID != "" {
+		p.URL = InboxLink(opt.AppURL, ev.TaskID)
+	}
 	return p, true
 }
 
 // body renders p as JSON. The flat fields suit a hand-built flow; the adaptive-card
 // attachment is the shape Teams "webhook request received" workflow templates post as is.
 func (p Push) body() []byte {
-	raw, _ := json.Marshal(map[string]any{
+	blocks := []map[string]any{
+		{"type": "TextBlock", "text": p.Title, "weight": "Bolder", "wrap": true},
+		{"type": "TextBlock", "text": p.Text, "wrap": true},
+	}
+	card := map[string]any{
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type":    "AdaptiveCard", "version": "1.4",
+	}
+	msg := map[string]any{
 		"type": "message", "title": p.Title, "text": p.Text,
 		"severity": p.Severity, "event_type": p.EventType, "task_id": p.TaskID,
-		"attachments": []map[string]any{{
-			"contentType": "application/vnd.microsoft.card.adaptive",
-			"content": map[string]any{
-				"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-				"type":    "AdaptiveCard", "version": "1.4",
-				"body": []map[string]any{
-					{"type": "TextBlock", "text": p.Title, "weight": "Bolder", "wrap": true},
-					{"type": "TextBlock", "text": p.Text, "wrap": true},
-				},
-			},
-		}},
-	})
+	}
+	if p.Excerpt != "" {
+		msg["excerpt"] = p.Excerpt
+		blocks = append(blocks, map[string]any{"type": "TextBlock", "text": p.Excerpt, "wrap": true, "isSubtle": true})
+	}
+	if p.URL != "" {
+		msg["url"] = p.URL
+		card["actions"] = []map[string]any{{"type": "Action.OpenUrl", "title": "Open in app", "url": p.URL}}
+	}
+	card["body"] = blocks
+	msg["attachments"] = []map[string]any{{"contentType": "application/vnd.microsoft.card.adaptive", "content": card}}
+	raw, _ := json.Marshal(msg)
 	return raw
 }
 
 // Webhook forwards attention-worthy events to one outbound HTTPS endpoint.
 type Webhook struct {
 	url    string
+	opt    PushOptions
 	bus    *event.Bus
 	title  func(taskID string) string
 	log    *slog.Logger
@@ -114,9 +167,9 @@ type Webhook struct {
 
 // NewWebhook returns a forwarder that starts after the events already stored.
 // title resolves a task id to its title; it may return "".
-func NewWebhook(endpoint string, bus *event.Bus, title func(string) string, log *slog.Logger) *Webhook {
+func NewWebhook(endpoint string, opt PushOptions, bus *event.Bus, title func(string) string, log *slog.Logger) *Webhook {
 	return &Webhook{
-		url: endpoint, bus: bus, title: title, log: log,
+		url: endpoint, opt: opt, bus: bus, title: title, log: log,
 		client:     &http.Client{Timeout: 10 * time.Second},
 		retryWaits: []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second},
 		cursor:     bus.LatestSeq(),
@@ -124,10 +177,12 @@ func NewWebhook(endpoint string, bus *event.Bus, title func(string) string, log 
 }
 
 // SendTest posts one sample message to endpoint without retries, so a newly configured
-// destination can be checked from the command line.
-func SendTest(ctx context.Context, endpoint string) error {
+// destination can be checked from the command line. With appURL set, the sample links to
+// the Inbox, so the link can be tried from the phone too.
+func SendTest(ctx context.Context, endpoint, appURL string) error {
 	w := &Webhook{url: endpoint, client: &http.Client{Timeout: 10 * time.Second}}
-	return w.Send(ctx, Push{Title: "Agent Control Center", Text: "Test notification: the webhook works", Severity: event.SevInfo, EventType: "test"})
+	return w.Send(ctx, Push{Title: "Agent Control Center", Text: "Test notification: the webhook works", Severity: event.SevInfo,
+		EventType: "test", URL: InboxLink(appURL, "")})
 }
 
 // Run delivers events until ctx is cancelled. A live subscription that falls behind
@@ -180,7 +235,7 @@ func (w *Webhook) handle(ctx context.Context, ev storage.Event) {
 	if ev.TaskID != "" && w.title != nil {
 		title = w.title(ev.TaskID)
 	}
-	p, ok := Compose(ev, title)
+	p, ok := Compose(ev, title, w.opt)
 	if !ok {
 		return
 	}

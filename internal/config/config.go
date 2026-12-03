@@ -136,6 +136,12 @@ type NotificationsConfig struct {
 	// so a chat app can alert the phone while the web app is closed. Treat it as a
 	// secret: anyone holding it can post to the destination.
 	WebhookURL string `yaml:"webhook_url"`
+	// AppURL is the web app's address as the phone reaches it (e.g. the tailscale serve
+	// URL). When set, every alert links to the task's Inbox item. Ids only; https only.
+	AppURL string `yaml:"app_url"`
+	// IncludeExcerpt adds up to 280 characters of the agent's last reply (secrets masked)
+	// to waiting-for-input alerts. Off by default: it sends agent text to the destination.
+	IncludeExcerpt bool `yaml:"include_excerpt"`
 }
 
 // DefaultDataDir is ~/.personal-ai-workspace, resolved at runtime (never hardcoded).
@@ -211,6 +217,7 @@ func (c *Config) fill() {
 	c.Server.TLS.CertFile = expandHome(c.Server.TLS.CertFile)
 	c.Server.TLS.KeyFile = expandHome(c.Server.TLS.KeyFile)
 	c.Logging.File = expandHome(c.Logging.File)
+	c.Notifications.AppURL = strings.TrimRight(strings.TrimSpace(c.Notifications.AppURL), "/")
 }
 
 // TasksDir holds per-task launch specs, prompts and output logs.
@@ -265,6 +272,13 @@ func (c Config) Validate() error {
 		u, err := url.Parse(raw)
 		if err != nil || u.Scheme != "https" || u.Host == "" {
 			return errors.New("notifications.webhook_url must be an https:// URL")
+		}
+	}
+	if raw := c.Notifications.AppURL; raw != "" {
+		// Alerts append the Inbox route themselves, so only scheme and host are accepted.
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || strings.ContainsAny(raw, "?#") {
+			return errors.New("notifications.app_url must be https://host[:port] with no path, query or fragment")
 		}
 	}
 	switch c.Agents.CodexApprovalPolicy {

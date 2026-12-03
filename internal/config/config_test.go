@@ -34,6 +34,13 @@ func TestRemoteExposureRules(t *testing.T) {
 		{"webhook over http", "notifications: {webhook_url: 'http://example.com/hook'}", "https"},
 		{"webhook not a url", "notifications: {webhook_url: 'teams'}", "https"},
 		{"webhook over https", "notifications: {webhook_url: 'https://example.com/hook?sig=1'}", ""},
+		{"app url over https", "notifications: {app_url: 'https://v-agents.tail1.ts.net/'}", ""},
+		{"app url with port", "notifications: {app_url: 'https://v-agents.tail1.ts.net:8443'}", ""},
+		{"app url over http", "notifications: {app_url: 'http://v-agents.tail1.ts.net'}", "app_url"},
+		{"app url with path", "notifications: {app_url: 'https://host/app'}", "app_url"},
+		{"app url with fragment", "notifications: {app_url: 'https://host/#tab=inbox'}", "app_url"},
+		{"app url with query", "notifications: {app_url: 'https://host?x=1'}", "app_url"},
+		{"app url with credentials", "notifications: {app_url: 'https://u:p@host'}", "app_url"},
 		{"codex approval policy", "agents: {codex_approval_policy: on-request}", ""},
 		{"codex approval policy removed in codex", "agents: {codex_approval_policy: untrusted}", "codex_approval_policy"},
 	}
@@ -49,5 +56,20 @@ func TestRemoteExposureRules(t *testing.T) {
 				t.Fatalf("error = %v, want containing %q", err, c.wantErr)
 			}
 		})
+	}
+}
+
+func TestAppURLTrailingSlashTrimmed(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	os.WriteFile(p, []byte("notifications: {app_url: 'https://v-agents.tail1.ts.net/', include_excerpt: true}"), 0o600)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Notifications.AppURL != "https://v-agents.tail1.ts.net" || !cfg.Notifications.IncludeExcerpt {
+		t.Fatalf("notifications = %+v", cfg.Notifications)
+	}
+	if d := Default(); d.Notifications.IncludeExcerpt || d.Notifications.AppURL != "" {
+		t.Fatal("app_url and include_excerpt must be off by default")
 	}
 }

@@ -114,7 +114,8 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	})
 	a.Monitor.SetCounter(a.Tasks)
 	if cfg.Notifications.WebhookURL != "" {
-		a.Push = notification.NewWebhook(cfg.Notifications.WebhookURL, a.Bus, func(id string) string {
+		pushOpt := notification.PushOptions{AppURL: cfg.Notifications.AppURL, IncludeExcerpt: cfg.Notifications.IncludeExcerpt}
+		a.Push = notification.NewWebhook(cfg.Notifications.WebhookURL, pushOpt, a.Bus, func(id string) string {
 			t, _ := a.Tasks.Get(id)
 			return t.Title
 		}, log)
