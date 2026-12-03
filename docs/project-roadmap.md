@@ -25,15 +25,18 @@ move. Items 1, 3, 5, B and H are done; items 10 and 11 are closed.
 
 ### Stage 1 — this week
 
-- **#7 Codex folder trust in worktrees: verify only.** Codex asks "Trust this folder?" per new
-   folder, so tasks in a fresh worktree may hit it every time. It is already surfaced
-   (item 1); measure how often it happens. If every worktree task stops there, it is as
-   serious as item 1 was and its fix goes into item A.
-   - Claude checked 2026-12-02 from the phone: it asks **once per repository**, not per
-     worktree. Trust given in one worktree is stored on the main repository path
-     (`~/.claude.json`), and the next worktree task of that repository did not ask.
-   - Left: one Codex task with Isolation "always a new git worktree". `~/.codex/config.toml`
-     so far only lists the main repository as trusted.
+- ~~**#7 Codex folder trust in worktrees: verify only.**~~ **Done 2026-12-03, no code change.**
+   Both agents ask **once per repository**, not per worktree: the trust given in a worktree is
+   stored on the main repository path (`~/.claude.json`, `~/.codex/config.toml`), and the next
+   worktree task of that repository does not ask. The first ask is surfaced by the
+   startup-screen check (item 1) within seconds.
+   - Codex also asked "Hooks need review" again once, because the hook command now points at
+     the launchd copy of hostd (`~/.personal-ai-workspace/bin/hostd`); expected after a path
+     change.
+   - Codex runs interactive sessions with `--no-alt-screen` and Claude with
+     `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`, so the Terminal tab keeps the whole history
+     (checked on the phone 2026-12-03).
+
 ### Done items from Stage 1
 
 - ~~**#H Resume after a declined Claude trust prompt fails.**~~ **Done 2026-12-02.** Found
@@ -175,7 +178,7 @@ move. Items 1, 3, 5, B and H are done; items 10 and 11 are closed.
   with "No such file or directory" (seen in Codex logs on 2026-12-01).
 
 ## Suggested order
-Stage 1 (verify 7 for Codex; 3, 5 and H done) → A → E → D → C, G → 4 → F → spike for 2. Do 9 only if GitLab in
+Stage 1 (3, 5, 7 and H done) → A → E → D → C, G → 4 → F → spike for 2. Do 9 only if GitLab in
 the app is wanted.
 
 Changes from the previous order: items 3 and 5 moved to the front; item 1 widened into a
