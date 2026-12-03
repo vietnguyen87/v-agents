@@ -87,8 +87,9 @@ func run(args []string) int {
 		fs := flag.NewFlagSet("mock-agent", flag.ExitOnError)
 		scenario := fs.String("scenario", "approve", "scenario")
 		sid := fs.String("session", "mock", "session id")
+		files := fs.String("files", "", "files the write_files scenario writes (comma-separated)")
 		fs.Parse(args)
-		return mock.Run(*scenario, *sid)
+		return mock.Run(*scenario, *sid, *files)
 	case "version":
 		fmt.Println("hostd", version)
 		return 0

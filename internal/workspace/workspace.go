@@ -96,7 +96,7 @@ func (m *Manager) CreateWorktree(repoPath, taskID string) (path, branch string, 
 	if err := os.MkdirAll(m.worktreeRoot, 0o700); err != nil {
 		return "", "", err
 	}
-	if _, err := git(repoPath, "worktree", "add", "-b", branch, path, "HEAD"); err != nil {
+	if _, err := newMutator(repoPath).git("worktree", "add", "-b", branch, path, "HEAD"); err != nil {
 		return "", "", fmt.Errorf("git worktree add: %w", err)
 	}
 	return path, branch, nil

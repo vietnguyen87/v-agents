@@ -21,7 +21,7 @@ import (
 // is left out because agent.failed always follows it.
 var pushTypes = []string{
 	event.AgentPermission, event.AgentApproval, event.AgentWaitingInput,
-	event.AgentCompleted, event.AgentFailed,
+	event.AgentCompleted, event.AgentFailed, event.WorktreeWarning,
 }
 
 // Push is the outbound message. It carries the task title, what kind of attention is
@@ -112,6 +112,13 @@ func Compose(ev storage.Event, taskTitle string, opt PushOptions) (Push, bool) {
 		p.Text = "Completed"
 	case event.AgentFailed:
 		p.Text = "Failed"
+	case event.WorktreeWarning:
+		// Only a failed copy at launch is pushed, without paths; a worktree kept on
+		// archive is the user's own action and stays in the Inbox.
+		if kind, _ := payload["kind"].(string); kind != "include_copy" {
+			return Push{}, false
+		}
+		p.Text = "Some local files were not copied into the worktree"
 	default:
 		return Push{}, false
 	}

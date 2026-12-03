@@ -109,10 +109,13 @@ func TestComposeTexts(t *testing.T) {
 		{event.SessionDisconnected, `{}`, "", false},
 		{event.ToolCompleted, `{}`, "", false},
 		{event.HostThreshold, `{}`, "", false},
+		// Paths of uncopied files stay in the Inbox; a kept worktree is not pushed.
+		{event.WorktreeWarning, `{"kind":"include_copy","detail":".env — must not appear"}`, "Some local files were not copied into the worktree", true},
+		{event.WorktreeWarning, `{"kind":"worktree_kept","detail":"plans/"}`, "", false},
 	}
 	for _, c := range cases {
 		p, ok := Compose(storage.Event{Type: c.typ, Payload: c.payload, Message: "must not appear"}, "T", PushOptions{})
-		if ok != c.pushed || p.Text != c.want {
+		if ok != c.pushed || p.Text != c.want || strings.Contains(string(p.body()), "must not appear") {
 			t.Errorf("%s %s: got %q pushed=%v, want %q pushed=%v", c.typ, c.payload, p.Text, ok, c.want, c.pushed)
 		}
 	}

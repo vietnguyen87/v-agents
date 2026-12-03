@@ -85,10 +85,11 @@ type Manager struct {
 	log       *slog.Logger
 	opt       Options
 
-	mu          sync.Mutex // serialises state changes and scheduling
-	transcripts sync.Map   // task ID -> provider transcript path reported by hooks
-	hooked      sync.Map   // session ID -> true once any hook arrived from that session
-	prompts     sync.Map   // session ID -> kind of the startup prompt currently announced
+	mu          sync.Mutex      // serialises state changes and scheduling
+	wtBusy      map[string]bool // task ID -> its worktree is being inspected or removed (under mu)
+	transcripts sync.Map        // task ID -> provider transcript path reported by hooks
+	hooked      sync.Map        // session ID -> true once any hook arrived from that session
+	prompts     sync.Map        // session ID -> kind of the startup prompt currently announced
 }
 
 func NewManager(db *gorm.DB, bus *event.Bus, reg *agent.Registry, tmux *session.Tmux, ws *workspace.Manager,
@@ -314,6 +315,9 @@ func (m *Manager) Start(id, actor string) (storage.Task, error) {
 	if t.Status != storage.StatusCreated {
 		return t, fmt.Errorf("%w: only CREATED tasks can be started (task is %s); use resume for finished tasks", ErrInvalidState, t.Status)
 	}
+	if m.wtBusy[id] {
+		return t, ErrWorktreeBusy
+	}
 	prov, err := m.reg.Get(t.Provider)
 	if err != nil {
 		return t, err
@@ -342,6 +346,13 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 	if err != nil {
 		return fail(err)
 	}
+	taskDir := filepath.Join(m.opt.TasksDir, t.ID)
+	if err := os.MkdirAll(taskDir, 0o700); err != nil {
+		return fail(err)
+	}
+	if err := m.restoreWorktreeLocked(t); err != nil {
+		return fail(err)
+	}
 	dir := t.WorkingDir
 	extra := map[string]any{}
 	if t.WorktreePath == "" && t.RepoPath != "" && m.needsWorktree(*t) {
@@ -351,9 +362,15 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 		}
 		rel, _ := filepath.Rel(t.RepoPath, t.WorkingDir)
 		dir = filepath.Join(wt, rel)
-		t.WorktreePath, t.Branch = wt, branch
-		extra["worktree_path"], extra["branch"], extra["working_dir"] = wt, branch, dir
-		t.WorkingDir = dir
+		// Saved now, not with the RUNNING transition: a later launch failure must not lose
+		// track of a worktree and branch that exist (a re-launch would then try to create
+		// the branch again).
+		if err := m.db.Model(&storage.Task{}).Where("id = ?", t.ID).
+			Updates(map[string]any{"worktree_path": wt, "branch": branch, "working_dir": dir}).Error; err != nil {
+			return fail(err)
+		}
+		t.WorktreePath, t.Branch, t.WorkingDir = wt, branch, dir
+		m.prepareWorktree(*t)
 	}
 	// The first launch records where the work tree started (the empty tree in a repository
 	// without commits); resume and restart keep it, so the task's diff covers everything the
@@ -366,10 +383,6 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 		}
 		t.BaseCommit = base
 		extra["base_commit"] = base
-	}
-	taskDir := filepath.Join(m.opt.TasksDir, t.ID)
-	if err := os.MkdirAll(taskDir, 0o700); err != nil {
-		return fail(err)
 	}
 	hookToken := security.NewSecret("hook_")
 	launch, err := prov.Launch(agent.LaunchRequest{
@@ -568,6 +581,9 @@ func (m *Manager) Resume(id, actor string) (storage.Task, error) {
 	if !t.Status.Terminal() {
 		return t, fmt.Errorf("%w: the agent is still active; open its terminal instead", ErrInvalidState)
 	}
+	if m.wtBusy[id] {
+		return t, ErrWorktreeBusy
+	}
 	if ok, why := m.reg.Detect(prov); !ok {
 		return t, fmt.Errorf("provider %s is not available: %s", t.Provider, why)
 	}
@@ -580,25 +596,6 @@ func (m *Manager) Resume(id, actor string) (storage.Task, error) {
 	}
 	m.audit.Record(actor, "task.resume", t.ID, nonEmpty(t.ProviderSessionID, "new session"))
 	return t, m.launchLocked(&t, t.ProviderSessionID)
-}
-
-// Archive hides a finished task from the default list.
-func (m *Manager) Archive(id, actor string) (storage.Task, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	t, err := m.Get(id)
-	if err != nil {
-		return t, err
-	}
-	if !t.Status.Terminal() {
-		return t, fmt.Errorf("%w: only finished tasks can be archived", ErrInvalidState)
-	}
-	if err := m.db.Model(&t).Update("archived", true).Error; err != nil {
-		return t, err
-	}
-	m.audit.Record(actor, "task.archive", t.ID, "")
-	t.Archived = true
-	return t, nil
 }
 
 // Session loads an agent session record.

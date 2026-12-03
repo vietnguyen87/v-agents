@@ -1,0 +1,370 @@
+package task
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"strings"
+	"time"
+
+	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/security"
+	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/workspace"
+)
+
+// maxWarningLines caps the "path — reason" lines a worktree warning carries.
+const maxWarningLines = 50
+
+// warningDetail joins at most maxWarningLines lines, redacted: paths and reasons can carry
+// a secret-shaped name.
+func warningDetail(lines []string) string {
+	if len(lines) > maxWarningLines {
+		more := len(lines) - maxWarningLines
+		lines = append(lines[:maxWarningLines:maxWarningLines], fmt.Sprintf("… %d more", more))
+	}
+	return security.Redact(strings.Join(lines, "\n"))
+}
+
+// prepareWorktree copies the main checkout's .worktreeinclude files into a new (or
+// recreated) worktree. Problems never stop the launch: they become one worktree.warning.
+func (m *Manager) prepareWorktree(t storage.Task) {
+	res, err := workspace.CopyIncluded(t.RepoPath, t.WorktreePath)
+	lines := res.Lines()
+	if err != nil {
+		lines = append([]string{workspace.IncludeFile + " — " + err.Error()}, lines...)
+	}
+	if res.Copied > 0 || len(res.Skipped) > 0 || len(lines) > 0 {
+		m.audit.Record("task-manager", "worktree.include", t.ID, fmt.Sprintf("copied=%d bytes=%d skipped=%d",
+			res.Copied, res.Bytes, len(res.Skipped)+len(res.Unsupported)))
+	}
+	if len(lines) == 0 {
+		return
+	}
+	m.bus.Publish(event.Event{Type: event.WorktreeWarning, Source: "task-manager", Severity: event.SevWarning, TaskID: t.ID,
+		Message: t.Title + ": some local files were not copied into the worktree",
+		Payload: map[string]any{"kind": "include_copy", "detail": warningDetail(lines)}})
+}
+
+// ErrWorktreeBusy means another archive, removal or launch is changing the task's worktree.
+var ErrWorktreeBusy = fmt.Errorf("%w: the task's worktree is being changed; try again in a moment", ErrInvalidState)
+
+// PreviewError is a refused worktree removal, with the preview as it is now so the user can
+// decide again. It wraps workspace.ErrPreviewChanged or workspace.ErrRemovalBlocked.
+type PreviewError struct {
+	Err     error
+	Preview workspace.Preview
+}
+
+func (e *PreviewError) Error() string { return e.Err.Error() }
+func (e *PreviewError) Unwrap() error { return e.Err }
+
+// ArchiveOptions is the user's decision on a worktree whose removal deletes something.
+// LossHash is the loss_hash of the preview the user saw.
+type ArchiveOptions struct {
+	RemoveWorktree bool   `json:"remove_worktree"`
+	LossHash       string `json:"loss_hash"`
+	// KeepWorktree is the user's explicit "keep": the worktree is left alone even if its
+	// removal would now delete nothing.
+	KeepWorktree bool `json:"keep_worktree"`
+}
+
+// Why a worktree was kept.
+const (
+	KeptBlockers    = "blockers"           // removal impossible (uncommitted work, detached commits, location)
+	KeptUnconfirmed = "unconfirmed_losses" // removal would delete something the user did not confirm
+	KeptError       = "error"              // git could not finish; retry with worktree/remove
+	KeptByUser      = "user_choice"        // the user chose to keep it
+)
+
+// WorktreeOutcome is what archive or removal did with the task's worktree.
+type WorktreeOutcome struct {
+	Removed       bool   `json:"removed"`
+	KeptReason    string `json:"kept_reason,omitempty"`
+	BranchDeleted bool   `json:"branch_deleted"`
+	BranchReason  string `json:"branch_reason,omitempty"`
+}
+
+// TaskResult is a task plus, when the action touched it, what happened to its worktree.
+type TaskResult struct {
+	storage.Task
+	Worktree *WorktreeOutcome `json:"worktree,omitempty"`
+}
+
+// hasLiveWorktree reports whether the task has a worktree hostd has not removed.
+func (m *Manager) hasLiveWorktree(t storage.Task) bool {
+	return m.ws != nil && t.WorktreePath != "" && t.WorktreeRemovedAt == nil
+}
+
+// claimWorktree marks the task's worktree busy. Callers hold m.mu.
+func (m *Manager) claimWorktreeLocked(id string) error {
+	if m.wtBusy[id] {
+		return ErrWorktreeBusy
+	}
+	if m.wtBusy == nil {
+		m.wtBusy = map[string]bool{}
+	}
+	m.wtBusy[id] = true
+	return nil
+}
+
+// releaseWorktree clears the busy mark; deferred, so a panic in git work cannot leave the
+// task refusing every action until hostd restarts.
+func (m *Manager) releaseWorktree(id string) {
+	m.mu.Lock()
+	delete(m.wtBusy, id)
+	m.mu.Unlock()
+}
+
+// WorktreePreview reports what removing a finished task's worktree would block on or delete.
+func (m *Manager) WorktreePreview(id string) (workspace.Preview, error) {
+	t, err := m.Get(id)
+	if err != nil {
+		return workspace.Preview{}, err
+	}
+	if m.ws == nil || t.WorktreePath == "" {
+		return workspace.Preview{}, fmt.Errorf("%w: the task has no worktree", ErrInvalidState)
+	}
+	if !t.Status.Terminal() {
+		return workspace.Preview{}, fmt.Errorf("%w: the agent is still active", ErrInvalidState)
+	}
+	return m.ws.PreviewRemoval(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit)
+}
+
+// Archive hides a finished task from the default list and settles its worktree: removed
+// when that deletes nothing, or when the user confirmed the exact loss list (opt.LossHash);
+// kept otherwise, with an Inbox entry saying why. A confirmation for a loss list that has
+// since changed is refused with a *PreviewError and the task stays unarchived.
+func (m *Manager) Archive(id, actor string, opt ArchiveOptions) (TaskResult, error) {
+	m.mu.Lock()
+	t, err := m.Get(id)
+	if err != nil {
+		m.mu.Unlock()
+		return TaskResult{Task: t}, err
+	}
+	if !t.Status.Terminal() {
+		m.mu.Unlock()
+		return TaskResult{Task: t}, fmt.Errorf("%w: only finished tasks can be archived", ErrInvalidState)
+	}
+	if !m.hasLiveWorktree(t) || opt.KeepWorktree {
+		defer m.mu.Unlock()
+		if m.wtBusy[id] {
+			return TaskResult{Task: t}, ErrWorktreeBusy
+		}
+		if err := m.db.Model(&t).Update("archived", true).Error; err != nil {
+			return TaskResult{Task: t}, err
+		}
+		t.Archived = true
+		if !m.hasLiveWorktree(t) {
+			m.audit.Record(actor, "task.archive", t.ID, "")
+			return TaskResult{Task: t}, nil
+		}
+		m.audit.Record(actor, "task.archive", t.ID, "worktree=kept reason=user_choice")
+		return TaskResult{Task: t, Worktree: &WorktreeOutcome{KeptReason: KeptByUser}}, nil
+	}
+	if err := m.claimWorktreeLocked(id); err != nil {
+		m.mu.Unlock()
+		return TaskResult{Task: t}, err
+	}
+	m.mu.Unlock()
+
+	defer m.releaseWorktree(id)
+	out, p, err := m.settleWorktree(t, true, opt.RemoveWorktree, opt.LossHash)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		return TaskResult{Task: t}, err
+	}
+	updates := map[string]any{"archived": true}
+	if out.Removed {
+		updates["worktree_removed_at"] = time.Now().UTC()
+	}
+	if err := m.db.Model(&storage.Task{}).Where("id = ?", t.ID).Updates(updates).Error; err != nil {
+		return TaskResult{Task: t}, err
+	}
+	m.audit.Record(actor, "task.archive", t.ID, outcomeAudit(out, p))
+	if out.KeptReason != "" {
+		m.warnKept(t, out, p)
+	}
+	t, _ = m.Get(id)
+	return TaskResult{Task: t, Worktree: &out}, nil
+}
+
+// RemoveWorktree removes the worktree a finished task kept, under the same rules as
+// Archive; anything that stops the removal (blockers, an unconfirmed or changed loss list)
+// is a *PreviewError.
+func (m *Manager) RemoveWorktree(id, actor, lossHash string) (TaskResult, error) {
+	m.mu.Lock()
+	t, err := m.Get(id)
+	if err != nil {
+		m.mu.Unlock()
+		return TaskResult{Task: t}, err
+	}
+	if !t.Status.Terminal() {
+		m.mu.Unlock()
+		return TaskResult{Task: t}, fmt.Errorf("%w: the agent is still active", ErrInvalidState)
+	}
+	if !m.hasLiveWorktree(t) {
+		m.mu.Unlock()
+		return TaskResult{Task: t}, fmt.Errorf("%w: the task has no worktree to remove", ErrInvalidState)
+	}
+	if err := m.claimWorktreeLocked(id); err != nil {
+		m.mu.Unlock()
+		return TaskResult{Task: t}, err
+	}
+	m.mu.Unlock()
+
+	defer m.releaseWorktree(id)
+	out, p, err := m.settleWorktree(t, false, true, lossHash)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		return TaskResult{Task: t}, err
+	}
+	if out.Removed {
+		if err := m.db.Model(&storage.Task{}).Where("id = ?", t.ID).Update("worktree_removed_at", time.Now().UTC()).Error; err != nil {
+			return TaskResult{Task: t}, err
+		}
+	}
+	m.audit.Record(actor, "task.worktree_remove", t.ID, outcomeAudit(out, p))
+	t, _ = m.Get(id)
+	return TaskResult{Task: t, Worktree: &out}, nil
+}
+
+// settleWorktree decides and carries out what happens to the task's worktree, with one
+// preview: removal itself re-checks right before git runs. Without a confirmation only a
+// removal that deletes nothing is attempted. Archiving (archiving=true) never fails for a
+// worktree that has to stay: it is kept with a reason, except that a confirmation for a
+// loss list that has changed is refused. An explicit removal (archiving=false) is refused
+// with a *PreviewError instead of keeping. No git call runs under m.mu; the caller holds the
+// task's busy mark.
+func (m *Manager) settleWorktree(t storage.Task, archiving, confirmed bool, hash string) (WorktreeOutcome, workspace.Preview, error) {
+	var out WorktreeOutcome
+	m.waitSessionGone(t)
+	if !confirmed {
+		hash = workspace.NoLossHash
+	}
+	res, p, err := m.ws.RemoveWorktree(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit, hash)
+	changed, blocked := errors.Is(err, workspace.ErrPreviewChanged), errors.Is(err, workspace.ErrRemovalBlocked)
+	switch {
+	case err == nil:
+		return WorktreeOutcome{Removed: true, BranchDeleted: res.BranchDeleted, BranchReason: res.BranchReason}, p, nil
+	case !archiving && (changed || blocked), changed && confirmed:
+		return out, p, &PreviewError{Err: err, Preview: p}
+	case changed:
+		out.KeptReason = KeptUnconfirmed
+	case blocked:
+		out.KeptReason = KeptBlockers
+	case archiving: // git failed (preview or removal): keep, say why, the user can retry
+		out.KeptReason = KeptError
+		p.Blockers = append(p.Blockers, workspace.Blocker{Kind: KeptError, Message: err.Error()})
+	default:
+		return out, p, err
+	}
+	return out, p, nil
+}
+
+// sessionGoneWait bounds how long removal waits for a closed agent session to go away.
+const sessionGoneWait = 5 * time.Second
+
+// waitSessionGone closes the task's terminal session if it is still there (a task cancelled
+// a moment ago is closed a few seconds later) and waits until tmux reports it gone, so the
+// agent no longer writes into the worktree while it is inspected and removed.
+func (m *Manager) waitSessionGone(t storage.Task) {
+	if m.tmux == nil {
+		return
+	}
+	s, err := m.Session(t.SessionID)
+	if err != nil {
+		return
+	}
+	if st, err := m.tmux.State(s.TmuxSession); err != nil || !st.Exists {
+		return
+	}
+	m.closeSession(s)
+	m.db.Model(&storage.AgentSession{}).Where("id = ?", s.ID).
+		Updates(map[string]any{"state": storage.SessionEnded, "ended_at": time.Now().UTC(), "updated_at": time.Now().UTC()})
+	for deadline := time.Now().Add(sessionGoneWait); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if st, err := m.tmux.State(s.TmuxSession); err != nil || !st.Exists {
+			return
+		}
+	}
+}
+
+// outcomeAudit summarises a worktree outcome for the audit log: counts only, no file names.
+func outcomeAudit(out WorktreeOutcome, p workspace.Preview) string {
+	wt, branch := "removed", "kept"
+	if !out.Removed {
+		wt = "kept reason=" + out.KeptReason
+	}
+	if out.BranchDeleted {
+		branch = "deleted"
+	}
+	return fmt.Sprintf("worktree=%s branch=%s losses=%d blockers=%d", wt, branch, len(p.Losses), len(p.Blockers))
+}
+
+// warnKept tells the user, in the Inbox only, why archiving kept the worktree.
+func (m *Manager) warnKept(t storage.Task, out WorktreeOutcome, p workspace.Preview) {
+	var lines []string
+	for _, b := range p.Blockers {
+		lines = append(lines, b.Message)
+		for _, path := range b.Paths {
+			lines = append(lines, "  "+path)
+		}
+	}
+	if out.KeptReason == KeptUnconfirmed {
+		lines = append(lines, "Removing it would delete:")
+		for _, l := range p.Losses {
+			lines = append(lines, "  "+lossLine(l))
+		}
+	}
+	m.bus.Publish(event.Event{Type: event.WorktreeWarning, Source: "task-manager", Severity: event.SevWarning, TaskID: t.ID,
+		Message: t.Title + ": archived, worktree kept",
+		Payload: map[string]any{"kind": "worktree_kept", "reason": out.KeptReason, "detail": warningDetail(lines)}})
+}
+
+func lossLine(l workspace.Loss) string {
+	switch l.Kind {
+	case workspace.LossReflog:
+		return fmt.Sprintf("%d commits only in this worktree's history", l.Commits)
+	case workspace.LossNested:
+		return l.Path + " — nested repository"
+	case workspace.LossTooLarge:
+		return l.Path + " — too large to compare"
+	}
+	return fmt.Sprintf("%s — %d files, %s", l.Path, l.Files, humanBytes(l.Bytes))
+}
+
+func humanBytes(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+// restoreWorktreeLocked recreates the worktree of a task whose folder is gone (removed on
+// archive, or by hand) at the same path, so the agent resumes in the same working
+// directory, and copies the .worktreeinclude files again. Callers hold m.mu.
+func (m *Manager) restoreWorktreeLocked(t *storage.Task) error {
+	if m.ws == nil || t.WorktreePath == "" {
+		return nil
+	}
+	if _, err := os.Lstat(t.WorktreePath); !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err := m.ws.RestoreWorktree(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit); err != nil {
+		return fmt.Errorf("could not recreate the worktree: %w", err)
+	}
+	// Saved at once: the worktree exists again whatever happens to the launch.
+	if err := m.db.Model(&storage.Task{}).Where("id = ?", t.ID).Update("worktree_removed_at", nil).Error; err != nil {
+		return err
+	}
+	t.WorktreeRemovedAt = nil
+	m.audit.Record("task-manager", "worktree.restore", t.ID, "branch="+t.Branch)
+	m.prepareWorktree(*t)
+	return nil
+}

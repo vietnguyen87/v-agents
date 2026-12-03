@@ -164,3 +164,6 @@ th { color: var(--muted); font-weight: 500; }
 .b40{background:#1b1f27}.b41{background:#5a1d22}.b42{background:#18452d}.b43{background:#4d3d12}.b44{background:#1c2f5c}.b45{background:#3e2350}.b46{background:#174249}.b47{background:#9aa3b5}
 .b100{background:#3a4152}.b101{background:#7a2a30}.b102{background:#22603f}.b103{background:#6b5618}.b104{background:#2a4380}.b105{background:#57306f}.b106{background:#215d66}.b107{background:#c8cfdc}
 @media (min-width: 760px) { .term { height: 58vh; } }
+.wtlist { margin: 6px 0 10px; padding-left: 20px; font-size: 14px; overflow-wrap: anywhere; }
+.wtlist ul { padding-left: 16px; margin: 4px 0; }
+.warnnote { border-color: var(--amber); }

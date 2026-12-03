@@ -11,6 +11,8 @@
 //	idle               finishes a turn, then waits for terminal input
 //	startup            waits at a startup prompt before any hook (like Codex's trust
 //	                   screens), then clears the screen and finishes
+//	write_files        writes the files named by "files:a,b/c" (paths relative to its
+//	                   working directory), then waits for input like idle
 package mock
 
 import (
@@ -18,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -49,7 +52,18 @@ func (p *Provider) Detect() (bool, string) {
 	return true, "built-in"
 }
 
-var scenarioRe = regexp.MustCompile(`scenario:([a-z]+)`)
+var (
+	scenarioRe = regexp.MustCompile(`scenario:([a-z_]+)`)
+	filesRe    = regexp.MustCompile(`files:([A-Za-z0-9._/,-]+)`)
+)
+
+// Files extracts the "files:a,b" list of the write_files scenario from a prompt.
+func Files(prompt string) string {
+	if m := filesRe.FindStringSubmatch(prompt); m != nil {
+		return m[1]
+	}
+	return ""
+}
 
 // Scenario extracts the scenario name from a prompt.
 func Scenario(prompt string) string {
@@ -62,7 +76,7 @@ func Scenario(prompt string) string {
 func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 	sid := "mock-" + req.TaskID
 	return agent.Launch{
-		Argv:              []string{p.HostdPath, "mock-agent", "--scenario", Scenario(req.Prompt), "--session", sid},
+		Argv:              []string{p.HostdPath, "mock-agent", "--scenario", Scenario(req.Prompt), "--session", sid, "--files", Files(req.Prompt)},
 		Headless:          req.Mode == agent.ModeHeadless,
 		ProviderSessionID: sid,
 	}, nil
@@ -85,7 +99,7 @@ func (p *Provider) DetectPrompt(screen string) (agent.TerminalPrompt, bool) {
 }
 
 // Run is the mock agent process body (`hostd mock-agent`).
-func Run(scenario, sessionID string) int {
+func Run(scenario, sessionID, files string) int {
 	c, err := hookclient.FromEnv()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mock-agent:", err)
@@ -128,6 +142,22 @@ func Run(scenario, sessionID string) int {
 		}
 		send("Stop", map[string]any{}, 5*time.Second)
 		return 0
+	case "write_files":
+		for _, f := range strings.Split(files, ",") {
+			if !filepath.IsLocal(f) { // never outside the working directory
+				continue
+			}
+			err := os.MkdirAll(filepath.Dir(f), 0o755)
+			if err == nil {
+				err = os.WriteFile(f, []byte("written by the mock agent\n"), 0o644)
+			}
+			if err != nil {
+				say("could not write " + f + ": " + err.Error())
+				continue
+			}
+			say("wrote " + f)
+		}
+		fallthrough
 	case "idle":
 		say("turn finished; waiting for input (type a line)")
 		send("Stop", map[string]any{"last_assistant_message": IdleQuestion}, 5*time.Second)

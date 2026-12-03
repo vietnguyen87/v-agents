@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -226,8 +227,73 @@ func (s *Server) completeTask(c *gin.Context) {
 func (s *Server) resumeTask(c *gin.Context) {
 	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Resume(id, a) })
 }
+
+// archiveTask accepts an optional body {remove_worktree, loss_hash}; without one, a
+// worktree whose removal would delete something is kept.
 func (s *Server) archiveTask(c *gin.Context) {
-	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Archive(id, a) })
+	var opt task.ArchiveOptions
+	if !optionalJSON(c, &opt) {
+		return
+	}
+	res, err := s.d.Tasks.Archive(c.Param("id"), actor(c), opt)
+	if err != nil {
+		worktreeFail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+func (s *Server) taskWorktree(c *gin.Context) {
+	p, err := s.d.Tasks.WorktreePreview(c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, p)
+}
+
+func (s *Server) removeTaskWorktree(c *gin.Context) {
+	var req struct {
+		LossHash string `json:"loss_hash"`
+	}
+	if !optionalJSON(c, &req) {
+		return
+	}
+	res, err := s.d.Tasks.RemoveWorktree(c.Param("id"), actor(c), req.LossHash)
+	if err != nil {
+		worktreeFail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+// worktreeFail answers a refused removal with 409 and the current preview, so the client
+// can show the user what changed.
+func worktreeFail(c *gin.Context, err error) {
+	var pe *task.PreviewError
+	if errors.As(err, &pe) {
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": err.Error(), "preview": pe.Preview})
+		return
+	}
+	fail(c, err)
+}
+
+// optionalJSON decodes a JSON body into v when there is one (an empty body keeps v's zero
+// value); it answers 400 and reports false for a malformed body.
+func optionalJSON(c *gin.Context, v any) bool {
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, 64<<10))
+	if err != nil {
+		fail(c, err)
+		return false
+	}
+	if strings.TrimSpace(string(body)) == "" {
+		return true
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		fail(c, errors.New("invalid JSON body: "+err.Error()))
+		return false
+	}
+	return true
 }
 
 func (s *Server) listSessions(c *gin.Context) {

@@ -54,7 +54,8 @@ type Task struct {
 	WorkingDir        string     `json:"working_dir"`
 	Branch            string     `json:"branch"`
 	WorktreePath      string     `json:"worktree_path"`
-	BaseCommit        string     `json:"base_commit"` // working tree HEAD at first launch; base of the task's diff
+	WorktreeRemovedAt *time.Time `json:"worktree_removed_at"` // worktree removed by hostd; Resume recreates it
+	BaseCommit        string     `json:"base_commit"`         // working tree HEAD at first launch; base of the task's diff
 	Provider          string     `json:"provider"`
 	Category          string     `json:"category"`
 	Mode              string     `json:"mode"`

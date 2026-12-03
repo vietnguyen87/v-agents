@@ -61,7 +61,7 @@ func TestNotificationDetailMigrationKeepsOldRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Roll the schema back to before the detail column.
-	for _, q := range []string{`ALTER TABLE notifications DROP COLUMN detail`, `DELETE FROM schema_migrations WHERE version >= 3`} {
+	for _, q := range []string{`ALTER TABLE notifications DROP COLUMN detail`, `DELETE FROM schema_migrations WHERE version = 3`} {
 		if err := db.Exec(q).Error; err != nil {
 			t.Fatal(err)
 		}

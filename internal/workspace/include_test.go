@@ -1,0 +1,217 @@
+package workspace
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"personal-ai-workspace/internal/security"
+)
+
+// includeRepo returns a repository whose ignore rules (a core.excludesFile, as with a
+// global gitignore) cover the local files an agent needs, plus a fresh worktree of it.
+func includeRepo(t *testing.T, include string) (repo, wt string) {
+	t.Helper()
+	repo, _ = newRepo(t)
+	excl := filepath.Join(t.TempDir(), "exclude")
+	write(t, excl, ".env\nsecrets/\nCLAUDE.md\nlink\nnested/\nbig/\n")
+	run(t, repo, "config", "core.excludesFile", excl)
+	write(t, filepath.Join(repo, "tracked.txt"), "tracked\n")
+	run(t, repo, "add", "tracked.txt")
+	run(t, repo, "commit", "-q", "-m", "tracked")
+	write(t, filepath.Join(repo, ".env"), "TOKEN=x\n")
+	write(t, filepath.Join(repo, "CLAUDE.md"), "rules\n")
+	write(t, filepath.Join(repo, "secrets", "a", "b.json"), "{}\n")
+	write(t, filepath.Join(repo, "plain.txt"), "untracked, not ignored\n")
+	if err := os.Symlink("/etc/hosts", filepath.Join(repo, "link")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "init", "-q", filepath.Join(repo, "nested"))
+	write(t, filepath.Join(repo, "nested", "n.txt"), "n\n")
+	if include != "" {
+		write(t, filepath.Join(repo, IncludeFile), include)
+	}
+	parent, _ := filepath.EvalSymlinks(t.TempDir())
+	wt = filepath.Join(parent, "wt")
+	run(t, repo, "worktree", "add", "-q", "-b", "agent/test", wt, "HEAD")
+	return repo, wt
+}
+
+func reasons(r IncludeResult) map[string]string {
+	m := map[string]string{}
+	for _, s := range r.Skipped {
+		m[s.Path] = s.Reason
+	}
+	return m
+}
+
+func TestCopyIncludedCopiesIgnoredLiteralPaths(t *testing.T) {
+	repo, wt := includeRepo(t, "# agent files\n.env\nCLAUDE.md\nsecrets/\n\ntracked.txt\nplain.txt\nmissing.txt\nlink\nnested/\n*.local\n!x\n../up\n/abs\n")
+	res, err := CopyIncluded(repo, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".env", "CLAUDE.md", "secrets/a/b.json"} {
+		got, err := os.ReadFile(filepath.Join(wt, rel))
+		want, _ := os.ReadFile(filepath.Join(repo, rel))
+		if err != nil || string(got) != string(want) {
+			t.Fatalf("%s not copied: %v", rel, err)
+		}
+	}
+	if fi, _ := os.Stat(filepath.Join(wt, ".env")); fi.Mode().Perm() != 0o600 {
+		t.Fatalf(".env mode %v, want 0600", fi.Mode().Perm())
+	}
+	if res.Copied != 3 || res.Bytes != int64(len("TOKEN=x\n")+len("rules\n")+len("{}\n")) {
+		t.Fatalf("copied %d files / %d bytes", res.Copied, res.Bytes)
+	}
+	want := map[string]string{"tracked.txt": "not gitignored", "plain.txt": "not gitignored", "missing.txt": SkipMissing,
+		"link": "symbolic link", "nested": "nested repository"}
+	if got := reasons(res); len(got) != len(want) {
+		t.Fatalf("skipped %v, want %v", got, want)
+	} else {
+		for p, r := range want {
+			if got[p] != r {
+				t.Fatalf("%s: reason %q, want %q (all: %v)", p, got[p], r, got)
+			}
+		}
+	}
+	if !slices.Equal(res.Unsupported, []string{"*.local", "!x", "../up", "/abs"}) {
+		t.Fatalf("unsupported %v", res.Unsupported)
+	}
+	if _, err := os.Lstat(filepath.Join(wt, "link")); err == nil {
+		t.Fatal("symbolic link copied")
+	}
+	if _, err := os.Lstat(filepath.Join(wt, "nested")); err == nil {
+		t.Fatal("nested repository copied")
+	}
+	if len(res.Lines()) == 0 {
+		t.Fatal("skips should warn")
+	}
+	lines := strings.Join(res.Lines(), "\n")
+	if strings.Contains(lines, "missing.txt") || !strings.Contains(lines, "tracked.txt — not gitignored") {
+		t.Fatalf("warning lines:\n%s", lines)
+	}
+}
+
+func TestCopyIncludedNeverOverwrites(t *testing.T) {
+	repo, wt := includeRepo(t, ".env\n")
+	write(t, filepath.Join(wt, ".env"), "agent's own\n")
+	res, err := CopyIncluded(repo, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(wt, ".env")); string(got) != "agent's own\n" {
+		t.Fatalf("overwritten: %q", got)
+	}
+	if res.Copied != 0 || reasons(res)[".env"] != "already in worktree" {
+		t.Fatalf("got %+v", res)
+	}
+}
+
+func TestCopyIncludedCapCopiesNothing(t *testing.T) {
+	repo, wt := includeRepo(t, ".env\nsecrets/\n")
+	defer func(f int, b int64) { maxIncludeFiles, maxIncludeBytes = f, b }(maxIncludeFiles, maxIncludeBytes)
+	maxIncludeFiles = 1
+	res, err := CopyIncluded(repo, wt)
+	if err != nil || !res.CapHit || res.Copied != 0 {
+		t.Fatalf("files cap: %+v, %v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(wt, ".env")); err == nil {
+		t.Fatal("copied despite the cap")
+	}
+	maxIncludeFiles, maxIncludeBytes = 1000, 4
+	if res, err := CopyIncluded(repo, wt); err != nil || !res.CapHit || res.Copied != 0 || len(res.Lines()) == 0 {
+		t.Fatalf("bytes cap: %+v, %v", res, err)
+	}
+}
+
+func TestCopyIncludedWithoutIncludeFile(t *testing.T) {
+	repo, wt := includeRepo(t, "")
+	res, err := CopyIncluded(repo, wt)
+	if err != nil || res.Copied != 0 || len(res.Lines()) > 0 {
+		t.Fatalf("got %+v, %v", res, err)
+	}
+	// Only missing paths: nothing copied and nothing worth a warning.
+	write(t, filepath.Join(repo, IncludeFile), "missing.txt\n")
+	if res, err := CopyIncluded(repo, wt); err != nil || len(res.Lines()) > 0 {
+		t.Fatalf("got %+v, %v", res, err)
+	}
+}
+
+func TestCopyIncludedRefusesALinkedIncludeFile(t *testing.T) {
+	repo, wt := includeRepo(t, "")
+	list := filepath.Join(t.TempDir(), "list")
+	write(t, list, ".env\n")
+	if err := os.Symlink(list, filepath.Join(repo, IncludeFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CopyIncluded(repo, wt); err == nil {
+		t.Fatal("a symbolic-link include file must not be read")
+	}
+	if _, err := os.Stat(filepath.Join(wt, ".env")); err == nil {
+		t.Fatal("copied through a linked include file")
+	}
+}
+
+func TestLiteralPath(t *testing.T) {
+	for line, want := range map[string]string{"a": "a", "a/b/": "a/b", "./x": "x", ".claude/settings.local.json": ".claude/settings.local.json"} {
+		if got, ok := literalPath(line); !ok || got != want {
+			t.Errorf("%q -> %q %v, want %q", line, got, ok, want)
+		}
+	}
+	for _, line := range []string{"*.env", "a?", "[ab]", "!a", "/abs", "../a", "a/../../b", ".", ".git", ".git/config", "nested/.git", "x/.GIT/hooks", `a\b`} {
+		if got, ok := literalPath(line); ok {
+			t.Errorf("%q accepted as %q", line, got)
+		}
+	}
+}
+
+func TestCopyIncludedCapCoversListedFiles(t *testing.T) {
+	repo, wt := includeRepo(t, ".env\nCLAUDE.md\n")
+	defer func(f int, b int64) { maxIncludeFiles, maxIncludeBytes = f, b }(maxIncludeFiles, maxIncludeBytes)
+	maxIncludeFiles = 1
+	if res, err := CopyIncluded(repo, wt); err != nil || !res.CapHit || res.Copied != 0 {
+		t.Fatalf("files cap: %+v, %v", res, err)
+	}
+	maxIncludeFiles, maxIncludeBytes = 1000, 4
+	if res, err := CopyIncluded(repo, wt); err != nil || !res.CapHit || res.Copied != 0 {
+		t.Fatalf("bytes cap: %+v, %v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(wt, ".env")); err == nil {
+		t.Fatal("copied despite the cap")
+	}
+}
+
+func TestCopyIncludedReadsColonLiterally(t *testing.T) {
+	// ":.env" is not ignored; as a pathspec it would be read as ".env", which is.
+	repo, wt := includeRepo(t, ":.env\n")
+	write(t, filepath.Join(repo, ":.env"), "x\n")
+	res, err := CopyIncluded(repo, wt)
+	if err != nil || res.Copied != 0 || reasons(res)[":.env"] != "not gitignored" {
+		t.Fatalf("got %+v, %v", res, err)
+	}
+}
+
+func TestCreateWorktreeRunsNoRepositoryHook(t *testing.T) {
+	repo, _ := newRepo(t)
+	hooks := filepath.Join(t.TempDir(), "hooks")
+	marker := filepath.Join(t.TempDir(), "hook-ran")
+	write(t, filepath.Join(hooks, "post-checkout"), "#!/bin/sh\ntouch "+marker+"\n")
+	os.Chmod(filepath.Join(hooks, "post-checkout"), 0o755)
+	run(t, repo, "config", "core.hooksPath", hooks)
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	m := NewManager(nil, security.NewPathGuard([]string{repo, root}), root)
+	if _, _, err := m.CreateWorktree(repo, "hooktest-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("post-checkout hook ran as hostd")
+	}
+	// Control: plain git runs it, so the check above is meaningful.
+	run(t, repo, "worktree", "add", "-q", "-b", "agent/control", filepath.Join(root, "control"), "HEAD")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("control: hook did not run under plain git")
+	}
+}

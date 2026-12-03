@@ -32,6 +32,7 @@ var notifiable = map[string][]Action{
 	event.SessionDisconnected: {{"open_task", "Open task"}},
 	event.ToolCompleted:       {{"open_task", "Open task"}},
 	event.MergeRequestUpdated: {},
+	event.WorktreeWarning:     {{"open_task", "Open task"}},
 }
 
 // Inbox stores and queries notifications.
@@ -49,6 +50,9 @@ func (n *Inbox) Hook(tx *gorm.DB, ev storage.Event) error {
 	_ = json.Unmarshal([]byte(ev.Payload), &payload)
 	approvalID, _ := payload["approval_id"].(string)
 	detail, _ := payload["last_message"].(string)
+	if ev.Type == event.WorktreeWarning {
+		detail, _ = payload["detail"].(string) // redacted by the publisher (task.warningDetail)
+	}
 	if approvalID == "" {
 		// Without a structured approval, approve/reject cannot be offered: the user
 		// answers the provider's own prompt in the terminal.

@@ -2,18 +2,15 @@ package workspace
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"personal-ai-workspace/internal/security"
 )
@@ -22,10 +19,7 @@ import (
 const (
 	MaxDiffFiles  = 500
 	MaxPatchBytes = 256 << 10
-	// gitTimeout bounds one git call; maxGitOutput bounds what one call may return.
-	gitTimeout   = 20 * time.Second
-	maxGitOutput = 64 << 20
-	sniffBytes   = 8000
+	sniffBytes    = 8000
 )
 
 // sha1EmptyTree is git's empty tree in SHA-1 repositories (EmptyTree asks git for the
@@ -46,83 +40,6 @@ type FileChange struct {
 	// Truncated marks an untracked file larger than MaxPatchBytes: its line count covers
 	// only that much, as does its patch.
 	Truncated bool `json:"truncated,omitempty"`
-}
-
-// reader runs read-only git commands in one work tree. The repository is the agent's to
-// change, so nothing it configures may run as hostd: no optional index locks, no
-// filesystem monitor, pathspecs taken literally, and every configured clean/process filter
-// driver blanked (wherever its attributes come from). External diff and textconv programs
-// are disabled per command.
-type reader struct {
-	dir string
-	pre []string
-}
-
-func newReader(dir string) *reader {
-	r := &reader{dir: dir, pre: []string{"-C", dir, "-c", "core.fsmonitor=false", "-c", "log.showSignature=false",
-		"--no-optional-locks", "--literal-pathspecs"}}
-	out, _, _ := r.run(0, "config", "--get-regexp", `^filter\..*\.(clean|process)$`) // exit 1 = none
-	for _, line := range strings.Split(out, "\n") {
-		key, _, _ := strings.Cut(line, " ")
-		if key == "" {
-			continue
-		}
-		// A blanked driver must not be "required", or every diff would fail instead.
-		driver := key[:strings.LastIndexByte(key, '.')]
-		r.pre = append(r.pre, "-c", key+"=", "-c", driver+".required=false")
-	}
-	return r
-}
-
-// run executes git and returns at most limit bytes of its output (0: maxGitOutput, and
-// more is an error); over reports that output was dropped.
-func (r *reader) run(limit int, args ...string) (out string, over bool, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append(append([]string(nil), r.pre...), args...)...)
-	// No lazy fetch of missing objects (partial clones): it would run ssh or credential
-	// helpers. WaitDelay stops waiting for a child that keeps the output pipe open.
-	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
-	cmd.WaitDelay = 2 * time.Second
-	w := &capWriter{max: limit}
-	if limit == 0 {
-		w.max = maxGitOutput
-	}
-	var errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = w, &errb
-	err = cmd.Run()
-	switch {
-	case ctx.Err() != nil:
-		return "", false, fmt.Errorf("git %s took longer than %s", args[0], gitTimeout)
-	case w.over && limit == 0:
-		return "", true, fmt.Errorf("git %s returned more than %d MB", args[0], maxGitOutput>>20)
-	case err != nil:
-		return w.buf.String(), w.over, errors.New(strings.TrimSpace(errb.String()))
-	}
-	return w.buf.String(), w.over, nil
-}
-
-// capWriter keeps the first max bytes and drops the rest, so git can finish.
-type capWriter struct {
-	buf  bytes.Buffer
-	max  int
-	over bool
-}
-
-func (w *capWriter) Write(p []byte) (int, error) {
-	if room := w.max - w.buf.Len(); room < len(p) {
-		w.over = true
-		if room > 0 {
-			w.buf.Write(p[:room])
-		}
-		return len(p), nil
-	}
-	return w.buf.Write(p)
-}
-
-func (r *reader) git(args ...string) (string, error) {
-	out, _, err := r.run(0, args...)
-	return out, err
 }
 
 // Toplevel returns the root of the work tree that contains dir.

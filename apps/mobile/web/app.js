@@ -49,11 +49,12 @@ function wsURL(p) {
   return b.replace(/^http/, 'ws') + '/api/v1/events/stream';
 }
 
-class ApiError extends Error { constructor(msg, status, kind) { super(msg); this.status = status; this.kind = kind; } }
+class ApiError extends Error { constructor(msg, status, kind, data) { super(msg); this.status = status; this.kind = kind; this.data = data; } }
 
 async function api(path, opts = {}, profile = activeProfile()) {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), (profile.timeout || 8) * 1000);
+  const secs = opts.timeout || profile.timeout || 8; // worktree checks may read many files
+  const timer = setTimeout(() => ctl.abort(), secs * 1000);
   const headers = { 'Content-Type': 'application/json' };
   const tok = localStorage.getItem(tokenKey(profile));
   if (tok) headers.Authorization = `Bearer ${tok}`;
@@ -62,7 +63,7 @@ async function api(path, opts = {}, profile = activeProfile()) {
     res = await fetch(baseURL(profile) + path, { ...opts, headers, signal: ctl.signal, body: opts.body ? JSON.stringify(opts.body) : undefined });
   } catch (e) {
     clearTimeout(timer);
-    if (e.name === 'AbortError') throw new ApiError(`Timed out after ${profile.timeout || 8}s — host unreachable or a firewall/VPN policy is dropping traffic`, 0, 'timeout');
+    if (e.name === 'AbortError') throw new ApiError(`Timed out after ${secs}s — host unreachable or a firewall/VPN policy is dropping traffic`, 0, 'timeout');
     const tlsHint = (profile.protocol === 'https') ? ' If the host uses HTTPS, its certificate may not be trusted by this device (certificate checks are never disabled).' : '';
     throw new ApiError(`Cannot reach ${baseURL(profile) || location.host}: network error.${tlsHint} Check the address, that hostd listens there, and that your network (LAN/VPN/Tailscale) routes to it.`, 0, 'network');
   }
@@ -71,7 +72,7 @@ async function api(path, opts = {}, profile = activeProfile()) {
   try { data = await res.json(); } catch { /* empty body */ }
   if (!res.ok) {
     const kind = res.status === 401 ? 'auth' : res.status === 429 ? 'locked' : 'http';
-    throw new ApiError((data && data.error) || `HTTP ${res.status}`, res.status, kind);
+    throw new ApiError((data && data.error) || `HTTP ${res.status}`, res.status, kind, data);
   }
   return data;
 }
@@ -160,6 +161,7 @@ async function openTask(id) {
   }
   const usage = (d.usage || []).map((u) => `${u.input_tokens} in / ${u.output_tokens} out tokens${u.cost_usd != null ? ` · $${u.cost_usd.toFixed(4)}` : ''} <span class="meta">(${esc(u.source)})</span>`).join('<br>') || '<span class="meta">Not reported by the provider</span>';
   const ended = ['COMPLETED', 'FAILED', 'CANCELLED'].includes(t.status);
+  const liveWt = t.worktree_path && !t.worktree_removed_at;
   openSheet(t.title, `
     <span class="status st-${esc(t.status)}">${esc(t.status.replace(/_/g, ' '))}</span>
     ${t.status_reason ? `<div class="meta">${esc(t.status_reason)}</div>` : ''}
@@ -169,7 +171,8 @@ async function openTask(id) {
       ${!ended ? `<button class="btn danger" data-act="cancel" data-id="${t.id}">Cancel</button>` : ''}
       ${ended ? `<button class="btn" data-act="resume" data-id="${t.id}">${t.provider_session_id ? 'Resume session' : 'Restart'}</button>` : ''}
       ${t.session_id ? `<button class="btn" data-act="openterm" data-session="${t.session_id}">Open terminal</button>` : ''}
-      ${ended && !t.archived ? `<button class="btn" data-act="archive" data-id="${t.id}">Archive</button>` : ''}
+      ${ended && !t.archived ? `<button class="btn" data-act="archive" data-id="${t.id}" ${liveWt ? 'data-wt="1"' : ''}>Archive</button>` : ''}
+      ${ended && liveWt ? `<button class="btn" data-act="wtsheet" data-mode="remove" data-id="${t.id}">Remove worktree</button>` : ''}
     </div>
     ${pending.map((a) => approvalCard(a)).join('')}
     <dl class="kv card">
@@ -177,7 +180,7 @@ async function openTask(id) {
       <dt>Agent</dt><dd>${esc(t.provider)} (${esc(t.mode)})</dd>
       <dt>Category</dt><dd>${esc(t.category)}</dd>
       <dt>Directory</dt><dd class="mono">${esc(t.working_dir)}</dd>
-      <dt>Branch</dt><dd>${esc(t.branch || '—')}${t.worktree_path ? ' (isolated worktree)' : ''}</dd>
+      <dt>Branch</dt><dd>${esc(t.branch || '—')}${t.worktree_path ? (t.worktree_removed_at ? ' (worktree removed)' : ' (isolated worktree)') : ''}</dd>
       <dt>Session</dt><dd class="mono">${esc(t.session_id ? short(t.session_id) : '—')} ${d.session ? (live ? '· live' : d.session.exists ? '· agent exited' : '· ended') : ''}</dd>
       <dt>Provider session</dt><dd class="mono">${esc(t.provider_session_id || '—')}</dd>
       <dt>Created</dt><dd>${new Date(t.created_at).toLocaleString()}</dd>
@@ -193,6 +196,69 @@ async function openTask(id) {
     <div class="timeline">${(d.events || []).slice(-30).reverse().map((e) => `<div>${new Date(e.created_at).toLocaleTimeString()} · ${esc(e.message || e.type)}</div>`).join('') || '—'}</div>
   `);
   if (t.working_dir) loadChanges(t.id);
+}
+
+// ---------------------------------------------------------------- worktree removal
+// Archiving a worktree task first asks hostd what removing the worktree would block on
+// (blockers) or delete (losses). Nothing to lose: archive at once (hostd removes it).
+// Something to lose: the user chooses, and "delete" carries the hash of the list shown,
+// so hostd refuses (409 + new list) if the worktree changed in between.
+const WT_TIMEOUT = 120; // seconds: a preview compares ignored files with the main checkout
+async function worktreeSheet(id, mode, note = '') {
+  let p;
+  try { p = await api(`/api/v1/tasks/${id}/worktree`, { timeout: WT_TIMEOUT }); } catch (e) { toast(e.message, 'error'); return; }
+  renderWorktreeSheet(id, mode, p, note);
+}
+const LOSS_TEXT = {
+  ignored_files: (l) => `${l.files} file${l.files === 1 ? '' : 's'}, ${fmtBytes(l.bytes)} not in the main checkout`,
+  nested_repository: () => 'a repository inside the worktree',
+  too_large_to_compare: () => 'too many files to compare with the main checkout',
+  reflog_commits: (l) => `${l.commits} commit${l.commits === 1 ? '' : 's'} only in this worktree's history`,
+};
+function renderWorktreeSheet(id, mode, p, note) {
+  const archive = mode === 'archive';
+  const blockers = p.blockers || [], losses = p.losses || [];
+  if (archive && !note && !blockers.length && !losses.length) { worktreeAction(id, 'archive', {}, 'archive'); return; }
+  const branch = p.branch_action === 'delete' ? `Branch ${esc(p.branch)} has no commits and will be deleted.`
+    : `Branch ${esc(p.branch || '—')} is kept${p.branch_reason ? `: ${esc(p.branch_reason)}` : ''}.`;
+  let buttons;
+  if (blockers.length) {
+    buttons = archive ? `<button class="btn primary" data-act="wtarchive" data-id="${esc(id)}">Archive</button>` : '';
+  } else if (archive) {
+    buttons = `<button class="btn primary" data-act="wtarchive" data-id="${esc(id)}" data-keep="1">Archive, keep worktree</button>
+      <button class="btn danger" data-act="wtarchive" data-id="${esc(id)}" data-remove="1" data-hash="${esc(p.loss_hash)}">Archive and delete</button>`;
+  } else {
+    buttons = `<button class="btn danger" data-act="wtremove" data-id="${esc(id)}" data-hash="${esc(p.loss_hash)}">Remove worktree</button>`;
+  }
+  openSheet(archive ? 'Archive task' : 'Remove worktree', `
+    ${note ? `<div class="card warnnote">${esc(note)}</div>` : ''}
+    <div class="meta mono">${esc(p.path)}</div>
+    ${!p.exists ? '<p>The worktree folder is already gone; only git\'s record of it is cleared.</p>' : ''}
+    ${blockers.length ? `<h3>Worktree will be kept</h3><ul class="wtlist">${blockers.map((b) => `<li>${esc(b.message)}${(b.paths || []).length ? `<ul>${b.paths.map((x) => `<li class="mono">${esc(x)}</li>`).join('')}</ul>` : ''}</li>`).join('')}</ul>` : ''}
+    ${!blockers.length && losses.length ? `<h3>Removing it deletes</h3><ul class="wtlist">${losses.map((l) => `<li><span class="mono">${esc(l.path)}</span> — ${esc((LOSS_TEXT[l.kind] || (() => l.kind))(l))}</li>`).join('')}</ul>` : ''}
+    ${!blockers.length && !losses.length ? '<p>Nothing would be lost: only copies of the main checkout\'s local files are in it.</p>' : ''}
+    ${blockers.length ? '' : `<p class="meta">${branch}</p>`}
+    <div class="actions">${buttons}<button class="btn" data-act="nav" data-tab="work" data-task="${esc(id)}">Back</button></div>`);
+}
+function worktreeToast(w) {
+  if (!w) return 'Task archived';
+  if (w.removed) return `Worktree removed${w.branch_deleted ? ', branch deleted' : ', branch kept'}`;
+  if (w.kept_reason === 'user_choice') return 'Task archived, worktree kept';
+  const why = { blockers: 'it has work to commit first', unconfirmed_losses: 'removing it would delete files', error: 'git could not remove it' }[w.kept_reason] || w.kept_reason;
+  return `Worktree kept: ${why}`;
+}
+async function worktreeAction(id, path, body, mode) {
+  try {
+    const r = await api(`/api/v1/tasks/${id}/${path}`, { method: 'POST', body, timeout: WT_TIMEOUT });
+    toast(worktreeToast(r.worktree), r.worktree && !r.worktree.removed ? 'warning' : 'info');
+    openTask(id); loadTasks();
+  } catch (err) {
+    if (err.status === 409 && err.data && err.data.preview) {
+      renderWorktreeSheet(id, mode, err.data.preview, 'The list changed since it was shown. Check it again before deleting.');
+      return;
+    }
+    toast(err.message, 'error');
+  }
 }
 
 const FILE_STATUS = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R', copied: 'C', type_changed: 'T', untracked: 'U' };
@@ -761,12 +827,18 @@ document.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-act]'); if (!btn) return;
   const d = btn.dataset;
   switch (d.act) {
-    case 'start': case 'cancel': case 'complete': case 'resume': case 'archive':
+    case 'archive':
+      if (d.wt) { worktreeSheet(d.id, 'archive'); break; }
+      // falls through: a task without a worktree is archived at once
+    case 'start': case 'cancel': case 'complete': case 'resume':
       if (d.act === 'cancel' && !confirm('Cancel this task and stop its agent?')) return;
       if (d.act === 'complete' && !confirm('Mark this task done and close its agent session?')) return;
       try { await api(`/api/v1/tasks/${d.id}/${d.act}`, { method: 'POST' }); toast(`Task ${d.act} requested`); openTask(d.id); loadTasks(); }
       catch (err) { toast(err.message, 'error'); }
       break;
+    case 'wtsheet': worktreeSheet(d.id, d.mode); break;
+    case 'wtarchive': worktreeAction(d.id, 'archive', d.remove === '1' ? { remove_worktree: true, loss_hash: d.hash } : d.keep ? { keep_worktree: true } : {}, 'archive'); break;
+    case 'wtremove': worktreeAction(d.id, 'worktree/remove', { loss_hash: d.hash }, 'remove'); break;
     case 'approve': case 'reject': await decide(d.id, d.task, d.act === 'approve'); openTask(d.task); break;
     case 'openterm': closeSheet(); showTab('terminal'); loadSessions(d.session); break;
     case 'difffile': toggleFileDiff(btn); break;
