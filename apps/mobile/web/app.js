@@ -868,7 +868,9 @@ async function pushTest(btn) {
   btn.disabled = true;
   try {
     const r = await api('/api/v1/push/test', { method: 'POST', body: { endpoint: sub.endpoint }, timeout: 20 });
-    if (r.ok) toast('Test sent: it should appear in a few seconds'); else toast(`Push service refused it: ${r.error}`, 'error');
+    // iOS hides notifications from a Home Screen app while it is open.
+    if (r.ok) toast(isIOS() ? 'Test sent: go to the Home Screen to see it' : 'Test sent: it should appear in a few seconds');
+    else toast(`Push service refused it: ${r.error}`, 'error');
   } catch (e) { toast(e.message, 'error'); }
   renderPush();
 }
