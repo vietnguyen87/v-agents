@@ -13,7 +13,7 @@ this file is the working backlog.
 | Tasks: 8-state lifecycle, queue, cancel, resume, archive; tmux sessions survive client and daemon restarts; worktree isolation, local files copied into worktrees, worktree removal on archive with confirmation | working, tested |
 | Claude Code adapter: hooks → status, phone approvals, tokens + cost | verified with real Claude Code |
 | Codex CLI adapter: hooks via `-c` → status, phone approvals (interactive only), resume, tokens (headless only) | verified with codex-cli 0.172.0; one-time hook trust ([install](install.md#codex-cli-optional)) |
-| Web app (phone-first), five tabs: Work, Terminal, Resources, Chat (EN/VI commands), Inbox (Approve / Reject / Open terminal) | working, tested |
+| Web app (phone-first), five tabs: Work, Terminal, Resources, Chat (EN/VI commands), Inbox (Approve / Reject / Open terminal / Mark done) | working, tested |
 | Web Push alerts to the phone while the app is closed (#T) | working; checked on the iPhone and desktop Chrome 2026-12-05 |
 | Alerts to a chat webhook ("Waiting for your input", "Needs your approval"), fallback when push reaches no phone | verified with a real Teams flow |
 | Connection profiles: LAN, FortiClient VPN, Tailscale, SSH tunnel | Tailscale (`tailscale serve`) verified from an iPhone on Wi-Fi and 4G; SSH tunnel is the fallback; LAN and FortiClient not tested from a phone |
@@ -122,15 +122,21 @@ of the agent's latest response); D, E and I are built and tested together.
   that case; Send test says so on iOS.
   - Delivery over 4G checked on the iPhone 2026-12-05 (Wi-Fi off, alert shown). Not checked on
   the device: Turn off on the phone followed by an alert going to Teams (covered by unit tests).
-- **#U Mark done from the Inbox (added 2026-12-05).** An interactive task stays
+- ~~**#U Mark done from the Inbox (added 2026-12-05).**~~ **Done 2026-12-05.** An interactive task stays
  `WAITING_FOR_INPUT` after the agent's turn, even when its hand-off (#Q) says `State: done`
  and the user replied "OK, done": only "Mark done" (`POST /api/v1/tasks/{id}/complete`)
  closes the session and makes it `COMPLETED`, and that button is only on the task screen.
  Add "Mark done" to the `agent.waiting_for_input` Inbox item's actions
  (`internal/notification/inbox.go`) so the user decides from the item they just read.
  Never complete a task from the agent's `State:` (the app does not parse the hand-off, and
- completing closes the session). Do after the Web Push work settles, since it touches the
- same notification and web files.
+ completing closes the session).
+  - Built: the waiting-for-input item carries "Mark done", shown only on the newest item of a
+  task still waiting (same rule as the reply box), with the task screen's confirmation; no
+  API change. Items stored before the change keep their old actions. Plan:
+  [plans/261205-2116-inbox-mark-done](../plans/261205-2116-inbox-mark-done/plan.md).
+  - Checked on the iPhone 2026-12-05: replied to a waiting Claude task, the new item showed
+  Mark done, Cancel changed nothing, OK made the task COMPLETED ("marked done by user",
+  `task.complete` from the phone in the audit log).
 
 ### Stage 3 — worktree lifecycle
 
@@ -369,7 +375,7 @@ with "No such file or directory" (seen in Codex logs on 2026-12-01).
 
 ## Suggested order
 
-Web Push (in progress, [plan](../plans/261205-1613-web-push)) → Q (done 2026-12-05) → R → J → N + L → A → rest of
+Web Push (T, done 2026-12-05) → Q (done 2026-12-05) → U (done 2026-12-05) → R → J → N + L → A → rest of
 G → 4 → F → spike for 2. Do S, O, P, M and 9 only when the need shows up (O, M and 9 need
 GitLab or Jira in the app).
 

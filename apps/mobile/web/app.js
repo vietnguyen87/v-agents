@@ -591,13 +591,16 @@ async function loadInbox() {
       }
     }
     $('#inboxList').innerHTML = ns.length ? ns.map((n) => {
-      const acts = JSON.parse(n.actions || '[]').filter((a) => (a.id !== 'approve' && a.id !== 'reject') || pend.has(n.approval_id));
+      // Approve/Reject only while the approval is pending; Mark done only where the reply
+      // box shows (newest item of a task still waiting, not right after a reply).
+      const acts = JSON.parse(n.actions || '[]').filter((a) => ((a.id !== 'approve' && a.id !== 'reject') || pend.has(n.approval_id))
+        && (a.id !== 'complete' || n.replyBox));
       return `<div class="card note ${n.read_at ? '' : 'unread'}" data-note="${esc(n.id)}" data-for="${esc(n.task_id)}">
         <div class="sev ${esc(n.severity)}"></div>
         <div class="body"><div class="msgtext">${esc(n.message)}</div>
         <div class="meta">${esc(n.type)} · ${esc(n.source)} · ${ago(n.created_at)}${n.task_id ? ' · #' + short(n.task_id) : ''}</div>
         ${lastMessageHTML(n.detail)}${n.replyBox ? replyFormHTML(n.task_id) : ''}
-        ${acts.length ? `<div class="acts">${acts.map((a) => `<button class="btn small ${a.id === 'approve' ? 'ok' : a.id === 'reject' ? 'danger' : ''}" data-nact="${esc(a.id)}" data-note="${esc(n.id)}" data-task="${esc(n.task_id)}" data-session="${esc(n.session_id)}" data-approval="${esc(n.approval_id)}">${esc(a.label)}</button>`).join('')}</div>` : ''}
+        ${acts.length ? `<div class="acts">${acts.map((a) => `<button class="btn small ${a.id === 'approve' || a.id === 'complete' ? 'ok' : a.id === 'reject' ? 'danger' : ''}" data-nact="${esc(a.id)}" data-note="${esc(n.id)}" data-task="${esc(n.task_id)}" data-session="${esc(n.session_id)}" data-approval="${esc(n.approval_id)}">${esc(a.label)}</button>`).join('')}</div>` : ''}
         </div></div>`;
     }).join('') : '<div class="empty">Nothing here.</div>';
     $$('#inboxList form[data-reply]').forEach((f) => { f.elements.text.value = S.drafts[f.dataset.reply] || ''; });
@@ -623,6 +626,8 @@ function lastMessageHTML(text) {
   return `<div class="lastmsg${long ? ' clamp' : ''}">${esc(text)}</div>${long ? '<button type="button" class="linkbtn" data-more>Show all</button>' : ''}`;
 }
 const REPLY_CHIPS = ['Continue', 'Yes, go ahead', 'Run the tests'];
+// Asked before "Mark done" on the task screen and in the Inbox: it closes the agent session.
+const CONFIRM_COMPLETE = 'Mark this task done and close its agent session?';
 function replyFormHTML(taskId) {
   return `<form class="reply" data-reply="${esc(taskId)}">
     <div class="chips">${REPLY_CHIPS.map((c) => `<button type="button" class="btn small" data-chip="${esc(c)}">${esc(c)}</button>`).join('')}</div>
@@ -1026,8 +1031,14 @@ document.addEventListener('click', async (e) => {
   const nact = e.target.closest('[data-nact]');
   if (nact) {
     const d = nact.dataset;
+    if (d.nact === 'complete' && !confirm(CONFIRM_COMPLETE)) return;
     api(`/api/v1/notifications/${d.note}/read`, { method: 'POST' }).then(refreshUnread).catch(() => {});
     if (d.nact === 'approve' || d.nact === 'reject') { await decide(d.approval, d.task, d.nact === 'approve'); loadInbox(); }
+    if (d.nact === 'complete') {
+      try { await api(`/api/v1/tasks/${d.task}/complete`, { method: 'POST' }); toast('Task marked done'); }
+      catch (err) { toast(err.message, 'error'); }
+      loadInbox(); loadTasks();
+    }
     if (d.nact === 'open_task') { showTab('work'); openTask(d.task); }
     if (d.nact === 'open_terminal') { showTab('terminal'); loadSessions(d.session); }
     return;
@@ -1046,7 +1057,7 @@ document.addEventListener('click', async (e) => {
       // falls through: a task without a worktree is archived at once
     case 'start': case 'cancel': case 'complete': case 'resume':
       if (d.act === 'cancel' && !confirm('Cancel this task and stop its agent?')) return;
-      if (d.act === 'complete' && !confirm('Mark this task done and close its agent session?')) return;
+      if (d.act === 'complete' && !confirm(CONFIRM_COMPLETE)) return;
       try { await api(`/api/v1/tasks/${d.id}/${d.act}`, { method: 'POST' }); toast(`Task ${d.act} requested`); openTask(d.id); loadTasks(); }
       catch (err) { toast(err.message, 'error'); }
       break;

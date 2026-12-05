@@ -15,18 +15,20 @@ import (
 
 // Action is a client-side action offered on a notification.
 type Action struct {
-	ID    string `json:"id"` // open_task | open_terminal | approve | reject
+	ID    string `json:"id"` // open_task | open_terminal | approve | reject | complete
 	Label string `json:"label"`
 }
 
 // notifiable lists event types that create inbox entries and their default actions.
 // Host threshold events are left out: they offer nothing to act on, so they stay in
-// the event stream and the Resources tab instead of interrupting the user.
+// the event stream and the Resources tab instead of interrupting the user. "Mark done"
+// (complete) closes a finished task from the item that shows its last message; the web
+// app offers it only on the newest item of a task that is still waiting.
 var notifiable = map[string][]Action{
 	event.AgentStarted:        {{"open_task", "Open task"}, {"open_terminal", "Open terminal"}},
 	event.AgentCompleted:      {{"open_task", "Open task"}},
 	event.AgentFailed:         {{"open_task", "Open task"}, {"open_terminal", "Open terminal"}},
-	event.AgentWaitingInput:   {{"open_terminal", "Open terminal"}, {"open_task", "Open task"}},
+	event.AgentWaitingInput:   {{"open_terminal", "Open terminal"}, {"open_task", "Open task"}, {"complete", "Mark done"}},
 	event.AgentPermission:     {{"approve", "Approve"}, {"reject", "Reject"}, {"open_terminal", "Open terminal"}},
 	event.AgentApproval:       {{"approve", "Approve"}, {"reject", "Reject"}, {"open_terminal", "Open terminal"}},
 	event.SessionDisconnected: {{"open_task", "Open task"}},
@@ -67,7 +69,7 @@ func (n *Inbox) Hook(tx *gorm.DB, ev storage.Event) error {
 	if ev.TaskID == "" {
 		filtered := actions[:0:0]
 		for _, a := range actions {
-			if a.ID != "open_task" && a.ID != "open_terminal" {
+			if a.ID != "open_task" && a.ID != "open_terminal" && a.ID != "complete" {
 				filtered = append(filtered, a)
 			}
 		}
