@@ -30,56 +30,56 @@ move. Items 1, 3, 5, 7, B, D, E, H, I, K and C are done; items 10 and 11 are clo
 ### Stage 1 — this week
 
 - ~~**#7 Codex folder trust in worktrees: verify only.**~~ **Done 2026-12-03, no code change.**
-   Both agents ask **once per repository**, not per worktree: the trust given in a worktree is
-   stored on the main repository path (`~/.claude.json`, `~/.codex/config.toml`), and the next
-   worktree task of that repository does not ask. The first ask is surfaced by the
-   startup-screen check (item 1) within seconds.
-   - Codex also asked "Hooks need review" again once, because the hook command now points at
-     the launchd copy of hostd (`~/.personal-ai-workspace/bin/hostd`); expected after a path
-     change.
-   - Codex runs interactive sessions with `--no-alt-screen` and Claude with
-     `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`, so the Terminal tab keeps the whole history
-     (checked on the phone 2026-12-03).
+ Both agents ask **once per repository**, not per worktree: the trust given in a worktree is
+ stored on the main repository path (`~/.claude.json`, `~/.codex/config.toml`), and the next
+ worktree task of that repository does not ask. The first ask is surfaced by the
+ startup-screen check (item 1) within seconds.
+  - Codex also asked "Hooks need review" again once, because the hook command now points at
+  the launchd copy of hostd (`~/.personal-ai-workspace/bin/hostd`); expected after a path
+  change.
+  - Codex runs interactive sessions with `--no-alt-screen` and Claude with
+  `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`, so the Terminal tab keeps the whole history
+  (checked on the phone 2026-12-03).
 
 ### Done items from Stage 1
 
 - ~~**#H Resume after a declined Claude trust prompt fails.**~~ **Done 2026-12-02.** Found
-   on the phone: Enter on Claude's workspace-trust screen picks the preselected "No, exit",
-   Claude exits (code 1) before any conversation exists, and Resume then failed with "No
-   conversation found with session ID" because hostd stored the `--session-id` it assigned
-   at launch. Now a new session's id is stored only when the agent's first hook (or the
-   headless log) reports it; Resume without one starts the task again in a new session
-   (button "Restart"). Same path covers Codex tasks that never sent a hook (it used to
-   refuse). Tasks recorded before the fix keep their unconfirmed id.
+ on the phone: Enter on Claude's workspace-trust screen picks the preselected "No, exit",
+ Claude exits (code 1) before any conversation exists, and Resume then failed with "No
+ conversation found with session ID" because hostd stored the `--session-id` it assigned
+ at launch. Now a new session's id is stored only when the agent's first hook (or the
+ headless log) reports it; Resume without one starts the task again in a new session
+ (button "Restart"). Same path covers Codex tasks that never sent a hook (it used to
+ refuse). Tasks recorded before the fix keep their unconfirmed id.
 - **Mark done (added 2026-12-02, user request).** A task WAITING_FOR_INPUT can be marked
-   done: it becomes COMPLETED ("marked done by user") and its session is closed like a
-   cancel, so finished work is told apart from abandoned (CANCELLED) work. No alert is
-   sent for it. `POST /tasks/{id}/complete`, button "Mark done" in the task sheet. Both
-   covered by the `restart_and_done` self-test step.
+ done: it becomes COMPLETED ("marked done by user") and its session is closed like a
+ cancel, so finished work is told apart from abandoned (CANCELLED) work. No alert is
+ sent for it. `POST /tasks/{id}/complete`, button "Mark done" in the task sheet. Both
+ covered by the `restart_and_done` self-test step.
 - ~~**#3 Real-device checks.**~~ **Done 2026-12-02.**
-   - Host side (rebuilt hostd, real codex-cli 0.172.0, driven through the public API, real
-     Teams webhook): folder-trust and hook-trust screens → WAITING_FOR_APPROVAL + Inbox +
-     alert; structured approval of `touch hook-check.txt` approved → file created; Stop →
-     "Waiting for your input"; next prompt typed → RUNNING → waiting again. 5 alerts posted,
-     none dropped.
-   - iPhone (web app, a named profile over Tailscale, Wi-Fi and 4G): created Codex and
-     Claude tasks; real Claude workspace-trust screen detected at launch → Inbox + alert,
-     answered with ↓ Enter from the Terminal keys; typed prompts reached the agent (RUNNING →
-     WAITING_FOR_INPUT each time); Teams alerts shown on the iPhone; resume used (see #H).
-   - Not exercised from the phone: the Approve / Reject buttons. With the user's Claude in
-     auto mode and Codex in a trusted folder, neither agent asked for a permission during the
-     run. The approval path itself was verified on the host side; the user chose not to force
-     `claude_permission_mode: manual` just for this.
-   - Route: **Tailscale** via `tailscale serve --bg 8090` (tailnet only, not Funnel). hostd
-     stays on `127.0.0.1:8090`; Tailscale terminates HTTPS and renews the certificate.
-     Binding hostd to the Tailscale IP was tried first and dropped: the macOS application
-     firewall (stealth mode) silently blocks the self-built, ad-hoc-signed hostd, and allowing
-     it needs admin rights again after every rebuild. Machine renamed to `v-agents` (serve
-     re-created for the new name). SSH tunnel stays the fallback route.
-   - Seen during the run: when hostd stopped, `tailscale serve` answered 502 and the Home
-     Screen app showed a blank page. That is item G (hostd not supervised).
-   - A Home Screen web app on iOS has its own storage, separate from Safari: the profile and
-     token must be entered again inside it.
+  - Host side (rebuilt hostd, real codex-cli 0.172.0, driven through the public API, real
+  Teams webhook): folder-trust and hook-trust screens → WAITING_FOR_APPROVAL + Inbox +
+  alert; structured approval of `touch hook-check.txt` approved → file created; Stop →
+  "Waiting for your input"; next prompt typed → RUNNING → waiting again. 5 alerts posted,
+  none dropped.
+  - iPhone (web app, a named profile over Tailscale, Wi-Fi and 4G): created Codex and
+  Claude tasks; real Claude workspace-trust screen detected at launch → Inbox + alert,
+  answered with ↓ Enter from the Terminal keys; typed prompts reached the agent (RUNNING →
+  WAITING_FOR_INPUT each time); Teams alerts shown on the iPhone; resume used (see #H).
+  - Not exercised from the phone: the Approve / Reject buttons. With the user's Claude in
+  auto mode and Codex in a trusted folder, neither agent asked for a permission during the
+  run. The approval path itself was verified on the host side; the user chose not to force
+  `claude_permission_mode: manual` just for this.
+  - Route: **Tailscale** via `tailscale serve --bg 8090` (tailnet only, not Funnel). hostd
+  stays on `127.0.0.1:8090`; Tailscale terminates HTTPS and renews the certificate.
+  Binding hostd to the Tailscale IP was tried first and dropped: the macOS application
+  firewall (stealth mode) silently blocks the self-built, ad-hoc-signed hostd, and allowing
+  it needs admin rights again after every rebuild. Machine renamed to `v-agents` (serve
+  re-created for the new name). SSH tunnel stays the fallback route.
+  - Seen during the run: when hostd stopped, `tailscale serve` answered 502 and the Home
+  Screen app showed a blank page. That is item G (hostd not supervised).
+  - A Home Screen web app on iOS has its own storage, separate from Safari: the profile and
+  token must be entered again inside it.
 
 ### Stage 2 — answer an agent from the phone in one step
 
@@ -89,229 +89,287 @@ a wrong Enter). Orca's phone app already does this ("Needs you" list, short repl
 of the agent's latest response); D, E and I are built and tested together.
 
 - ~~**#I Show the agent's last message (added 2026-12-03).**~~ **Done 2026-12-03.** The Stop
-   hook payload carries `last_assistant_message` for both providers (Claude Code 2.1.334,
-   interactive and headless; Codex 0.173.0), so no transcript is read. It is redacted, cut to
-   4,000 characters, stored as the notification's `detail` and shown in the Inbox as plain
-   text. Alerts carry a 280-character excerpt only with `notifications.include_excerpt` (off
-   by default).
+ hook payload carries `last_assistant_message` for both providers (Claude Code 2.1.334,
+ interactive and headless; Codex 0.173.0), so no transcript is read. It is redacted, cut to
+ 4,000 characters, stored as the notification's `detail` and shown in the Inbox as plain
+ text. Alerts carry a 280-character excerpt only with `notifications.include_excerpt` (off
+ by default).
 - ~~**#D Quick reply from the Inbox.**~~ **Done 2026-12-03.** `POST /api/v1/tasks/{id}/reply`
-   types one line + Enter only while the task is still waiting (409 otherwise); the Inbox has
-   the chips "Continue", "Yes, go ahead", "Run the tests" and a free-text field.
+ types one line + Enter only while the task is still waiting (409 otherwise); the Inbox has
+ the chips "Continue", "Yes, go ahead", "Run the tests" and a free-text field.
 - ~~**#E Direct link in webhook alerts.**~~ **Done 2026-12-03.** With `notifications.app_url`
-   set, every alert links to `<app_url>/#tab=inbox&task=<id>` (ids only); the web app opens the
-   Inbox at that task's newest item. The Teams flow message must include `url` (see
-   [connectivity.md](connectivity.md)).
+ set, every alert links to `<app_url>/#tab=inbox&task=<id>` (ids only); the web app opens the
+ Inbox at that task's newest item. The Teams flow message must include `url` (see
+ [connectivity.md](connectivity.md)).
 - **Checked on the iPhone 2026-12-03** (Tailscale serve, Teams alerts): Codex and Claude
-   interactive tasks: alert → link → Inbox item with the real last message → reply from the
-   Inbox (`task.reply` in the audit log) → agent continued → waiting again with its new reply.
-   Found and fixed on the way: the Home Screen app kept the previous `app.js` after a rebuild
-   (embedded files had no cache validator; web files are now sent with `Cache-Control:
-   no-cache`), and a link tapped in Teams opens Safari or Teams' browser, not the Home Screen
-   app.
+ interactive tasks: alert → link → Inbox item with the real last message → reply from the
+ Inbox (`task.reply` in the audit log) → agent continued → waiting again with its new reply.
+ Found and fixed on the way: the Home Screen app kept the previous `app.js` after a rebuild
+ (embedded files had no cache validator; web files are now sent with `Cache-Control:  no-cache`), and a link tapped in Teams opens Safari or Teams' browser, not the Home Screen
+ app.
 - **#T Web Push alerts to the phone (added 2026-12-05).** **Done 2026-12-05.** Alerts go to every
-   subscribed phone through Web Push, and the Teams webhook is used only when no phone got the
-   alert. Set up in [install](install.md#phone-alerts-optional); design and decisions in the
-   [plan](../plans/261205-1613-web-push/plan.md).
-   - Checked on the iPhone 2026-12-05 (Home Screen app over `tailscale serve`, live host):
-     Apple accepted the https subject (app URL); waiting-for-input alerts arrived with the app
-     closed and the phone locked; a tap from a cold start opened the Inbox at the task; a second
-     alert for the same task replaced the first and still sounded; the badge showed the unread
-     Inbox count and cleared after Read all; Teams received nothing while push worked; a
-     revoked throwaway token's subscription got no push and was deleted at the next send.
-   - **iOS shows no notification while the Home Screen app is open** (Send test and an alert
-     sent with the app on screen were accepted by Apple and not shown). The in-app toast covers
-     that case; Send test says so on iOS.
-   - Not checked separately: delivery over 4G; Turn off on the phone followed by an alert going to
-     Teams (covered by unit tests).
+ subscribed phone through Web Push, and the Teams webhook is used only when no phone got the
+ alert. Set up in [install](install.md#phone-alerts-optional); design and decisions in the
+ [plan](../plans/261205-1613-web-push/plan.md).
+  - Checked on the iPhone 2026-12-05 (Home Screen app over `tailscale serve`, live host):
+  Apple accepted the https subject (app URL); waiting-for-input alerts arrived with the app
+  closed and the phone locked; a tap from a cold start opened the Inbox at the task; a second
+  alert for the same task replaced the first and still sounded; the badge showed the unread
+  Inbox count and cleared after Read all; Teams received nothing while push worked; a
+  revoked throwaway token's subscription got no push and was deleted at the next send.
+  - **iOS shows no notification while the Home Screen app is open** (Send test and an alert
+  sent with the app on screen were accepted by Apple and not shown). The in-app toast covers
+  that case; Send test says so on iOS.
+  - Not checked separately: delivery over 4G; Turn off on the phone followed by an alert going to
+  Teams (covered by unit tests).
+- **#U Mark done from the Inbox (added 2026-12-05).** An interactive task stays
+ `WAITING_FOR_INPUT` after the agent's turn, even when its hand-off (#Q) says `State: done`
+ and the user replied "OK, done": only "Mark done" (`POST /api/v1/tasks/{id}/complete`)
+ closes the session and makes it `COMPLETED`, and that button is only on the task screen.
+ Add "Mark done" to the `agent.waiting_for_input` Inbox item's actions
+ (`internal/notification/inbox.go`) so the user decides from the item they just read.
+ Never complete a task from the agent's `State:` (the app does not parse the hand-off, and
+ completing closes the session). Do after the Web Push work settles, since it touches the
+ same notification and web files.
 
 ### Stage 3 — worktree lifecycle
 
 - ~~**#K Copy ignored local files into new worktrees (added 2026-12-03).**~~ **Done 2026-12-03.**
-   A worktree had none of the repository's gitignored
-   local files (`.env`, local config), so builds failed or the agent invented config. The main
-   checkout's `.worktreeinclude` lists literal paths (files or directories, gitignored only);
-   they are copied when a worktree is created and again when Resume recreates it. Problems
-   never block the launch: one Inbox warning and one webhook alert. Usage:
-   [install](install.md#local-files-in-worktrees).
-   - Checked: `go test ./...`; `hostd --self-test` 12/12, including `worktree_lifecycle`; unit
-     tests on temp git repositories for the copy rules and caps.
-   - Real check 2026-12-03 on `be-paylater` (Claude task): its `.worktreeinclude` (CLAUDE.md,
-     AGENTS.md, `.env.local.debug`, `.claude/settings.local.json`) copied 4 files and the agent
-     followed the repository's CLAUDE.md. `.worktreeinclude` is in `~/.gitignore_global` so it
-     is never committed to a team repository; hostd reads it either way.
+ A worktree had none of the repository's gitignored
+ local files (`.env`, local config), so builds failed or the agent invented config. The main
+ checkout's `.worktreeinclude` lists literal paths (files or directories, gitignored only);
+ they are copied when a worktree is created and again when Resume recreates it. Problems
+ never block the launch: one Inbox warning and one webhook alert. Usage:
+ [install](install.md#local-files-in-worktrees).
+  - Checked: `go test ./...`; `hostd --self-test` 12/12, including `worktree_lifecycle`; unit
+  tests on temp git repositories for the copy rules and caps.
+  - Real check 2026-12-03 on `be-paylater` (Claude task): its `.worktreeinclude` (CLAUDE.md,
+  AGENTS.md, `.env.local.debug`, `.claude/settings.local.json`) copied 4 files and the agent
+  followed the repository's CLAUDE.md. `.worktreeinclude` is in `~/.gitignore_global` so it
+  is never committed to a team repository; hostd reads it either way.
 - ~~**#C Clean up worktrees.**~~ **Done 2026-12-03.** Archive removes a finished task's worktree when that deletes nothing, or when the
-   user confirms the exact list of ignored files it would delete (`loss_hash`). Otherwise the
-   worktree is kept and the Inbox says why; "Remove worktree" retries on a finished task. The
-   `agent/<id>` branch is deleted only when it holds no commits beyond the task's start. Nothing
-   is moved, `--force` is never used, and Resume recreates a removed worktree. API:
-   [api.md](api.md#worktree-removal). Design and the Orca comparison:
-   [plan](../plans/261203-1723-worktree-lifecycle/plan.md#reference-orca-worktrees-read-2026-12-03).
-   - Checked: `go test ./...`; `hostd --self-test` 12/12; unit tests on temp git repositories
-     (blockers, losses, reflog, branch rules, restore); web app at 390 px (preview sheet,
-     "Remove worktree", "(worktree removed)" in the Branch row).
-   - Real check 2026-12-03 on `be-paylater`: the agent wrote an ignored `plans/` report; Archive
-     kept the worktree with an Inbox note listing `plans/ — 1 files`; "Remove worktree" after
-     confirming removed the folder and the empty `agent/<id>` branch; the main checkout was
-     untouched. Resume of that task afterwards recreated the worktree on a new `agent/<id>`
-     branch at the task's start commit, copied the 4 included files again and resumed the
-     Claude conversation; Mark done, Remove worktree and Archive then cleaned it up again.
-   - **Open, deferred:** a `worktree add` killed by its 2-minute git timeout can leave an
-     `agent/<id>` branch the database does not know; a re-launch then fails with "branch already
-     exists" until that branch is deleted by hand.
-   - **Lock note (accepted 2026-12-03):** worktree creation, restore and the include copy run
-     while the task manager's lock is held. Measure on `be-paylater`; revisit if status updates
-     stall.
+ user confirms the exact list of ignored files it would delete (`loss_hash`). Otherwise the
+ worktree is kept and the Inbox says why; "Remove worktree" retries on a finished task. The
+ `agent/<id>` branch is deleted only when it holds no commits beyond the task's start. Nothing
+ is moved, `--force` is never used, and Resume recreates a removed worktree. API:
+ [api.md](api.md#worktree-removal). Design and the Orca comparison:
+ [plan](../plans/261203-1723-worktree-lifecycle/plan.md#reference-orca-worktrees-read-2026-12-03).
+  - Checked: `go test ./...`; `hostd --self-test` 12/12; unit tests on temp git repositories
+  (blockers, losses, reflog, branch rules, restore); web app at 390 px (preview sheet,
+  "Remove worktree", "(worktree removed)" in the Branch row).
+  - Real check 2026-12-03 on `be-paylater`: the agent wrote an ignored `plans/` report; Archive
+  kept the worktree with an Inbox note listing `plans/ — 1 files`; "Remove worktree" after
+  confirming removed the folder and the empty `agent/<id>` branch; the main checkout was
+  untouched. Resume of that task afterwards recreated the worktree on a new `agent/<id>`
+  branch at the task's start commit, copied the 4 included files again and resumed the
+  Claude conversation; Mark done, Remove worktree and Archive then cleaned it up again.
+  - **Open, deferred:** a `worktree add` killed by its 2-minute git timeout can leave an
+  `agent/<id>` branch the database does not know; a re-launch then fails with "branch already
+  exists" until that branch is deleted by hand.
+  - **Lock note (accepted 2026-12-03):** worktree creation, restore and the include copy run
+  while the task manager's lock is held. Measure on `be-paylater`; revisit if status updates
+  stall.
 
 ### Stage 4 — choose where a task starts and review it from the phone
 
-- **#Q Structured hand-off when the agent finishes (added 2026-12-05).** `BuildPrompt`
-   (`internal/workspace/workspace.go`) adds category guidance and the worktree note; add one
-   closing instruction: when done, end with what changed (files, commits), the commands run
-   with pass/fail, and what is left or blocked. Item I already shows the agent's last message
-   in the Inbox and the alert, so that message becomes a short report the user can judge from
-   the phone before opening the diff. A few lines plus a prompt test; the agent may still
-   ignore it, so the app must not parse or rely on the format.
+- ~~**#Q Structured hand-off when the agent finishes (added 2026-12-05; planned in
+ [plans/261205-1959-structured-handoff](../plans/261205-1959-structured-handoff/plan.md)).**~~
+ **Done 2026-12-05.**
+ Item I shows the agent's last message in the Inbox, but agents end with a file list, "all
+ tests pass" without saying what ran, or the task restated, so the user still opens the diff
+ or the terminal to decide. `BuildPrompt` (`internal/workspace/workspace.go`) gets a closing
+ instruction so the last message is a hand-off a senior engineer would write, judged from
+ the phone in under a minute. Format agreed with the user on 2026-12-05:
+  - `State:` done | partial | not done | blocked | need decision, `Confidence:` HIGH | MED |
+  LOW, and the one thing needed from the user, all on the first line (it is what a
+  280-character alert excerpt shows).
+  - `Changed` (behaviour, not a file list: the diff has that), `Checks` (each check with its
+  command and passed / failed / skipped / blocked; "none run" when nothing ran), `Unclear`,
+  `Decisions` (choices the user may disagree with, deviations from the request), `Risk`
+  (what could break, one or two places in the diff to read first), `Next` (action and its
+  owner).
+  - Confidence follows the evidence: HIGH only when the checks that prove the main behaviour
+  passed in this session; skipped or blocked key checks force LOW.
+  - Plain text, about 15 lines, empty parts left out (except `Checks`), one or two lines after
+  a small follow-up turn, in the task's language. Category focus for code review, debugging,
+  research and operations.
+  - Long material (diagrams, full analyses) goes into a file the hand-off names, so the Inbox
+  stays short without losing it; for tasks told not to modify files (research, code review),
+  the agent offers to write the file instead. Seen on 2026-12-05: a 3,658-character reply with
+  a table and an ASCII payment-flow diagram buried a decision and a likely production bug.
+  - Taken from a hand-off template the user found (Result / Evidence / Verification /
+  Confidence / Handoff): skipped vs blocked, confidence tied to evidence, next-step owner,
+  a separate Unclear part, observations kept apart from proposals. Not taken: file lists and
+  raw output (the diff and the terminal have them) and fixed sections on every turn.
+  - The app does **not** parse the hand-off: agents may ignore the instruction. Measure how
+  often they follow it for 1–2 weeks; only then consider reading `State:` for an Inbox badge,
+  as a separate item.
+  - Real check 2026-12-05 (phase 1 deployed to launchd, three interactive tasks): **partly**.
+  Claude coding (be-paylater): full hand-off with `Checks` commands, one check skipped with a
+  reason, `Next` with an owner, about 12 lines in Vietnamese, but a summary paragraph comes
+  before `State:`. Codex coding (be-train): starts with `State: done | Confidence: HIGH`,
+  `Checks` shows blocked then passed on retry, no `Unclear`, `Risk` or `Next`. Claude research
+  (be-bus): a 7,492-character analysis with diagrams, then the hand-off (`Confidence: MED`,
+  `Checks` none run, `Next` offers to write a file). The Inbox keeps the first 4,000
+  characters, so the hand-off never reached the phone. Quick follow-ups got one or two lines
+  from both providers. Open: the instruction says "end your reply with" a hand-off while the
+  format wants `State:` on the first line, and the research agent kept the long material in
+  the reply instead of leaving it out. Fixed the same day (plan D6): the hand-off now opens
+  the final reply, and tasks told not to modify files offer a file instead of pasting long
+  material.
+  - Re-check 2026-12-05 (Claude research, be-bus): **passed**. The reply opens with `State: done
+  (…). Confidence: MED`, `Checks` says nothing was run (static reading), `Unclear` raises a
+  likely bug (a status-3 order cannot be paid again), `Next` names the owner and offers a file
+  in `plans/reports/`; all of it shows in the Inbox. Still open, moved to the follow-up: the
+  agent pasted a 4,640-character "shortened" analysis after the hand-off, and Codex was not
+  re-checked with the new wording (its first hand-off had no `Next`).
+  - Follow-up from 2026-12-06 for 1–2 weeks (query in
+  [phase-02](../plans/261205-1959-structured-handoff/phase-02-real-check.md)): share of
+  waiting-for-input notifications with `State:`, per provider; Codex `Next`; long material
+  pasted into replies; how often the diff or terminal was still opened just to see the state.
 - **#R Choose the starting point of a task (added 2026-12-05).** `CreateWorktree` always
-   branches from the main checkout's `HEAD` (`git worktree add -b agent/<id> <path> HEAD`). When
-   that checkout is on a feature branch (the user's IDE checkout), a hotfix task starts from the
-   feature and its MR carries unrelated commits, which is hard to spot on a phone. Orca uses a
-   per-repo base ref (usually `origin/main`) and a per-worktree "Branch from" picker.
-   - Add a per-repository default base ref in config (e.g. `origin/main`, fetched before the
-     worktree is created) and an optional "Branch from" field when creating a task (branch name
-     or commit). The resolved commit becomes the task's `base_commit`, so the diff (B) and
-     Resume (C) keep working unchanged.
-   - Decide when planning: what to do when the fetch fails (refuse with a clear error, or use
-     the local ref and say so).
-   - Related: with isolation `auto`, the first task of a repo runs in the main checkout itself.
-     Tasks can already pick `worktree`; consider a per-repository default isolation for repos
-     the user also edits in the IDE.
+ branches from the main checkout's `HEAD` (`git worktree add -b agent/<id> <path> HEAD`). When
+ that checkout is on a feature branch (the user's IDE checkout), a hotfix task starts from the
+ feature and its MR carries unrelated commits, which is hard to spot on a phone. Orca uses a
+ per-repo base ref (usually `origin/main`) and a per-worktree "Branch from" picker.
+  - Add a per-repository default base ref in config (e.g. `origin/main`, fetched before the
+  worktree is created) and an optional "Branch from" field when creating a task (branch name
+  or commit). The resolved commit becomes the task's `base_commit`, so the diff (B) and
+  Resume (C) keep working unchanged.
+  - Decide when planning: what to do when the fetch fails (refuse with a clear error, or use
+  the local ref and say so).
+  - Related: with isolation `auto`, the first task of a repo runs in the main checkout itself.
+  Tasks can already pick `worktree`; consider a per-repository default isolation for repos
+  the user also edits in the IDE.
 - **#J Annotate the diff and send it to the agent (added 2026-12-03).** Extends item B: add a
-   note to a changed line or file in the task's Changes section, then send all notes as one
-   prompt (`path:line — note`) through `SendInput` to the task's session. Orca has this on
-   desktop only; its phone app can only add pull-request review comments, so this is where
-   the app does more than Orca from the phone.
+ note to a changed line or file in the task's Changes section, then send all notes as one
+ prompt (`path:line — note`) through `SendInput` to the task's session. Orca has this on
+ desktop only; its phone app can only add pull-request review comments, so this is where
+ the app does more than Orca from the phone.
 
 ### Stage 5 — stalled tasks and plan limits
 
 - **#A Detect stalled tasks (extends item 1; absorbs items 6 and 7).** When a RUNNING task has
-   had no hook for N minutes, read its tmux screen (`Tmux.Capture`) and match known patterns:
-   429 / rate limit, expired login, provider error screens, and the startup screens item 1
-   already covers. A match creates an Inbox item and a webhook alert. For Claude and Codex.
-   - The new patterns alert only and **do not change task state**: they are hints, not facts.
-     The startup screens from item 1 keep moving the task to WAITING_FOR_APPROVAL because they
-     always block the agent.
-   - Record in the PRD that this is a narrow exception to decision 3 ("hooks, not screen
-     scraping"): the screen only raises alerts, hooks still decide state.
-   - Item 6 (stale WAITING_FOR_APPROVAL after an expired phone approval when the user then
-     denies Codex's own prompt; Codex has no Notification hook to clear it) is mostly resolved
-     by re-checking the screen; close it here.
-   - Starting value for N: 5 minutes, the default heartbeat in Orca's orchestration; make it
-     configurable.
+ had no hook for N minutes, read its tmux screen (`Tmux.Capture`) and match known patterns:
+ 429 / rate limit, expired login, provider error screens, and the startup screens item 1
+ already covers. A match creates an Inbox item and a webhook alert. For Claude and Codex.
+  - The new patterns alert only and **do not change task state**: they are hints, not facts.
+  The startup screens from item 1 keep moving the task to WAITING_FOR_APPROVAL because they
+  always block the agent.
+  - Record in the PRD that this is a narrow exception to decision 3 ("hooks, not screen
+  scraping"): the screen only raises alerts, hooks still decide state.
+  - Item 6 (stale WAITING_FOR_APPROVAL after an expired phone approval when the user then
+  denies Codex's own prompt; Codex has no Notification hook to clear it) is mostly resolved
+  by re-checking the screen; close it here.
+  - Starting value for N: 5 minutes, the default heartbeat in Orca's orchestration; make it
+  configurable.
 - **#L Plan limits and reset times (added 2026-12-03).** On a Claude Max or ChatGPT plan the
-   limit, not the cost, is what stops work. Show % used and time to reset (5-hour and weekly
-   windows) for Claude and Codex in the Resources tab, and the reset time in item A's
-   rate-limit alert. `internal/usage` only sums tokens and cost today. Orca says it "reads
-   local agent state", so the data likely exists on the Mac, but the source is not named:
-   time-box a spike to find it for each agent. If there is no reliable source, keep only the
-   reset time parsed from the rate-limit screen in item A.
+ limit, not the cost, is what stops work. Show % used and time to reset (5-hour and weekly
+ windows) for Claude and Codex in the Resources tab, and the reset time in item A's
+ rate-limit alert. `internal/usage` only sums tokens and cost today. Orca says it "reads
+ local agent state", so the data likely exists on the Mac, but the source is not named:
+ time-box a spike to find it for each agent. If there is no reliable source, keep only the
+ reset time parsed from the rate-limit screen in item A.
 - **#N Choose model and effort per task (added 2026-12-05).** Every task runs the agent's
-   default model today; nothing in `internal/agent`, `internal/task` or the web app sets a
-   model or reasoning effort. Add both as optional fields when creating a task and pass them
-   as launch flags (Claude `--model`; Codex `-m` and `model_reasoning_effort`; confirm the
-   flags against the installed CLI versions first). Simple tasks (tests, renames, docs) then
-   use a lighter model or lower effort and spend less of the plan limit; hard ones get the
-   strongest. Pairs with L: the user sees what is left before choosing.
+ default model today; nothing in `internal/agent`, `internal/task` or the web app sets a
+ model or reasoning effort. Add both as optional fields when creating a task and pass them
+ as launch flags (Claude `--model`; Codex `-m` and `model_reasoning_effort`; confirm the
+ flags against the installed CLI versions first). Simple tasks (tests, renames, docs) then
+ use a lighter model or lower effort and spend less of the plan limit; hard ones get the
+ strongest. Pairs with L: the user sees what is left before choosing.
 
 ### Stage 6 — operations and token safety
 
 - **#G Host asleep or hostd down.**
-   - Sleep: **done 2026-12-02.** `power.keep_awake` (default on, macOS) holds
-     `caffeinate -i -s -w <hostd pid>` while any task is RUNNING or waiting for the user and
-     releases it when none are (checked every 10 s); state shown in `/host/status` and the
-     Resources tab. Verified on the Mac with a real Codex task (assertion held, then released
-     after cancel). Not covered: closing the lid without an external display still sleeps;
-     an interactive task left WAITING_FOR_INPUT keeps the Mac awake until it is cancelled.
-   - Supervision: **done 2026-12-02.** `deploy/launchd-agent.sh install` runs hostd as a
-     launchd user agent (RunAtLoad, KeepAlive) from `~/.personal-ai-workspace/bin`. Verified:
-     after `kill -9` launchd restarted it within the 10 s throttle and the tailnet URL answered
-     200; Claude and Codex were found on the agent's PATH.
-   - Still open: the app should tell "host not responding" (Tailscale up, hostd down: 502)
-     apart from "network error", instead of a blank page.
+  - Sleep: **done 2026-12-02.** `power.keep_awake` (default on, macOS) holds
+  `caffeinate -i -s -w <hostd pid>` while any task is RUNNING or waiting for the user and
+  releases it when none are (checked every 10 s); state shown in `/host/status` and the
+  Resources tab. Verified on the Mac with a real Codex task (assertion held, then released
+  after cancel). Not covered: closing the lid without an external display still sleeps;
+  an interactive task left WAITING_FOR_INPUT keeps the Mac awake until it is cancelled.
+  - Supervision: **done 2026-12-02.** `deploy/launchd-agent.sh install` runs hostd as a
+  launchd user agent (RunAtLoad, KeepAlive) from `~/.personal-ai-workspace/bin`. Verified:
+  after `kill -9` launchd restarted it within the 10 s throttle and the tailnet URL answered
+  200; Claude and Codex were found on the agent's PATH.
+  - Still open: the app should tell "host not responding" (Tailscale up, hostd down: 502)
+  apart from "network error", instead of a blank page.
 - **#4 Token usage for interactive Codex.** Hooks report `transcript_path`
-   (`~/.codex/sessions/…/rollout-*.jsonl`); `codex.Provider.Usage` ignores it today. Parse the
-   rollout's token events and validate the path is under `~/.codex` (as Claude does for
-   `~/.claude`). Mostly informational on a ChatGPT plan; matters when paying per token.
+ (`~/.codex/sessions/…/rollout-*.jsonl`); `codex.Provider.Usage` ignores it today. Parse the
+ rollout's token events and validate the path is under `~/.codex` (as Claude does for
+ `~/.claude`). Mostly informational on a ChatGPT plan; matters when paying per token.
 - **#F Protect the token without a native app.** Per-device tokens with expiry or sliding
-   expiry, plus "sign out other devices". Covers most of the reason for item 8.
+ expiry, plus "sign out other devices". Covers most of the reason for item 8.
 
 ### Stage 7 — larger or conditional
 
 - **#2 Adopt Claude/Codex sessions started outside hostd.** Sessions launched directly in a
-   terminal are invisible to the app; the workaround is to always start them through hostd.
-   Hooks are registered at launch, so a likely approach is to list the provider's recent
-   sessions and "resume into hostd" by provider session id. Do a small time-boxed spike
-   before writing a plan.
+ terminal are invisible to the app; the workaround is to always start them through hostd.
+ Hooks are registered at launch, so a likely approach is to list the provider's recent
+ sessions and "resume into hostd" by provider session id. Do a small time-boxed spike
+ before writing a plan.
 - **#8** Native Flutter app: OS keychain for the token (the web app keeps it in local storage) and a
-   built-in SSH terminal. Low priority; item F is the cheaper answer to the token concern.
+ built-in SSH terminal. Low priority; item F is the cheaper answer to the token concern.
 - **#9** GitLab commands (pending_merge_requests, check_mr, review_mr, approve_mr, merge_mr) and the
-   `merge_request.updated` event source. Only if reviewing MRs from this app is actually
-   wanted; otherwise drop (other tools already cover it).
+ `merge_request.updated` event source. Only if reviewing MRs from this app is actually
+ wanted; otherwise drop (other tools already cover it).
 - **#M Start a task from a Jira issue or GitLab issue/MR (added 2026-12-03).** Paste a Jira
-   key/URL or GitLab issue/MR link when creating a task; the title and description are
-   pre-filled and the task keeps the link. Orca does this for Jira, GitLab, GitHub and Linear.
-   Only when copying ticket text into new tasks becomes a frequent chore.
+ key/URL or GitLab issue/MR link when creating a task; the title and description are
+ pre-filled and the task keeps the link. Orca does this for Jira, GitLab, GitHub and Linear.
+ Only when copying ticket text into new tasks becomes a frequent chore.
 - **#O Send MR review comments or a failed pipeline back to the agent (added 2026-12-05).**
-   After an agent opens a GitLab MR, the remaining work is usually reviewer comments or a red
-   pipeline, which the user copies into the task by hand today. One button sends them to the
-   task's session and the task runs again. Needs a GitLab token, so it goes with item 9; only
-   when MRs are handed to agents often.
+ After an agent opens a GitLab MR, the remaining work is usually reviewer comments or a red
+ pipeline, which the user copies into the task by hand today. One button sends them to the
+ task's session and the task runs again. Needs a GitLab token, so it goes with item 9; only
+ when MRs are handed to agents often.
 - **#P Scheduled prompts (added 2026-12-05).** Run a saved prompt on a schedule (nightly flaky
-   test sweep, weekly dependency update) as a normal task, so results, approvals and alerts
-   use the Inbox and the phone. cron + `claude -p` already covers the bare run; worth it only
-   when such jobs need approvals or a review from the phone.
+ test sweep, weekly dependency update) as a normal task, so results, approvals and alerts
+ use the Inbox and the phone. cron + `claude -p` already covers the bare run; worth it only
+ when such jobs need approvals or a review from the phone.
 - **#S Same task with the other agent (added 2026-12-05; needs R).** A "Duplicate with
-   Claude/Codex" action creates a copy of a task with the same prompt and the same base commit
-   in its own worktree, to compare two independent fixes for a hard bug. Costs twice the plan
-   limit and twice the diffs to review, so it is for hard bugs only. Until then, creating two
-   tasks with the same prompt does the same by hand.
+ Claude/Codex" action creates a copy of a task with the same prompt and the same base commit
+ in its own worktree, to compare two independent fixes for a hard bug. Costs twice the plan
+ limit and twice the diffs to review, so it is for hard bugs only. Until then, creating two
+ tasks with the same prompt does the same by hand.
 
 ### Done
 
 - ~~**#1 Alert when Codex waits for hook trust.**~~ **Done 2026-12-02.** Interactive tasks
-   stopped at a startup screen no hook can report (Codex "Hooks need review" / "Trust this
-   folder?", Claude workspace trust) move to WAITING_FOR_APPROVAL with an Inbox item (Open
-   terminal) and a webhook alert, and return to RUNNING when the screen clears or a hook
-   arrives. Covered by unit tests and the `startup_prompt` self-test step (mock agent);
-   still to confirm with real Codex/Claude on the phone (item 3). Item A generalises it.
-- ~~**#5 Prompt starting with `-` broke a Codex launch.**~~ **Done 2026-12-02.** Codex now
-   gets `--` before the prompt, so a pasted bullet list (`- fix X`) is the prompt, not an
-   option. Checked against codex-cli 0.172.0 for `codex`, `codex resume`, `codex exec` and
-   `codex exec resume`: without `--` it exits with "unexpected argument"; with it the full
-   hostd argv parses.
+ stopped at a startup screen no hook can report (Codex "Hooks need review" / "Trust this
+ folder?", Claude workspace trust) move to WAITING_FOR_APPROVAL with an Inbox item (Open
+ terminal) and a webhook alert, and return to RUNNING when the screen clears or a hook
+ arrives. Covered by unit tests and the `startup_prompt` self-test step (mock agent);
+ still to confirm with real Codex/Claude on the phone (item 3). Item A generalises it.
+- ~~**#5 Prompt starting with**~~ `-` ~~**broke a Codex launch.**~~ **Done 2026-12-02.** Codex now
+ gets `--` before the prompt, so a pasted bullet list (`- fix X`) is the prompt, not an
+ option. Checked against codex-cli 0.172.0 for `codex`, `codex resume`, `codex exec` and
+ `codex exec resume`: without `--` it exits with "unexpected argument"; with it the full
+ hostd argv parses.
 - ~~**#B View a task's changes (worktree diff).**~~ **Done 2026-12-02.** The task sheet's
-   "Changes" section lists what the task changed since its first launch (`base_commit`;
-   older tasks fall back to their branch start or HEAD, with a note): commits, uncommitted and
-   new untracked files. Tap a file for its coloured, redacted diff. Read-only git (see
-   [security.md](security.md)). Covered by the workspace and task unit tests and the `diff`
-   self-test step.
+ "Changes" section lists what the task changed since its first launch (`base_commit`;
+ older tasks fall back to their branch start or HEAD, with a note): commits, uncommitted and
+ new untracked files. Tap a file for its coloured, redacted diff. Read-only git (see
+ [security.md](security.md)). Covered by the workspace and task unit tests and the `diff`
+ self-test step.
 - **Terminal tab after a session closes: done 2026-12-02.** The Terminal tab used to show
-  raw drawing codes once tmux was gone. Cancel and resume now save the final rendered screen
-  before closing the session; a session that vanished on its own shows its raw log with
-  control sequences stripped.
+raw drawing codes once tmux was gone. Cancel and resume now save the final rendered screen
+before closing the session; a session that vanished on its own shows its raw log with
+control sequences stripped.
 
 ### Closed (won't do)
 
 - **#10** Bubble Tea desktop TUI: tmux and the web app already cover the desktop.
 - **#11** Task progress percentage and interactive-session cost: no provider reports either
-    (Claude reports cost only for headless runs; Codex reports none), so any number would be
-    made up.
+  (Claude reports cost only for headless runs; Codex reports none), so any number would be
+  made up.
 
 ## Known issues outside this project
+
 - The user's Codex `notify` setting points to an mcp_agent_mail `notify_wrapper.sh` that fails
-  with "No such file or directory" (seen in Codex logs on 2026-12-01).
+with "No such file or directory" (seen in Codex logs on 2026-12-01).
 
 ## Suggested order
-Web Push (in progress, [plan](../plans/261205-1613-web-push)) → Q → R → J → N + L → A → rest of
+
+Web Push (in progress, [plan](../plans/261205-1613-web-push)) → Q (done 2026-12-05) → R → J → N + L → A → rest of
 G → 4 → F → spike for 2. Do S, O, P, M and 9 only when the need shows up (O, M and 9 need
 GitLab or Jira in the app).
 
@@ -340,13 +398,14 @@ companion) solves the same problem with far more scope. Read from its docs and c
 (J), plan limits and reset times (L), start from Jira/GitLab (M).
 
 **Not taken, and why:**
+
 - Coordinator/worker orchestration, bots, Slack/Linear triggers: built for teams of agents; a
-  single supervisor with up to 4 parallel tasks does not need them.
+single supervisor with up to 4 parallel tasks does not need them.
 - Orca Relay, cloud VMs, remote servers: Tailscale + launchd + caffeinate already cover access
-  and uptime; Relay needs an Orca sign-in and processes connection metadata, a poor fit for a
-  company-managed Mac.
+and uptime; Relay needs an Orca sign-in and processes connection metadata, a poor fit for a
+company-managed Mac.
 - Embedded browser, design mode, computer use, mobile emulator, plugins, dictation, 27+
-  agents: no observed pain point; each extra agent is an adapter to maintain.
+agents: no observed pain point; each extra agent is an adapter to maintain.
 - Scheduled automations: useful later, not needed now.
 
 **Where this app differs:** alerts to Teams (Orca sends only push notifications through
@@ -364,15 +423,15 @@ Design Mode, CLI/MCP & automations, Orchestration, Bots & Mobile), using a summa
 kept in [orca-summary.md](orca-summary.md). Checked against Orca's docs on 2026-12-05:
 
 - Orca launches every supported agent with its full-autonomy flag by default (Claude
-  `--dangerously-skip-permissions`, Codex `--dangerously-bypass-approvals-and-sandbox`), on the
-  view that "the worktree itself is the sandbox"; launch arguments can be changed in Settings →
-  Agents. This app keeps the user's own permission settings (`claude_permission_mode: default`,
-  `codex_approval_policy: ""`) and sends approvals to the phone. **Keep this difference**: a
-  worktree separates files, not credentials, network or the rest of the disk.
+`--dangerously-skip-permissions`, Codex `--dangerously-bypass-approvals-and-sandbox`), on the
+view that "the worktree itself is the sandbox"; launch arguments can be changed in Settings →
+Agents. This app keeps the user's own permission settings (`claude_permission_mode: default`,
+`codex_approval_policy: ""`) and sends approvals to the phone. **Keep this difference**: a
+worktree separates files, not credentials, network or the rest of the disk.
 - Orchestration is experimental, and its panel and switch are "temporarily unavailable".
 - The mobile companion is in beta.
 - Each repo has a base ref (usually `origin/main`); each worktree picks a start-from ref
-  (base ref, another branch, a commit, or a remote branch).
+(base ref, another branch, a commit, or a remote branch).
 
 **Taken:** structured hand-off (Q), starting point per task (R), same task with the other agent
 (S), model/effort per task (N), MR comments and failed pipelines back to the agent (O),

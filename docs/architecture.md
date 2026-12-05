@@ -32,7 +32,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 | `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, archive and worktree removal (`worktree.go`), monitor loop, restart recovery, hook handling |
 | `session` | Session Manager: tmux wrapper (dedicated socket), in-pane launcher (`run-agent`) |
 | `agent` + `agent/claude`, `agent/codex`, `agent/mock` | Agent Adapter Registry and adapters; capabilities are explicit |
-| `workspace` | Context Manager: repositories, git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly, category guidance; read-only task diffs (`diff.go`); the shared hardened git runner (`gitrun.go`) |
+| `workspace` | Context Manager: repositories, git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly, category guidance, the hand-off instruction appended to every first prompt (format only, never parsed); read-only task diffs (`diff.go`); the shared hardened git runner (`gitrun.go`) |
 | `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser |
 | `approval` | Permission Manager: requests, validation, delivery to waiting provider hooks |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |

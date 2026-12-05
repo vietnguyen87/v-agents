@@ -138,6 +138,47 @@ var categoryGuidance = map[string]string{
 	"operations":    "Carry out the operational task below. Ask before any destructive or production action.",
 }
 
+// handoffInstruction asks the agent to end a stopping turn with a hand-off the user can
+// act on from the phone Inbox. The text is for the agent only: the app never parses the
+// reply, and agents that ignore it break nothing.
+const handoffInstruction = `When you stop (the task is done, you are blocked, or you need a decision from me),
+start your final reply with a hand-off I can act on from my phone, in the language this
+task was written in; anything else goes after it. Plain text, at most about 15 lines.
+Leave out any part with nothing to say, except Checks. After a short follow-up turn that
+changed nothing, one or two lines are enough.
+
+State: done | partial | not done | blocked | need decision. Confidence: HIGH | MED | LOW.
+  Then the one thing you need from me, if anything.
+Changed: what the system does now that it did not before, as behaviour, not a file list.
+Checks: each check you ran, with its command and result: passed, failed, skipped
+  (you chose not to run it, say why) or blocked (it could not run, say what is missing).
+  If you ran nothing, write "Checks: none run".
+Unclear: what you could not verify or are unsure of.
+Decisions: choices I might disagree with, assumptions, anything done differently from
+  what I asked.
+Risk: what could break, and the one or two places in the diff to read first.
+Next: the next action and its owner (me, you, or someone named).
+
+Put long material (diagrams, full analyses, long tables) in a file in the working
+directory, in an existing reports or docs folder if there is one, and name the file in
+the hand-off. If this task says not to modify files, do not paste the long material into
+the reply either: offer to write it to a file.
+
+Keep what you observed separate from what you recommend. Confidence follows the evidence,
+not your feeling: HIGH only when the checks that prove the main behaviour passed in this
+session and nothing important is under Unclear; MED when checks are partial or rest on
+assumptions; LOW when key checks were skipped or blocked, or the root cause is not proven.
+Never say a check passed unless you ran it in this session.`
+
+// handoffFocus adds one category-specific line after the hand-off instruction.
+// Categories without an entry get no extra line.
+var handoffFocus = map[string]string{
+	"code_review": "List findings by severity, each with file:line and why it matters; Changed is usually empty.",
+	"debugging":   "State the root cause and the evidence that proves it, separately from any fix.",
+	"research":    "Start with the answer and name your sources.",
+	"operations":  "Say exactly what ran, on which environment, and how to roll it back.",
+}
+
 // Categories lists supported task categories.
 var Categories = []string{"coding", "code_review", "testing", "debugging", "research", "design", "documentation", "operations"}
 
@@ -159,6 +200,12 @@ func BuildPrompt(t storage.Task) string {
 	}
 	if t.WorktreePath != "" {
 		b.WriteString("\n\nYou are working in an isolated git worktree on branch " + t.Branch + ".")
+	}
+	b.WriteString("\n\n")
+	b.WriteString(handoffInstruction)
+	if f := handoffFocus[t.Category]; f != "" {
+		b.WriteString("\n\nFor this task: ")
+		b.WriteString(f)
 	}
 	return b.String()
 }
