@@ -142,6 +142,20 @@ type NotificationsConfig struct {
 	// IncludeExcerpt adds up to 280 characters of the agent's last reply (secrets masked)
 	// to waiting-for-input alerts. Off by default: it sends agent text to the destination.
 	IncludeExcerpt bool `yaml:"include_excerpt"`
+	// WebPush sends alerts straight to phones that turned them on in the Home Screen app.
+	// While push reaches a device, the webhook is not used; it is the fallback.
+	WebPush WebPushConfig `yaml:"web_push"`
+}
+
+type WebPushConfig struct {
+	// Enabled lets phones subscribe; off by default.
+	Enabled bool `yaml:"enabled"`
+	// Subject is the VAPID contact (https:// or mailto:) push services see with every
+	// send. Defaults to notifications.app_url.
+	Subject string `yaml:"subject"`
+	// IncludeExcerpt adds the agent's last reply to waiting-for-input push alerts, which
+	// then show on the lock screen. Off by default; include_excerpt above is for the webhook.
+	IncludeExcerpt bool `yaml:"include_excerpt"`
 }
 
 // DefaultDataDir is ~/.personal-ai-workspace, resolved at runtime (never hardcoded).
@@ -218,6 +232,10 @@ func (c *Config) fill() {
 	c.Server.TLS.KeyFile = expandHome(c.Server.TLS.KeyFile)
 	c.Logging.File = expandHome(c.Logging.File)
 	c.Notifications.AppURL = strings.TrimRight(strings.TrimSpace(c.Notifications.AppURL), "/")
+	c.Notifications.WebPush.Subject = strings.TrimSpace(c.Notifications.WebPush.Subject)
+	if c.Notifications.WebPush.Subject == "" {
+		c.Notifications.WebPush.Subject = c.Notifications.AppURL
+	}
 }
 
 // TasksDir holds per-task launch specs, prompts and output logs.
@@ -280,6 +298,16 @@ func (c Config) Validate() error {
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || strings.ContainsAny(raw, "?#") {
 			return errors.New("notifications.app_url must be https://host[:port] with no path, query or fragment")
 		}
+	}
+	if sub := c.Notifications.WebPush.Subject; sub != "" {
+		u, err := url.Parse(sub)
+		okHTTPS := err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
+		okMail := err == nil && u.Scheme == "mailto" && strings.Contains(u.Opaque, "@")
+		if !okHTTPS && !okMail {
+			return errors.New("notifications.web_push.subject must be an https:// URL or a mailto: address")
+		}
+	} else if c.Notifications.WebPush.Enabled {
+		return errors.New("notifications.web_push.enabled needs notifications.app_url or notifications.web_push.subject")
 	}
 	switch c.Agents.CodexApprovalPolicy {
 	case "", "on-request", "on-failure", "never": // values accepted by codex-cli 0.172.0

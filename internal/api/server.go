@@ -53,13 +53,21 @@ type Deps struct {
 	AckStore func(clientID string, seq int64)
 	// Power keeps the computer awake while tasks are active; nil in tests.
 	Power *power.Keeper
+	// Push sends Web Push alerts; nil while notifications.web_push is disabled.
+	Push *notification.WebPush
+	// PushSubs stores push subscriptions; set even while push is disabled, so a phone
+	// can still turn alerts off.
+	PushSubs *notification.SubscriptionStore
 }
 
 type Server struct {
 	d Deps
 }
 
-const ctxClient = "client"
+const (
+	ctxClient  = "client"
+	ctxTokenID = "token_id" // full id of the caller's client token
+)
 
 // NewRouter builds the HTTP handler.
 func NewRouter(d Deps) http.Handler {
@@ -120,6 +128,13 @@ func NewRouter(d Deps) http.Handler {
 	v1.POST("/commands/parse", s.parseCommand)
 	v1.POST("/commands/execute", s.executeCommand)
 	v1.GET("/commands/history", s.commandHistory)
+
+	// Endpoints are capability URLs, so they travel in JSON bodies, never in the path.
+	v1.GET("/push", s.pushInfo)
+	v1.POST("/push/status", s.pushStatus)
+	v1.POST("/push/subscriptions", s.pushSubscribe)
+	v1.POST("/push/subscriptions/delete", s.pushUnsubscribe)
+	v1.POST("/push/test", s.pushTest)
 
 	v1.GET("/usage", s.usageSummary)
 	v1.GET("/audit", s.auditLog)
@@ -217,6 +232,7 @@ func (s *Server) auth(c *gin.Context) {
 		return
 	}
 	c.Set(ctxClient, client.Name+"#"+client.ID[:8])
+	c.Set(ctxTokenID, client.ID)
 	c.Next()
 }
 

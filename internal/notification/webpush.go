@@ -222,6 +222,17 @@ func (w *WebPush) Deliver(ctx context.Context, p Push) int {
 	return int(delivered.Load())
 }
 
+// Test sends one sample alert to s without retries and records the outcome like a real
+// alert, so the phone shows the push service's answer (e.g. 403 BadJwtToken).
+func (w *WebPush) Test(ctx context.Context, s Sub) error {
+	d, err := w.prepare(Push{Title: "Agent Control Center", Text: "Test notification: alerts on this phone work", EventType: "test"})
+	if err != nil {
+		return err
+	}
+	d.ttl, d.urgency = 300, "high"
+	return w.send(ctx, s, d, false)
+}
+
 // sendResult is one push service answer.
 type sendResult struct {
 	status     int

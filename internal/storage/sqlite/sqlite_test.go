@@ -81,3 +81,45 @@ func TestNotificationDetailMigrationKeepsOldRows(t *testing.T) {
 		t.Fatalf("old row after migration: detail=%q message=%q", n.Detail, n.Message)
 	}
 }
+
+// TestPushSubscriptionsMigrationUpgradesAndCascades applies the push table to a database
+// at version 4 with an existing token: the table appears, enforces its token reference
+// and follows a token's deletion.
+func TestPushSubscriptionsMigrationUpgradesAndCascades(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE push_subscriptions`, `DELETE FROM schema_migrations WHERE version = 5`} {
+		if err := db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	if err := db.Create(&storage.ClientToken{ID: "tok", Name: "phone", TokenHash: "h", CreatedAt: now}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	if SchemaVersion(db) < 5 {
+		t.Fatalf("schema version %d after upgrade", SchemaVersion(db))
+	}
+	row := storage.PushSubscription{ID: "s1", TokenID: "tok", Endpoint: "https://web.push.apple.com/x", P256dh: "p", Auth: "a", KeyHash: "k", CreatedAt: now}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	orphan := row
+	orphan.ID, orphan.TokenID, orphan.Endpoint = "s2", "unknown", "https://web.push.apple.com/y"
+	if db.Create(&orphan).Error == nil {
+		t.Fatal("subscription for an unknown token was stored")
+	}
+	if err := db.Exec(`DELETE FROM client_tokens WHERE id = 'tok'`).Error; err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	db.Model(&storage.PushSubscription{}).Count(&n)
+	if n != 0 {
+		t.Fatal("subscription survived its token's deletion")
+	}
+}

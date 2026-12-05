@@ -201,6 +201,21 @@ type AgentUsage struct {
 
 func (AgentUsage) TableName() string { return "agent_usage" }
 
+// PushSubscription is one device's Web Push subscription. Endpoint is a capability
+// URL: it is never returned to clients or logged.
+type PushSubscription struct {
+	ID            string     `gorm:"primaryKey" json:"-"`
+	TokenID       string     `json:"-"`
+	Endpoint      string     `json:"-"`
+	P256dh        string     `json:"-"`
+	Auth          string     `json:"-"`
+	KeyHash       string     `json:"key_hash"`
+	CreatedAt     time.Time  `json:"created_at"`
+	LastSuccessAt *time.Time `json:"last_success_at"`
+	LastError     string     `json:"last_error"`
+	LastErrorAt   *time.Time `json:"last_error_at"`
+}
+
 type ApplicationSetting struct {
 	Key       string    `gorm:"primaryKey" json:"key"`
 	Value     string    `json:"value"`

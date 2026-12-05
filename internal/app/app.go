@@ -49,7 +49,9 @@ type App struct {
 	Audit     *security.Auditor
 	Bus       *event.Bus
 	Inbox     *notification.Inbox
-	Alerts    *notification.Alerts // nil unless notifications.webhook_url is set
+	Alerts    *notification.Alerts // nil unless the webhook or web push is configured
+	PushSubs  *notification.SubscriptionStore
+	WebPush   *notification.WebPush // nil unless notifications.web_push.enabled
 	Approvals *approval.Manager
 	Tasks     *task.Manager
 	Providers *agent.Registry
@@ -113,12 +115,28 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		HostdPath: opt.HostdPath, HookURL: a.HookURL(), DefaultProvider: cfg.Agents.DefaultProvider,
 	})
 	a.Monitor.SetCounter(a.Tasks)
-	if cfg.Notifications.WebhookURL != "" {
+	a.PushSubs = notification.NewSubscriptionStore(db)
+	if wp := cfg.Notifications.WebPush; wp.Enabled {
+		key, err := notification.LoadOrCreateKey(db)
+		if err != nil {
+			return nil, err
+		}
+		a.WebPush = notification.NewWebPush(key, wp.Subject, wp.IncludeExcerpt, a.PushSubs, a.Inbox.UnreadCount, log)
+		// Rows from revoked tokens or another VAPID key (e.g. a restored database) can never work.
+		if err := a.PushSubs.Prune(a.WebPush.KeyHash()); err != nil {
+			log.Warn("web push: pruning subscriptions failed", "err", err)
+		}
+	}
+	if cfg.Notifications.WebhookURL != "" || a.WebPush != nil {
+		var hook *notification.Webhook
+		if cfg.Notifications.WebhookURL != "" {
+			hook = notification.NewWebhook(cfg.Notifications.WebhookURL)
+		}
 		pushOpt := notification.PushOptions{AppURL: cfg.Notifications.AppURL, IncludeExcerpt: cfg.Notifications.IncludeExcerpt}
 		a.Alerts = notification.NewAlerts(a.Bus, func(id string) string {
 			t, _ := a.Tasks.Get(id)
 			return t.Title
-		}, pushOpt, nil, notification.NewWebhook(cfg.Notifications.WebhookURL), log)
+		}, pushOpt, a.WebPush, hook, log)
 	}
 
 	a.Commands = command.NewRegistry(db, a.Bus, a.Audit)
@@ -129,7 +147,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		Config: cfg, Log: log, Tokens: a.Tokens, Audit: a.Audit, Bus: a.Bus, Inbox: a.Inbox, Approvals: a.Approvals,
 		Tasks: a.Tasks, Providers: a.Providers, Workspace: a.Workspace, Monitor: a.Monitor, Usage: a.Usage,
 		Commands: a.Commands, Tmux: a.Tmux, WebFS: opt.WebFS, Version: opt.Version, StartedAt: a.StartedAt,
-		AckStore: a.storeAck, Power: a.Power,
+		AckStore: a.storeAck, Power: a.Power, Push: a.WebPush, PushSubs: a.PushSubs,
 	})
 	return a, nil
 }
@@ -197,7 +215,14 @@ func (a *App) Serve(ctx context.Context) error {
 	}
 	if a.Alerts != nil {
 		run(a.Alerts.Run)
-		a.Log.Info("push webhook enabled: attention events are sent to notifications.webhook_url")
+		switch {
+		case a.WebPush != nil && a.Cfg.Notifications.WebhookURL != "":
+			a.Log.Info("alerts: web push enabled; notifications.webhook_url is used when push reaches no device")
+		case a.WebPush != nil:
+			a.Log.Info("alerts: web push enabled")
+		default:
+			a.Log.Info("push webhook enabled: attention events are sent to notifications.webhook_url")
+		}
 	}
 	run(func(ctx context.Context) {
 		t := time.NewTicker(6 * time.Hour)

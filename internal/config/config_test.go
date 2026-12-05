@@ -41,6 +41,11 @@ func TestRemoteExposureRules(t *testing.T) {
 		{"app url with fragment", "notifications: {app_url: 'https://host/#tab=inbox'}", "app_url"},
 		{"app url with query", "notifications: {app_url: 'https://host?x=1'}", "app_url"},
 		{"app url with credentials", "notifications: {app_url: 'https://u:p@host'}", "app_url"},
+		{"push without subject", "notifications: {web_push: {enabled: true}}", "web_push.enabled"},
+		{"push subject from app url", "notifications: {app_url: 'https://host.ts.net', web_push: {enabled: true}}", ""},
+		{"push mailto subject", "notifications: {web_push: {enabled: true, subject: 'mailto:me@example.com'}}", ""},
+		{"push http subject", "notifications: {web_push: {enabled: true, subject: 'http://host'}}", "web_push.subject"},
+		{"push bad mailto", "notifications: {web_push: {subject: 'mailto:nobody'}}", "web_push.subject"},
 		{"codex approval policy", "agents: {codex_approval_policy: on-request}", ""},
 		{"codex approval policy removed in codex", "agents: {codex_approval_policy: untrusted}", "codex_approval_policy"},
 	}
@@ -71,5 +76,11 @@ func TestAppURLTrailingSlashTrimmed(t *testing.T) {
 	}
 	if d := Default(); d.Notifications.IncludeExcerpt || d.Notifications.AppURL != "" {
 		t.Fatal("app_url and include_excerpt must be off by default")
+	}
+	if cfg.Notifications.WebPush.Subject != "https://v-agents.tail1.ts.net" {
+		t.Fatalf("push subject = %q, want the app url", cfg.Notifications.WebPush.Subject)
+	}
+	if d := Default(); d.Notifications.WebPush.Enabled || d.Notifications.WebPush.IncludeExcerpt {
+		t.Fatal("web push and its excerpt must be off by default")
 	}
 }
