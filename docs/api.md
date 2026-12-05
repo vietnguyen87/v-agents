@@ -85,7 +85,7 @@ Archive body: `{"remove_worktree": true, "loss_hash": "<loss_hash from GET …/w
 |---|---|---|
 | GET | `/api/v1/events?since=SEQ&task_id=&session_id=&type=a,b` | ascending seq |
 | GET | `/api/v1/notifications?unread=1&type=&severity=&task_id=&since=` | newest first, plus `unread` count. `detail` is the agent's last reply for waiting-for-input items (redacted, at most 4,000 characters); `""` for other and older items |
-| POST | `/api/v1/notifications/{id}/read` · `/api/v1/notifications/read-all` | |
+| POST | `/api/v1/notifications/{id}/read` · `/api/v1/notifications/read-all?task_id=` | read-all returns `{marked}`; with `task_id` only that task's items (the web app sends it when a task is opened). `agent.started` items are stored already read |
 | GET | `/api/v1/approvals?status=pending&task_id=` | |
 | POST | `/api/v1/approvals/{id}/approve` · `/reject` | body `{task_id, note?}`; task_id must match |
 

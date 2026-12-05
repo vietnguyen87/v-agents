@@ -137,6 +137,13 @@ of the agent's latest response); D, E and I are built and tested together.
   - Checked on the iPhone 2026-12-05: replied to a waiting Claude task, the new item showed
   Mark done, Cancel changed nothing, OK made the task COMPLETED ("marked done by user",
   `task.complete` from the phone in the audit log).
+- **Inbox unread count follows what the user has seen: done 2026-12-05 (user report).** Reads
+ were per item, so "Open task" cleared only the tapped item, and every task start added an
+ unread `agent.started` item nobody acts on; the count and the iOS badge stayed above 0 until
+ "Read all". Now opening a task marks all of its items read
+ (`POST /api/v1/notifications/read-all?task_id=`), and start items are stored already read.
+ Existing items were not backfilled. Checked on the iPhone: opening a Codex task from Work
+ took the count from 6 to 4 (its two items read together).
 
 ### Stage 3 — worktree lifecycle
 

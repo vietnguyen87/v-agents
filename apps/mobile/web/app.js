@@ -152,6 +152,8 @@ function renderTasks() {
 async function openTask(id) {
   let d;
   try { d = await api(`/api/v1/tasks/${id}`); } catch (e) { toast(e.message, 'error'); return; }
+  // Opening a task counts as reading all of its Inbox items.
+  api(`/api/v1/notifications/read-all?task_id=${encodeURIComponent(id)}`, { method: 'POST' }).then(refreshUnread).catch(() => {});
   const t = d.task;
   const live = d.session && d.session.alive;
   const pending = (d.approvals || []).filter((a) => a.status === 'pending');

@@ -432,7 +432,7 @@ func (s *Server) readNotification(c *gin.Context) {
 }
 
 func (s *Server) readAll(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"marked": s.d.Inbox.MarkAllRead()})
+	c.JSON(http.StatusOK, gin.H{"marked": s.d.Inbox.MarkAllRead(c.Query("task_id"))})
 }
 
 func (s *Server) listApprovals(c *gin.Context) {

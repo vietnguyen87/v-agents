@@ -81,6 +81,11 @@ func (n *Inbox) Hook(tx *gorm.DB, ev storage.Event) error {
 		Severity: ev.Severity, TaskID: ev.TaskID, SessionID: ev.SessionID, ApprovalID: approvalID,
 		Message: ev.Message, Detail: detail, Actions: string(raw), CreatedAt: ev.CreatedAt,
 	}
+	if ev.Type == event.AgentStarted {
+		// The user started the task: keep the entry as history without counting it unread.
+		readAt := ev.CreatedAt
+		rec.ReadAt = &readAt
+	}
 	return tx.Create(&rec).Error
 }
 
@@ -139,8 +144,12 @@ func (n *Inbox) MarkRead(id string) (storage.Notification, error) {
 	return rec, nil
 }
 
-// MarkAllRead marks every unread notification read and returns how many changed.
-func (n *Inbox) MarkAllRead() int64 {
-	res := n.db.Model(&storage.Notification{}).Where("read_at IS NULL").Update("read_at", time.Now().UTC())
-	return res.RowsAffected
+// MarkAllRead marks unread notifications read and returns how many changed. A non-empty
+// taskID limits it to that task's entries (the user opened the task).
+func (n *Inbox) MarkAllRead(taskID string) int64 {
+	q := n.db.Model(&storage.Notification{}).Where("read_at IS NULL")
+	if taskID != "" {
+		q = q.Where("task_id = ?", taskID)
+	}
+	return q.Update("read_at", time.Now().UTC()).RowsAffected
 }

@@ -2,6 +2,7 @@ package notification
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -39,6 +40,42 @@ func inboxActionIDs(t *testing.T, typ, taskID string) []string {
 		ids = append(ids, a.ID)
 	}
 	return ids
+}
+
+// TestInboxReadByTask checks that start entries never count as unread and that
+// opening a task (MarkAllRead with its id) leaves other tasks' entries unread.
+func TestInboxReadByTask(t *testing.T) {
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := NewInbox(db)
+	seq := int64(0)
+	add := func(typ, task string) {
+		seq++
+		ev := storage.Event{Seq: seq, ID: fmt.Sprintf("ev-%d", seq), Type: typ, Source: "test", Severity: "info",
+			TaskID: task, Message: "m", Payload: "{}", CreatedAt: time.Now().UTC()}
+		if err := in.Hook(db, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(event.AgentStarted, "a")
+	add(event.AgentStarted, "b")
+	if n := in.UnreadCount(); n != 0 {
+		t.Fatalf("start entries count as unread: %d", n)
+	}
+	add(event.AgentWaitingInput, "a")
+	add(event.AgentPermission, "a")
+	add(event.AgentWaitingInput, "b")
+	if n := in.MarkAllRead("a"); n != 2 {
+		t.Errorf("MarkAllRead(a) marked %d, want 2", n)
+	}
+	if n := in.UnreadCount(); n != 1 {
+		t.Errorf("after opening task a: unread %d, want 1 (task b)", n)
+	}
+	if n := in.MarkAllRead(""); n != 1 || in.UnreadCount() != 0 {
+		t.Errorf("MarkAllRead(\"\") marked %d, unread %d; want 1 and 0", n, in.UnreadCount())
+	}
 }
 
 // TestInboxMarkDoneAction checks that only a task's waiting-for-input item offers
