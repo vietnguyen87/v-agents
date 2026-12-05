@@ -120,8 +120,8 @@ of the agent's latest response); D, E and I are built and tested together.
   - **iOS shows no notification while the Home Screen app is open** (Send test and an alert
   sent with the app on screen were accepted by Apple and not shown). The in-app toast covers
   that case; Send test says so on iOS.
-  - Not checked separately: delivery over 4G; Turn off on the phone followed by an alert going to
-  Teams (covered by unit tests).
+  - Delivery over 4G checked on the iPhone 2026-12-05 (Wi-Fi off, alert shown). Not checked on
+  the device: Turn off on the phone followed by an alert going to Teams (covered by unit tests).
 - **#U Mark done from the Inbox (added 2026-12-05).** An interactive task stays
  `WAITING_FOR_INPUT` after the agent's turn, even when its hand-off (#Q) says `State: done`
  and the user replied "OK, done": only "Mark done" (`POST /api/v1/tasks/{id}/complete`)
