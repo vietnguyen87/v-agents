@@ -85,3 +85,15 @@ notifications:
   # Off by default. When true, waiting-for-input alerts also carry up to 280 characters of
   # the agent's last reply (secrets masked; other content is not filtered).
   include_excerpt: false
+  # Web Push straight to phones that turned alerts on in the Home Screen app (Connection
+  # profiles → Alerts on this phone). While push reaches a phone, webhook_url is not used:
+  # it becomes the fallback. The Mac must reach *.push.apple.com:443 (iPhone) and
+  # fcm.googleapis.com:443 (Chrome). Payloads are end-to-end encrypted.
+  web_push:
+    enabled: false
+    # VAPID contact the push services see; defaults to app_url (needed when enabled
+    # without app_url). If Apple answers BadJwtToken, use mailto:you@example.com.
+    subject: ""
+    # Off by default: when true, waiting-for-input alerts show the start of the agent's
+    # last reply on the lock screen. include_excerpt above applies to the webhook only.
+    include_excerpt: false

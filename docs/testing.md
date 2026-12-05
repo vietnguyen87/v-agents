@@ -6,17 +6,19 @@ GOTOOLCHAIN=local go test ./...
 ```
 | Suite | Covers |
 |---|---|
-| `internal/config` | localhost default, refusal of 0.0.0.0/public binds, TLS requirement |
+| `internal/config` | localhost default, refusal of 0.0.0.0/public binds, TLS requirement; `web_push` needs a subject (or `app_url`), https or mailto only |
 | `internal/security` | token hash-only storage, rotate/revoke, lockout, redaction, path guard incl. symlink escape |
 | `internal/approval` | delivery once, mismatch/duplicate/expired/orphaned refusals, risk levels |
 | `internal/command` | EN/VI intent table, parameter validation (injection), confirmation binding and single use |
 | `internal/event` | global/per-session ordering, replay after cursor, lagged subscribers |
-| `internal/storage/sqlite` | idempotent migrations, WAL, backup/restore |
+| `internal/notification` | Web Push (no network, fake push services): RFC 8291 test vector and size limits; VAPID JWT verifies and is reused for an hour; fan-out where one stuck device does not delay the others (15 s deadline); result classes (404/410/`VapidPkHashMismatch` delete, 429/5xx/network retry, `Retry-After`, other 4xx kept as last error); no redirects, endpoint never in an error; endpoint allowlist; Teams only when no phone accepted the alert; excerpt only when enabled and cut to fit; subscription store: prune of revoked tokens and other keys, 10-per-token cap, endpoint takeover, test sends once, VAPID key created once |
+| `internal/storage/sqlite` | idempotent migrations, WAL, backup/restore; migration `0005` upgrades an existing database and cascades on token delete |
 | `internal/agent/claude` | hook registration, permission mode untouched, resume/headless argv, usage parsing, hook output format |
 | `internal/agent/codex` | per-event `-c hooks.<Event>` overrides and TOML quoting, launch argv order |
 | `internal/session` | resize with/without attached clients, raw-log cleaning (all escape forms, cursor-positioned text), captured screen survives cleaning |
 | `internal/task` | lifecycle transition table; diff base resolution (recorded base, branch-start and HEAD fallbacks, missing base); launch copies `.worktreeinclude` files and keeps the worktree on failure; copy warnings are capped and redacted |
-| `internal/api` | archive body and 409 with preview; worktree preview and removal endpoints |
+| `internal/api` | archive body and 409 with preview; worktree preview and removal endpoints; push routes: body validation (allowlist, P-256 point, 16-byte auth, `key_changed`), `push_disabled`, status/delete/test only for the caller's own rows, endpoint canonicalised; `/sw.js` served from the root with `no-cache` |
+| `internal/app` | enabling Web Push alone builds the sender and the alert loop; the VAPID key survives a restart |
 | `internal/workspace` | task diff on temp repos: commits, uncommitted and untracked files, filter drivers not run, literal pathspecs, symlinks not followed, unchanged paths refused, branch-start reflog; `.worktreeinclude` copy (ignored literal paths only, no overwrite, cap copies nothing, linked list refused); worktree removal (clean branch deleted, blockers, reset-away commits, ignored-file losses, location, prune and restore) |
 | `tests` (E2E) | builds `hostd`, runs `--self-test` and `--screenshot` against real tmux + git with the mock agent |
 
@@ -35,6 +37,9 @@ over HTTP/WebSocket:
 10. **worktree_lifecycle** — the sandbox repo ignores `.env` and `plans/` through `core.excludesFile`, and `.worktreeinclude` lists `.env`. A worktree task gets `.env`; a clean archive removes the worktree and its empty branch; a task that writes `plans/r.md` keeps its worktree on archive, with a `worktree.warning` Inbox item naming `plans/`; a stale `loss_hash` → 409; the confirmed hash → removed; resume recreates the worktree at the same path with `.env`; an untracked file is a blocker: removal → 409, archive keeps it
 11. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
 12. **hud** — host status/resources served; Work tab rendered
+
+The self-test does not cover Web Push: no step subscribes a device or sends a push. Push is
+covered by the unit tests above (no network) and by the manual checks below.
 
 The mock agent (`internal/agent/mock`) is a real process using the same hook protocol as
 Claude Code, but it never contacts an AI service. Its `write_files` scenario writes the files
@@ -86,6 +91,33 @@ task started by your own hostd asks for "Hooks need review" once more.
   suite, but it has not been driven in a real phone browser by an automated test.
 - Native SSH client flows (key auth, fingerprint prompt) are those of your SSH app; hostd only
   reports the fingerprints and the attach command.
+
+## Web Push checks
+`hostd notify-test` checks only the Teams webhook. Push is checked with **Send test** in the
+app (see [install](install.md#phone-alerts-optional)), which reports the push service's answer.
+
+Desktop Chrome (2026-12-05, headed, real FCM, two hostd instances, throwaway browser profiles):
+subscribe, Send test, Turn off; deleting the owner profile; the "no longer exists" card and
+Move alerts here; a declined permission prompt leaves the old subscription; a stored tap link opens the Inbox at the
+task on a page load (a navigation, not an OS cold start) and when a hidden page becomes visible;
+an unreachable host shows the "go to" card; a double tap on each button sends one request; a
+forced service worker registration failure shows the error card. Not run: a real HTTP 404 for
+`/sw.js`, an OS-level notification click, and every iOS-only path (Home Screen install,
+standalone mode, the Settings denied text).
+
+Device checklist on the iPhone (pending; the record is in the [roadmap](project-roadmap.md), item T):
+1. Enable on the host, build, `deploy/launchd-agent.sh install`; back up the database first.
+   Migration `0005` applies on start.
+2. Home Screen app: Turn on, then Send test. If Apple rejects the subject (`BadJwtToken`), set
+   `notifications.web_push.subject: mailto:…`, restart, and retry.
+3. Real alerts with the app closed and the phone locked, on Wi-Fi and then 4G: waiting for input,
+   completed.
+4. Tap an alert from a cold start: the Inbox opens at that task.
+5. Two alerts for one task: one notification, and the second still sounds.
+6. Badge count; opening the app updates it.
+7. Teams receives nothing while push works. Turn alerts off on the phone: the next alert goes to
+   Teams.
+8. Throwaway token: subscribe a second browser with a temporary token, revoke it; no pushes arrive.
 
 ## Manual end-to-end checklist
 1. Start hostd, open the web app, paste the bootstrap token → connection dot turns green.

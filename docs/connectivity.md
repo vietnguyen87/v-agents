@@ -106,15 +106,19 @@ authentication and run the attach command shown under *SSH attach*, e.g.
 fingerprint shown there on first connection. Detach with Ctrl+B then D; the agent keeps running.
 
 ## Background limits on phones
-Phones suspend background web pages and close their WebSockets. Alerts are delivered only
+Phones suspend background web pages and close their WebSockets. In-app updates arrive only
 while the app is open; when you return, it reconnects and fetches everything missed from its
-saved cursor. hostd runs no push service (APNs/FCM) of its own.
+saved cursor.
 
-To be alerted while the app is closed, set `notifications.webhook_url` and let a chat app
-you already have on the phone deliver the alert (see below). This tells you an agent is
-waiting; acting on it still needs one of the routes above to reach hostd.
+To be alerted while the app is closed, turn on Web Push (see
+[install.md → Phone alerts](install.md#phone-alerts-optional)): hostd sends end-to-end
+encrypted alerts through Apple's or Google's push service, which needs only outbound
+access from the Mac, not a route from the internet to hostd. A chat webhook (below) is the
+fallback, used only when push reached no phone. Either way, acting on an alert still needs
+one of the routes above to reach hostd.
 
 ## Alerts through a chat webhook (optional)
+With Web Push on, this webhook is used only for an alert that reached no phone.
 hostd POSTs a small JSON message to one https URL when an agent needs approval or input,
 completes or fails. Only the task title, a short text for the kind of event and ids leave the
 computer. Commands and paths never do; agent output does only with `include_excerpt` (below).

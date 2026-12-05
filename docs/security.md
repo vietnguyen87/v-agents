@@ -96,9 +96,10 @@ account can do anything you can. Treat tokens like SSH keys.
 - Logs pass through a redacting handler (tokens, bearer headers, API keys, private keys,
   sensitive attribute names). Command history and audit details are redacted too.
 - `audit_logs` records auth failures, token changes, task transitions, terminal input and
-  quick replies (sizes, not content), commands, and approval decisions. Worktree copies,
-  archive and removal outcomes, and restores are recorded without file names (counts, outcomes,
-  branch names). View with `GET /api/v1/audit`.
+  quick replies (sizes, not content), commands, approval decisions, and Web Push subscription
+  changes and test sends (the push service's host name only, never the endpoint). Worktree
+  copies, archive and removal outcomes, and restores are recorded without file names (counts,
+  outcomes, branch names). View with `GET /api/v1/audit`.
 - The agent's last reply is kept when a task starts waiting for input: redacted, at most
   4,000 characters, stored with the event and the Inbox entry. It is therefore in the
   database and in `hostd backup` copies. Redaction only removes known secret shapes, not
@@ -110,8 +111,8 @@ account can do anything you can. Treat tokens like SSH keys.
   the connection test reports it and you should ask IT.
 - No source code or telemetry is sent anywhere by hostd. Agents talk only to their own
   provider (e.g. Anthropic for Claude Code) under your existing authorisation.
-- The one outbound connection hostd can make is opt-in: with `notifications.webhook_url`
-  set, it posts the task title, a short text for the kind of event (for approvals, the tool
+- Outbound alerts are opt-in. Web Push (below) goes to the phones' push services. With
+  `notifications.webhook_url` set, hostd also posts the task title, a short text for the kind of event (for approvals, the tool
   name) and ids to that https URL. With `notifications.app_url` set, each alert also carries
   a link to the task's Inbox item, made of ids only; the link does reveal the app's host name
   (e.g. the Tailscale machine and tailnet name) to the destination. Commands, paths and approval targets
@@ -120,6 +121,59 @@ account can do anything you can. Treat tokens like SSH keys.
   not filtered) go to the destination. The URL is a credential for the destination: it must
   be https, is never logged, and the config file holding it should be mode 0600. Task titles are text you wrote; do not put
   confidential details in them if the destination is not allowed to see them.
+
+## Web Push (phone alerts)
+Web Push is a second opt-in outbound destination, off by default (`notifications.web_push.enabled`).
+hostd posts each alert to the push service of every phone that turned alerts on: Apple for iOS
+Safari and the Home Screen app, Google (`fcm.googleapis.com`) for Chrome, and Mozilla and
+Microsoft for their browsers. The Teams webhook is used only for an alert that no phone received.
+
+### What the push services can see
+| Visible to the push service | Not visible to it |
+|---|---|
+| Size, send time, TTL and urgency of each message | The task title, status text and any excerpt: the payload is encrypted (RFC 8291, aes128gcm) |
+| Topic: the task id (32 hex digits), so queued alerts for one task collapse | Commands, paths, approval details, client tokens |
+| The VAPID public key | The VAPID private key |
+| The VAPID subject: `notifications.web_push.subject`, which defaults to `notifications.app_url` | |
+| The phone's subscription endpoint (the device's own push address) | |
+
+With the default subject, the push services learn the app's host name (e.g. the Tailscale
+machine and tailnet name). To send an address instead, set `notifications.web_push.subject`
+to `mailto:…`.
+
+### Endpoints
+- Accepted only as `https://` on port 443, on a known push host (`*.push.apple.com`,
+  `*.push.services.mozilla.com`, `*.notify.windows.com`, `fcm.googleapis.com`), with no IP
+  literal and no user name. Subscribe and test refuse anything else. Status and unsubscribe
+  skip this check, because they only read or delete the caller's own rows.
+- hostd never follows a redirect from a push service.
+- An endpoint is a capability URL: anyone who holds it can send to that phone. It is stored in
+  the database and never returned by the API (status returns only `subscribed`, delivery times
+  and the last error), never logged, and removed from error messages.
+
+### Subscriptions and tokens
+- Each subscription belongs to the client token that registered it. Revoking a token, or
+  rotating it (rotation revokes the old token), makes its subscriptions unusable: they are
+  deleted before the next send, so pushes stop at once.
+- A token keeps at most 10 subscriptions; the oldest is dropped.
+- Subscriptions made with another VAPID key are deleted (at startup and before each send). A
+  push service answering 404, 410 or `VapidPkHashMismatch` also deletes its row.
+
+### VAPID key
+- The VAPID private key (ES256) is stored in the database, in `application_settings` under
+  `push.vapid_private_key`. It is created on first start with push enabled.
+- `hostd backup` copies it. Protect backups like the database: anyone with the key and an
+  endpoint can send to that phone.
+
+### Lock screen
+- The notification shows the task title and a fixed status text ("Waiting for your input",
+  "Completed", "Needs your approval to use Bash", and so on).
+- The agent's last reply is added only with `notifications.web_push.include_excerpt: true`
+  (off by default). `notifications.include_excerpt` applies to the Teams webhook only.
+- Alerts need the browser's notification permission. The app asks before it subscribes; if the
+  user declines, nothing is subscribed. Without permission a phone shows no alert.
+- Corporate networks: the Mac must reach the push services on port 443. If policy blocks them,
+  alerts fall back to the Teams webhook; ask IT rather than work around the block.
 
 ## Not covered
 Multi-user access, hardware-backed key storage, and protection against a compromised local

@@ -66,8 +66,8 @@ Archive body: `{"remove_worktree": true, "loss_hash": "<loss_hash from GET …/w
   `branch_deleted: true`; otherwise it is kept with `branch_reason`. Tasks without `base_commit`
   keep their branch.
 - A worktree kept for blockers, unconfirmed losses or a git error adds one Inbox item,
-  `worktree.warning` with `kind: worktree_kept`, listing the reasons (redacted). It sends no webhook
-  alert. A worktree kept with `keep_worktree: true` adds no item.
+  `worktree.warning` with `kind: worktree_kept`, listing the reasons (redacted). It sends no alert, to
+  phones or the webhook. A worktree kept with `keep_worktree: true` adds no item.
 - `POST /worktree/remove` and archive are refused with `409` while another start, resume, archive or
   removal is changing the same task's worktree (`worktree is being changed`); retry shortly.
 
@@ -88,6 +88,36 @@ Archive body: `{"remove_worktree": true, "loss_hash": "<loss_hash from GET …/w
 | POST | `/api/v1/notifications/{id}/read` · `/api/v1/notifications/read-all` | |
 | GET | `/api/v1/approvals?status=pending&task_id=` | |
 | POST | `/api/v1/approvals/{id}/approve` · `/reject` | body `{task_id, note?}`; task_id must match |
+
+## Web Push (phone alerts)
+Every route needs a bearer token. The endpoint of a push subscription is a secret, so it travels
+in the JSON body, never in the path or query, and the API never returns it. Only `GET /api/v1/push`
+and the status and unsubscribe routes work while push is off; the others answer `409` with
+`code: push_disabled`. The `409` bodies of the push routes carry a `code` field.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/push` | `{enabled: false}` when `notifications.web_push.enabled` is off. Otherwise `{enabled: true, public_key, key_hash}`: `public_key` is the VAPID public key (base64url) the browser subscribes with; `key_hash` identifies that key in stored subscriptions |
+| POST | `/api/v1/push/status` | body `{endpoint}`. The caller's own row: `{subscribed: true, last_success_at, last_error}`, or `{subscribed: false}`. Works while push is off |
+| POST | `/api/v1/push/subscriptions` | body below. `200 {subscribed: true}`. Creates or updates the caller's row for the endpoint; a token keeps at most 10 rows and the oldest is dropped. `409 code: push_disabled`; `409 code: key_changed` when `application_server_key` is not the current key (the app then asks the user to turn alerts on again); `400` for an invalid body |
+| POST | `/api/v1/push/subscriptions/delete` | body `{endpoint}`. `200 {deleted}` (`true` when a row of the caller's was removed). Works while push is off. POST, because the endpoint is in the body |
+| POST | `/api/v1/push/test` | body `{endpoint}`. Sends one sample alert to the caller's own row, without retries, and waits up to 15 s. `200 {ok, error}`: when `ok` is false, `error` is the push service's answer, e.g. `push service answered HTTP 403 BadJwtToken`. `404` when the endpoint is not the caller's subscription; `409 code: push_disabled` |
+
+Subscribe body:
+```json
+{
+  "endpoint": "https://web.push.apple.com/…",
+  "keys": {"p256dh": "<base64url, 65-byte uncompressed P-256 point>", "auth": "<base64url, 16 bytes>"},
+  "application_server_key": "<public_key from GET /api/v1/push>"
+}
+```
+
+- `endpoint`: `https://` on port 443 with a known push host (see [security](security.md#endpoints)),
+  at most 2,048 characters. The host is lowercased and the default port dropped, so one device is one row.
+- `keys.p256dh` and `keys.auth`: base64url with or without padding.
+- Status, unsubscribe and test read only `endpoint`. Subscribe and test apply the host allowlist;
+  status and unsubscribe do not, so an owner can always look up or remove its own row.
+- Bodies are capped at 8 KB.
 
 ## Commands (Chat)
 | Method | Path | Notes |

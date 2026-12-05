@@ -43,6 +43,50 @@ Issue a separate token per device and revoke any you lose:
 3. The first time Claude runs in a folder it asks whether you trust it. Open the
    **Terminal** tab and answer with ↓ then Enter (the control center never answers this for you).
 
+## Phone alerts (optional)
+Alerts reach the phone while the app is closed, through Web Push. On iPhone this needs iOS
+16.4 or later, and the app must be opened from its Home Screen icon.
+
+1. On the Mac, add this to `~/.personal-ai-workspace/config.yaml` and restart hostd:
+   ```yaml
+   notifications:
+     app_url: https://<machine>.<tailnet>.ts.net   # the address the phone uses; no path
+     web_push:
+       enabled: true
+       # subject: mailto:you@example.com           # only if Apple rejects the default
+       # include_excerpt: false                    # true adds the agent's reply to lock-screen alerts
+   ```
+   Without `app_url`, `web_push.subject` must be set, or hostd refuses to start. Browsers offer
+   push only over https, so open the app through an https address (for example `tailscale serve`).
+2. On the phone, open the app's address in Safari, tap **Share → Add to Home Screen**, then open
+   **Agents** from the Home Screen.
+3. In the app, tap the connection chip to open **Connection profiles**, scroll to
+   **Alerts on this phone**, tap **Turn on** and allow notifications.
+4. Tap **Send test**. The notification should arrive within seconds.
+
+How it works:
+- Push comes first. Each alert goes to every phone that turned alerts on, at the same time. The
+  Teams webhook (`notifications.webhook_url`) is used only when no phone received the alert: push
+  is off, no phone subscribed, or every send failed. Keep the webhook set if you want that fallback.
+- The events are the same as before: approval and permission prompts, waiting for input,
+  completed, failed, and a failed copy of local files into a worktree.
+- The lock screen shows the task title and status. Tapping an alert opens the Inbox at that task.
+- One host per phone. Alerts come from the profile where you turned them on. Other profiles show
+  "Alerts on this phone go to …"; tap **Move alerts here** on the profile you want instead.
+- **Turn off** in the same card stops alerts for this phone. The next alert then goes to the
+  Teams webhook, if one is set.
+
+| Symptom | Fix |
+|---|---|
+| "Add this app to your Home Screen" | Open the app from its Home Screen icon. iOS delivers push only there. |
+| "Notifications are blocked for this app" | iOS Settings → Notifications → Agents → Allow Notifications, then tap **Turn on** again. |
+| Send test shows `BadJwtToken` | Apple rejected the subject. Set `notifications.web_push.subject: mailto:you@example.com`, restart hostd, then tap **Send test** again. |
+| Send test shows another refusal or a timeout | The Mac must reach `*.push.apple.com` on port 443 (and `fcm.googleapis.com` for Chrome). A firewall or VPN policy may block it: ask IT. Until then alerts go to the Teams webhook, if set. |
+| "Alerts need to be turned on again: the host's key changed." | The host's VAPID key is not the one this phone subscribed with, for example after restoring a different database. Tap **Turn on**. |
+| The sheet shows "On" and a last error | The sheet shows the push service's last error. Tap **Send test** for its current answer. |
+| "Alerts on this phone go to …" another profile | Expected: one host per phone. Tap **Move alerts here** on the profile you want. |
+| hostd does not start: "notifications.web_push.enabled needs …" | Set `notifications.app_url` or `notifications.web_push.subject`. |
+
 ## Local files in worktrees
 A task that runs in its own worktree gets a checkout of tracked files only, so gitignored
 local files (instructions, `.env`, local config) are missing there. List the paths to copy in
@@ -67,8 +111,9 @@ AGENTS.md
   nothing is copied.
 - Copying runs when a worktree is created, and again when Resume or Restart recreates a removed
   worktree. A problem never blocks the launch: the task starts, and one Inbox item lists the
-  skipped paths with reasons (redacted, at most 50 lines). It also sends one webhook alert,
-  "Some local files were not copied into the worktree", without paths. The audit log records
+  skipped paths with reasons (redacted, at most 50 lines). It also sends one alert,
+  "Some local files were not copied into the worktree", without paths, to the phones or the
+  Teams webhook (see [Phone alerts](#phone-alerts-optional)). The audit log records
   `worktree.include copied=N bytes=B skipped=S`.
 
 ## Codex CLI (optional)
@@ -122,7 +167,8 @@ it is abandoned.
 ```
 Restore checks the file's integrity and keeps the previous database beside it.
 Backups hold the agent's last reply kept with each waiting-for-input item (redacted, at most
-4,000 characters), so store them like the database itself.
+4,000 characters), and the Web Push private key, so store them like the database itself. After
+a restore with a different key, a phone shows "Alerts need to be turned on again": tap **Turn on**.
 
 ## Uninstall
 Stop hostd, `tmux -L personal-ai-workspace kill-server` (ends managed agents), and delete

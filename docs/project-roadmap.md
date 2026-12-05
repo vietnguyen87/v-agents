@@ -1,6 +1,6 @@
 # Project roadmap
 
-Last updated: 2026-12-03. Status of what exists and a prioritised backlog to pick up later.
+Last updated: 2026-12-05. Status of what exists and a prioritised backlog to pick up later.
 Acceptance status against the spec lives in [product-requirements.md](product-requirements.md);
 this file is the working backlog.
 
@@ -14,7 +14,8 @@ this file is the working backlog.
 | Claude Code adapter: hooks → status, phone approvals, tokens + cost | verified with real Claude Code |
 | Codex CLI adapter: hooks via `-c` → status, phone approvals (interactive only), resume, tokens (headless only) | verified with codex-cli 0.172.0; one-time hook trust ([install](install.md#codex-cli-optional)) |
 | Web app (phone-first), five tabs: Work, Terminal, Resources, Chat (EN/VI commands), Inbox (Approve / Reject / Open terminal) | working, tested |
-| Alerts to a chat webhook while the app is closed ("Waiting for your input", "Needs your approval") | verified with a real Teams flow |
+| Web Push alerts to the phone while the app is closed (#T) | built, tested in desktop Chrome; iPhone check pending |
+| Alerts to a chat webhook ("Waiting for your input", "Needs your approval"), fallback when push reaches no phone | verified with a real Teams flow |
 | Connection profiles: LAN, FortiClient VPN, Tailscale, SSH tunnel | Tailscale (`tailscale serve`) verified from an iPhone on Wi-Fi and 4G; SSH tunnel is the fallback; LAN and FortiClient not tested from a phone |
 
 ## Backlog
@@ -22,7 +23,8 @@ this file is the working backlog.
 Items are grouped by the order to do them in (reviewed 2026-12-02). Numbers 1–11 are the
 original backlog ids, letters A–G were added in that review and H during the phone checks;
 I–M were added on 2026-12-03 after comparing with Orca (see
-[Reference: Orca review](#reference-orca-review-2026-12-03)). All ids stay stable when items
+[Reference: Orca review](#reference-orca-review-2026-12-03)); N–S were added on 2026-12-05
+after a second Orca review ([follow-up](#follow-up-2026-12-05)). All ids stay stable when items
 move. Items 1, 3, 5, 7, B, D, E, H, I, K and C are done; items 10 and 11 are closed.
 
 ### Stage 1 — this week
@@ -106,6 +108,23 @@ of the agent's latest response); D, E and I are built and tested together.
    (embedded files had no cache validator; web files are now sent with `Cache-Control:
    no-cache`), and a link tapped in Teams opens Safari or Teams' browser, not the Home Screen
    app.
+- **#T Web Push alerts to the phone (added 2026-12-05).** Status: built and tested on desktop
+   Chrome with real FCM; iPhone check pending. Alerts go to every subscribed phone through Web
+   Push, and the Teams webhook is used only when no phone got the alert. Set up in
+   [install](install.md#phone-alerts-optional); design and decisions in the
+   [plan](../plans/261205-1613-web-push/plan.md). Open, on the iPhone (Home Screen app, Mac
+   on Wi-Fi, then 4G):
+   1. Send test arrives. If Apple rejects the subject, set `mailto:` and retry.
+   2. Waiting-for-input and completed alerts with the app closed and the phone locked.
+   3. Tap from a cold start opens the Inbox at that task.
+   4. Two alerts for one task: one notification, and the second still sounds.
+   5. Badge count; opening the app updates it.
+   6. Teams gets nothing while push works; after turning alerts off on the phone, the next alert
+      goes to Teams.
+   7. Throwaway token: subscribe a second browser, revoke the token, no pushes arrive.
+   Also to answer on the device: whether iOS honours `renotify` and the tag replacement, whether
+   `openWindow` opens the deep link, and whether WebKit re-subscribes without a tap (the app does
+   not rely on it).
 
 ### Stage 3 — worktree lifecycle
 
@@ -135,8 +154,9 @@ of the agent's latest response); D, E and I are built and tested together.
    - Real check 2026-12-03 on `be-paylater`: the agent wrote an ignored `plans/` report; Archive
      kept the worktree with an Inbox note listing `plans/ — 1 files`; "Remove worktree" after
      confirming removed the folder and the empty `agent/<id>` branch; the main checkout was
-     untouched. **Not yet checked on a real task:** Resume recreating a removed worktree
-     (covered by unit tests and the self-test).
+     untouched. Resume of that task afterwards recreated the worktree on a new `agent/<id>`
+     branch at the task's start commit, copied the 4 included files again and resumed the
+     Claude conversation; Mark done, Remove worktree and Archive then cleaned it up again.
    - **Open, deferred:** a `worktree add` killed by its 2-minute git timeout can leave an
      `agent/<id>` branch the database does not know; a re-launch then fails with "branch already
      exists" until that branch is deleted by hand.
@@ -144,8 +164,29 @@ of the agent's latest response); D, E and I are built and tested together.
      while the task manager's lock is held. Measure on `be-paylater`; revisit if status updates
      stall.
 
-### Stage 4 — review from the phone
+### Stage 4 — choose where a task starts and review it from the phone
 
+- **#Q Structured hand-off when the agent finishes (added 2026-12-05).** `BuildPrompt`
+   (`internal/workspace/workspace.go`) adds category guidance and the worktree note; add one
+   closing instruction: when done, end with what changed (files, commits), the commands run
+   with pass/fail, and what is left or blocked. Item I already shows the agent's last message
+   in the Inbox and the alert, so that message becomes a short report the user can judge from
+   the phone before opening the diff. A few lines plus a prompt test; the agent may still
+   ignore it, so the app must not parse or rely on the format.
+- **#R Choose the starting point of a task (added 2026-12-05).** `CreateWorktree` always
+   branches from the main checkout's `HEAD` (`git worktree add -b agent/<id> <path> HEAD`). When
+   that checkout is on a feature branch (the user's IDE checkout), a hotfix task starts from the
+   feature and its MR carries unrelated commits, which is hard to spot on a phone. Orca uses a
+   per-repo base ref (usually `origin/main`) and a per-worktree "Branch from" picker.
+   - Add a per-repository default base ref in config (e.g. `origin/main`, fetched before the
+     worktree is created) and an optional "Branch from" field when creating a task (branch name
+     or commit). The resolved commit becomes the task's `base_commit`, so the diff (B) and
+     Resume (C) keep working unchanged.
+   - Decide when planning: what to do when the fetch fails (refuse with a clear error, or use
+     the local ref and say so).
+   - Related: with isolation `auto`, the first task of a repo runs in the main checkout itself.
+     Tasks can already pick `worktree`; consider a per-repository default isolation for repos
+     the user also edits in the IDE.
 - **#J Annotate the diff and send it to the agent (added 2026-12-03).** Extends item B: add a
    note to a changed line or file in the task's Changes section, then send all notes as one
    prompt (`path:line — note`) through `SendInput` to the task's session. Orca has this on
@@ -166,6 +207,8 @@ of the agent's latest response); D, E and I are built and tested together.
    - Item 6 (stale WAITING_FOR_APPROVAL after an expired phone approval when the user then
      denies Codex's own prompt; Codex has no Notification hook to clear it) is mostly resolved
      by re-checking the screen; close it here.
+   - Starting value for N: 5 minutes, the default heartbeat in Orca's orchestration; make it
+     configurable.
 - **#L Plan limits and reset times (added 2026-12-03).** On a Claude Max or ChatGPT plan the
    limit, not the cost, is what stops work. Show % used and time to reset (5-hour and weekly
    windows) for Claude and Codex in the Resources tab, and the reset time in item A's
@@ -173,6 +216,13 @@ of the agent's latest response); D, E and I are built and tested together.
    local agent state", so the data likely exists on the Mac, but the source is not named:
    time-box a spike to find it for each agent. If there is no reliable source, keep only the
    reset time parsed from the rate-limit screen in item A.
+- **#N Choose model and effort per task (added 2026-12-05).** Every task runs the agent's
+   default model today; nothing in `internal/agent`, `internal/task` or the web app sets a
+   model or reasoning effort. Add both as optional fields when creating a task and pass them
+   as launch flags (Claude `--model`; Codex `-m` and `model_reasoning_effort`; confirm the
+   flags against the installed CLI versions first). Simple tasks (tests, renames, docs) then
+   use a lighter model or lower effort and spend less of the plan limit; hard ones get the
+   strongest. Pairs with L: the user sees what is left before choosing.
 
 ### Stage 6 — operations and token safety
 
@@ -212,6 +262,20 @@ of the agent's latest response); D, E and I are built and tested together.
    key/URL or GitLab issue/MR link when creating a task; the title and description are
    pre-filled and the task keeps the link. Orca does this for Jira, GitLab, GitHub and Linear.
    Only when copying ticket text into new tasks becomes a frequent chore.
+- **#O Send MR review comments or a failed pipeline back to the agent (added 2026-12-05).**
+   After an agent opens a GitLab MR, the remaining work is usually reviewer comments or a red
+   pipeline, which the user copies into the task by hand today. One button sends them to the
+   task's session and the task runs again. Needs a GitLab token, so it goes with item 9; only
+   when MRs are handed to agents often.
+- **#P Scheduled prompts (added 2026-12-05).** Run a saved prompt on a schedule (nightly flaky
+   test sweep, weekly dependency update) as a normal task, so results, approvals and alerts
+   use the Inbox and the phone. cron + `claude -p` already covers the bare run; worth it only
+   when such jobs need approvals or a review from the phone.
+- **#S Same task with the other agent (added 2026-12-05; needs R).** A "Duplicate with
+   Claude/Codex" action creates a copy of a task with the same prompt and the same base commit
+   in its own worktree, to compare two independent fixes for a hard bug. Costs twice the plan
+   limit and twice the diffs to review, so it is for hard bugs only. Until then, creating two
+   tasks with the same prompt does the same by hand.
 
 ### Done
 
@@ -249,8 +313,14 @@ of the agent's latest response); D, E and I are built and tested together.
   with "No such file or directory" (seen in Codex logs on 2026-12-01).
 
 ## Suggested order
-I + D + E → K + C → J → A + L → rest of G → 4 → F → spike for 2. Do 9 and M only if GitLab or
-Jira in the app is wanted.
+Web Push (in progress, [plan](../plans/261205-1613-web-push)) → Q → R → J → N + L → A → rest of
+G → 4 → F → spike for 2. Do S, O, P, M and 9 only when the need shows up (O, M and 9 need
+GitLab or Jira in the app).
+
+Changes on 2026-12-05 (second Orca review): structured hand-off (Q) first because it is a few
+lines and makes every phone alert more useful; choosing the starting point (R) next because
+branching from the IDE checkout's `HEAD` can put unrelated commits into an MR; model/effort
+(N) paired with plan limits (L); S, O and P added as conditional.
 
 Changes on 2026-12-03 (after the Orca review): the phone reply loop (I, D, E) moved to the
 front because it is used every day; worktree setup (K) joined cleanup (C) because missing
@@ -288,3 +358,33 @@ relay, a browser is enough on the phone; diff notes from the phone once J is don
 **Open:** how Orca's phone app behaves over FortiClient VPN, and whether prompts or terminal
 output pass through Orca Relay (its telemetry page only says payloads are encrypted and
 metadata is processed).
+
+### Follow-up (2026-12-05)
+
+Second pass over Orca's six feature groups (Agents & sessions, Diff review & Git, Browser &
+Design Mode, CLI/MCP & automations, Orchestration, Bots & Mobile), using a summary the user
+kept in [orca-summary.md](orca-summary.md). Checked against Orca's docs on 2026-12-05:
+
+- Orca launches every supported agent with its full-autonomy flag by default (Claude
+  `--dangerously-skip-permissions`, Codex `--dangerously-bypass-approvals-and-sandbox`), on the
+  view that "the worktree itself is the sandbox"; launch arguments can be changed in Settings →
+  Agents. This app keeps the user's own permission settings (`claude_permission_mode: default`,
+  `codex_approval_policy: ""`) and sends approvals to the phone. **Keep this difference**: a
+  worktree separates files, not credentials, network or the rest of the disk.
+- Orchestration is experimental, and its panel and switch are "temporarily unavailable".
+- The mobile companion is in beta.
+- Each repo has a base ref (usually `origin/main`); each worktree picks a start-from ref
+  (base ref, another branch, a commit, or a remote branch).
+
+**Taken:** structured hand-off (Q), starting point per task (R), same task with the other agent
+(S), model/effort per task (N), MR comments and failed pipelines back to the agent (O),
+scheduled prompts (P), and a 5-minute starting value for stalled-task detection (A).
+
+**Not taken, added to the list above:** Design Mode (frontend only), line/hunk staging and
+conflict resolution (desktop work the IDE already does), MCP scoped per workspace (each repo
+already has its own agent config). Some Orca bot integrations run through Orca Cloud, one more
+reason to skip bots.
+
+**Note for parallel tasks:** item K copies the same `.env` into every worktree, so parallel
+tasks share databases, Redis, Kafka consumer groups and ports. Nothing in the app isolates
+them; separate these per task when running integration tests in parallel.

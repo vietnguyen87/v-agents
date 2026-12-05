@@ -34,7 +34,8 @@ open http://127.0.0.1:8080
 | Event bus, WebSocket replay/reconnect/ack, Inbox | working, tested |
 | Chat commands (English + Vietnamese), validation, confirmations | working, tested |
 | Resource monitor with thresholds (shown in the Resources tab, not sent to the Inbox or chat), usage tracker | working, tested |
-| Alerts to a chat webhook while the app is closed (e.g. Teams) | working, tested; verified with a real Teams flow via `hostd notify-test` |
+| Web Push alerts to the phone while the app is closed (`notifications.web_push`) | working, tested in desktop Chrome with a real push service; iPhone check pending |
+| Alerts to a chat webhook (e.g. Teams), the fallback when push reaches no phone | working, tested; verified with a real Teams flow via `hostd notify-test` |
 | Mobile client | **phone-first web app** (Flutter SDK was not available; see below) |
 
 See [docs/product-requirements.md](docs/product-requirements.md) for the full status against the

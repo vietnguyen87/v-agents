@@ -36,7 +36,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 | `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser |
 | `approval` | Permission Manager: requests, validation, delivery to waiting provider hooks |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
-| `notification` | Inbox derived from important events; optional outbound webhook for alerts |
+| `notification` | Inbox derived from important events; the alert loop (`alerts.go`): Web Push to subscribed phones (`webpush*.go`, `subscriptions.go`), Teams webhook as fallback (`webhook.go`) |
 | `resource` | Resource Monitor: CPU/memory/disk/load, thresholds, history |
 | `usage` | Usage Tracker: provider-reported tokens/cost only |
 | `power` | Keeps the Mac awake (`caffeinate`) while tasks are active |
@@ -144,30 +144,84 @@ QUEUED tasks start when slots are free. Nothing is re-run automatically.
 notification in one transaction, then fans out to subscribers. Slow subscribers are marked
 lagged and catch up from the database. See [api.md](api.md#websocket) for the protocol.
 
+## Alerts and Web Push
+
+`notification.Alerts` is the one loop that turns attention events into outbound alerts. It
+reads the bus as a subscriber (never inside the event transaction) and handles only the types
+in `pushTypes`: approval and permission prompts, waiting for input, completed, failed, and a
+failed copy of local files into a worktree.
+
+```text
+event.Bus ── Alerts (one event at a time, in order)
+               │  Compose: task title + fixed text; excerpt only where enabled
+               ▼
+           WebPush.Deliver ── one goroutine per subscribed phone; one 15 s deadline per event
+               │  a phone accepted it? yes → done
+               ▼  no (push off, no subscription, or every send failed)
+           Webhook.Send ── Teams webhook, only when notifications.webhook_url is set
+```
+
+- Push first, Teams only as the fallback. Either destination may be off.
+- The cursor is fixed when the loop is built: events already stored at startup are not alerted
+  again after a restart. A subscriber that falls behind is replaced, and the gap is replayed from
+  the database by cursor.
+- Per send: TTL and urgency by kind. Approval and permission prompts: 300 s, high. Waiting for
+  input: 3,600 s, high. Completed, failed and warnings: 21,600 s, normal. `Topic` is the task id
+  without dashes (32 hex), so queued alerts for one task collapse.
+- Retries: 429, 5xx and network errors are retried after 2 s and 10 s, or after `Retry-After`
+  when it fits in the deadline. 404, 410 and `VapidPkHashMismatch` delete the subscription; other
+  answers are kept as its `last_error`.
+- Payload: JSON of at most 3,800 bytes before encryption (RFC 8291, aes128gcm, one record). The
+  excerpt is cut first, then the title. Signing is RFC 8292 (ES256); the JWT `exp` is 12 h and a
+  token is reused for an hour per push service origin.
+
+### Subscription storage
+- Table `push_subscriptions` (`migrations/0005_push_subscriptions.sql`): one row per device,
+  owned by a client token (`token_id`, deleted with the token), `endpoint` unique, the device's
+  keys, `key_hash` of the VAPID key it was made with, and the last delivery result.
+- The VAPID private key is stored as PEM in `application_settings` under `push.vapid_private_key`.
+  It is created on first start with push enabled.
+- `SubscriptionStore.Prune` deletes rows with another `key_hash`, or whose token is revoked or
+  missing. It runs at startup and before every send. A token keeps at most 10 rows; registering an
+  eleventh drops the oldest.
+
+### Service worker and phone app
+- `apps/mobile/web/sw.js` (served at `/sw.js`): every `push` event shows a notification, because
+  iOS revokes permission after a push that shows nothing. The tag is the task id with `renotify`
+  on, so a newer alert for a task replaces the old one and still sounds. The app badge is set from
+  the payload. The worker has no fetch handler and caches nothing.
+- A tap stores its link in the Cache Storage `pending-link`, focuses an open window and posts the
+  link to it, or opens the app. The page reads the stored link on start and when it becomes
+  visible. Only `/` and `#tab=inbox&task=<id>` links are accepted.
+- The "web push" section of `apps/mobile/web/app.js` keeps one subscription per connection profile
+  (`pushProfileId`, so one host per phone), and re-registers a subscription the host has lost.
+
 ## Data
 
 SQLite at `~/.personal-ai-workspace/data/workspace.db` (0600, WAL, busy timeout 5 s,
 foreign keys, one writer connection). Tables: tasks, agent_sessions, repositories, events,
 notifications, approval_requests, command_history, host_metrics, agent_usage,
-application_settings, audit_logs, client_tokens, schema_migrations. Migrations are embedded
+application_settings, audit_logs, client_tokens, push_subscriptions, schema_migrations. Migrations are embedded
 SQL files in `migrations/`, applied in order once. `tasks.base_commit` was added by
 migration `0002_task_base_commit.sql`; tasks recorded before it keep an empty value.
 `tasks.worktree_removed_at` was added by `0004_task_worktree_removed.sql` (null while the worktree
-is present).
+is present). `push_subscriptions` was added by `0005_push_subscriptions.sql`.
 
 ## Extension points
 
 `agent.Provider` (new agents), `command.Command` (new tools, e.g. GitLab), `event.Hook`
-(Inbox entries), `resource.Counter`. `notification.Webhook` forwards attention events to an
-optional outbound webhook: it reads the bus as a subscriber (never inside the event
-transaction) and replays from its cursor when it falls behind. Multi-host, cloud sync,
-PostgreSQL and a push service of hostd's own are intentionally not implemented.
+(Inbox entries), `resource.Counter`. Outbound alerts are added as destinations of the alert loop
+(see [Alerts and Web Push](#alerts-and-web-push)); `notification.Webhook` is the Teams fallback,
+called by that loop. Multi-host, cloud sync, PostgreSQL and a push relay of hostd's own are
+intentionally not implemented: Web Push goes straight from hostd to the browser's push service.
 
 ## Known limitations
 
-- Mobile browsers suspend background tabs: real-time alerts arrive only while the app is
-  open; missed events are fetched on return. With `notifications.webhook_url` set, a chat
-  app can alert the phone instead (see [connectivity.md](connectivity.md)).
+- Without Web Push, mobile browsers suspend background tabs: alerts arrive only while the app is
+  open; missed events are fetched on return. With Web Push on, a subscribed phone gets alerts while
+  the app is closed (on iPhone, only from the Home Screen app; see
+  [install](install.md#phone-alerts-optional)). With `notifications.webhook_url` set, a chat app
+  can alert the phone instead (see [connectivity.md](connectivity.md)).
 - Token usage for interactive Claude sessions comes from the transcript path reported by
   hooks and is held in memory; if the daemon restarts mid-session, usage for that session
   is not collected. Cost is reported only by headless runs.
