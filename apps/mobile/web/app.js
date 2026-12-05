@@ -650,6 +650,8 @@ async function sendReply(f) {
 function setUnread(n) {
   S.unread = n; const b = $('#inboxBadge');
   b.textContent = n > 99 ? '99+' : n; b.classList.toggle('hidden', !n);
+  // Home Screen icon badge; a push sets it while the app is closed.
+  if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
 }
 async function decide(id, taskId, approve) {
   try {
@@ -696,10 +698,7 @@ function onEvent(ev, ws, p) {
   store.set(cursorKey(p), ev.seq);
   ws.send(JSON.stringify({ type: 'ack', seq: ev.seq }));
   const live = Date.now() - new Date(ev.created_at).getTime() < 60000;
-  if (live && (ev.severity !== 'info' || ['agent.completed', 'agent.waiting_for_input'].includes(ev.type))) {
-    toast(ev.message, ev.severity);
-    if (document.hidden && 'Notification' in window && Notification.permission === 'granted') new Notification('Agent Control Center', { body: ev.message });
-  }
+  if (live && (ev.severity !== 'info' || ['agent.completed', 'agent.waiting_for_input'].includes(ev.type))) toast(ev.message, ev.severity);
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
     refreshUnread();
@@ -711,6 +710,219 @@ function onEvent(ev, ws, p) {
   }, 300);
 }
 async function refreshUnread() { try { setUnread((await api('/api/v1/notifications?unread=1&limit=1')).unread); } catch { /* offline */ } }
+
+// ---------------------------------------------------------------- web push
+// Alerts reach the phone while the app is closed through Web Push. A web app origin has
+// one push subscription, so alerts come from one host: the profile they were turned on
+// from (pushProfileId). iOS only asks for permission from a tap, so the host's key and the
+// worker registration are fetched when the sheet opens and the tap goes straight to
+// requestPermission/subscribe.
+const TASK_LINK = /^\/#tab=inbox&task=[0-9a-f-]{36}$/;
+const PENDING_LINK = '/__pending-link';
+const pushSupported = () => window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64url = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const pushProfile = () => profiles().find((p) => p.id === store.get('pushProfileId'));
+const subBody = (sub, key) => { const j = sub.toJSON(); return { endpoint: j.endpoint, keys: j.keys, application_server_key: key }; };
+const forgetPush = () => { localStorage.removeItem('pushProfileId'); localStorage.removeItem('pushServerKey'); };
+const isAlertLink = (u) => u === '/' || TASK_LINK.test(u || '');
+let swReady = null; // resolves to the active registration; rejects when the worker cannot register
+
+function registerWorker() {
+  if (!swReady) {
+    swReady = navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready);
+    swReady.catch(() => {}); // reported when the sheet asks for it
+  }
+  return swReady;
+}
+async function currentSub() {
+  const reg = await navigator.serviceWorker.getRegistration('/');
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+// subKey is the host key a subscription was made with: the browser's own record when it
+// exposes one, else the key remembered at subscribe time. The host prunes rows of other
+// keys, so its status alone cannot reveal a key change.
+function subKey(sub) {
+  const k = sub.options && sub.options.applicationServerKey;
+  return k ? b64url(k) : store.get('pushServerKey', '');
+}
+// pushSync checks an existing subscription against its host and registers it again when
+// the host lost it. Returns 'on' (with status), 'stale' (made with another key) or 'disabled'.
+async function pushSync(sub, profile) {
+  const info = await api('/api/v1/push', {}, profile);
+  if (!info.enabled) return { kind: 'disabled', info };
+  if (subKey(sub) !== info.public_key) return { kind: 'stale', info };
+  let status = await api('/api/v1/push/status', { method: 'POST', body: { endpoint: sub.endpoint } }, profile);
+  if (!status.subscribed) {
+    try {
+      await api('/api/v1/push/subscriptions', { method: 'POST', body: subBody(sub, info.public_key) }, profile);
+      status = { subscribed: true };
+    } catch (e) {
+      if (e.data && e.data.code === 'key_changed') return { kind: 'stale', info };
+      throw e;
+    }
+  }
+  return { kind: 'on', info, status };
+}
+// pushState decides what the sheet shows for the active profile.
+async function pushState() {
+  if (!pushSupported()) return { kind: isIOS() && !isStandalone() ? 'install' : 'unsupported' };
+  let reg;
+  try { reg = await registerWorker(); } catch (e) { return { kind: 'unsupported', error: e.message }; }
+  const act = activeProfile(); const owner = pushProfile();
+  const sub = await reg.pushManager.getSubscription();
+  // A subscription whose profile was deleted (or lost) can only be turned off or moved.
+  if (sub && !owner && store.get('pushProfileId')) {
+    const info = await api('/api/v1/push', {}, act).catch(() => null);
+    return { kind: 'orphan', info, sub, reg };
+  }
+  if (sub && owner && owner.id !== act.id) {
+    // Shown even when this host is offline or too old: the alerts still go to the owner.
+    const info = await api('/api/v1/push', {}, act).catch(() => null);
+    return { kind: 'elsewhere', info, sub, reg, owner };
+  }
+  const info = await api('/api/v1/push', {}, act);
+  if (!info.enabled) return { kind: 'disabled', info, sub, reg };
+  if (Notification.permission === 'denied') return { kind: 'denied', info, sub, reg };
+  if (!sub || !owner) return { kind: 'off', info, sub, reg };
+  return { ...(await pushSync(sub, act)), sub, reg };
+}
+async function renderPush() {
+  const card = () => $('#pushCard');
+  if (!card()) return;
+  // A slower earlier render (e.g. an offline profile) must not overwrite a newer one.
+  const seq = (renderPush.seq = (renderPush.seq || 0) + 1); const pid = activeProfile().id;
+  let st;
+  try { st = await pushState(); } catch (e) { st = { kind: 'error', error: e.status === 404 ? 'This host’s hostd is too old for alerts on the phone: update it.' : e.message }; }
+  if (seq !== renderPush.seq || pid !== activeProfile().id || !card()) return;
+  S.push = st;
+  const btn = (act, label, cls = '') => `<button class="btn small ${cls}" data-act="${act}">${label}</button>`;
+  const canMove = st.info && st.info.enabled;
+  const lock = '<p class="meta">The lock screen shows the task title and its status (the agent’s reply only if the host enables it).</p>';
+  const denied = isIOS()
+    ? 'Notifications are blocked for this app. On iPhone: Settings → Notifications → Agents → Allow Notifications, then come back here.'
+    : 'Notifications are blocked for this site: allow them in the browser’s site settings, then come back here.';
+  const body = {
+    install: '<p class="meta">Add this app to your Home Screen (Share → Add to Home Screen) and open it from there to get alerts while it is closed.</p>',
+    unsupported: `<p class="meta">This browser cannot receive alerts while the app is closed (it needs HTTPS and Web Push support).${st.error ? ` ${esc(st.error)}` : ''}</p>`,
+    disabled: '<p class="meta">Alerts are turned off on this host: set <code>notifications.web_push.enabled: true</code> in hostd’s config.</p>',
+    denied: `<p class="meta bad">${denied}</p>`,
+    elsewhere: `<p class="meta">Alerts on this phone go to <b>${esc(st.owner && st.owner.name)}</b>.</p>
+      ${canMove ? `<div class="actions">${btn('pushon', 'Move alerts here')}</div>` : ''}`,
+    orphan: `<p class="meta bad">Alerts on this phone still come from a profile that no longer exists.</p>
+      <div class="actions">${canMove ? btn('pushon', 'Move alerts here') : ''}${btn('pushoff', 'Turn off', 'danger')}</div>`,
+    off: `<p class="meta">Get alerts when an agent needs you or finishes, even with the app closed.</p>${lock}<div class="actions">${btn('pushon', 'Turn on', 'primary')}</div>`,
+    stale: `<p class="meta bad">Alerts need to be turned on again: the host’s key changed.</p><div class="actions">${btn('pushon', 'Turn on', 'primary')}</div>`,
+    on: `<p class="meta"><span class="good">On</span> · last delivery ${ago(st.status && st.status.last_success_at)}</p>
+      ${st.status && st.status.last_error ? `<p class="meta bad">Last error: ${esc(st.status.last_error)}</p>` : ''}
+      <div class="actions">${btn('pushtest', 'Send test')}${btn('pushoff', 'Turn off', 'danger')}</div>`,
+    error: `<p class="meta bad">${esc(st.error)}</p>`,
+  }[st.kind];
+  card().innerHTML = `<b>Alerts on this phone</b>${body}`;
+}
+// pushOn runs from a tap. The permission prompt comes first and nothing reaches the host
+// before subscribe (iOS refuses prompts outside a gesture); a declined prompt leaves the
+// old subscription untouched. It also moves alerts from another or a deleted profile.
+async function pushOn(btn) {
+  const st = S.push; const act = activeProfile();
+  if (!st || !st.reg || !st.info || !st.info.enabled || pushOn.busy) return;
+  // The first subscription in a browser can take many seconds (push service registration).
+  pushOn.busy = true; btn.disabled = true; btn.textContent = 'Turning on…';
+  const key = st.info.public_key; const old = st.sub; const oldOwner = pushProfile() || act;
+  try {
+    if (await Notification.requestPermission() !== 'granted') return;
+    if (old) {
+      await old.unsubscribe().catch(() => {}); // a subscription is bound to one host key
+      forgetPush();
+      api('/api/v1/push/subscriptions/delete', { method: 'POST', body: { endpoint: old.endpoint } }, oldOwner).catch(() => {});
+    }
+    const sub = await st.reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64url(key) });
+    store.set('pushProfileId', act.id); store.set('pushServerKey', key);
+    await api('/api/v1/push/subscriptions', { method: 'POST', body: subBody(sub, key) }, act);
+    toast('Alerts are on for this phone');
+  } catch (e) {
+    toast(e.message || 'Could not turn alerts on', 'error');
+  } finally {
+    pushOn.busy = false; renderPush();
+  }
+}
+// pushOff turns alerts off for this phone, on the profile they belong to. render is false
+// while that profile is being deleted (the sheet is redrawn afterwards).
+async function pushOff(owner = pushProfile() || activeProfile(), render = true) {
+  const sub = pushSupported() ? await currentSub() : null;
+  if (sub) {
+    // The host forgets the device even if it is unreachable now: its next send gets 410.
+    await api('/api/v1/push/subscriptions/delete', { method: 'POST', body: { endpoint: sub.endpoint } }, owner).catch(() => {});
+    await sub.unsubscribe().catch(() => {});
+  }
+  forgetPush();
+  if (sub) toast('Alerts are off for this phone');
+  if (render) renderPush();
+}
+// pushTest keeps its button disabled until the host answers (up to its 15 s send limit).
+async function pushTest(btn) {
+  const sub = S.push && S.push.sub;
+  if (!sub || btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const r = await api('/api/v1/push/test', { method: 'POST', body: { endpoint: sub.endpoint }, timeout: 20 });
+    if (r.ok) toast('Test sent: it should appear in a few seconds'); else toast(`Push service refused it: ${r.error}`, 'error');
+  } catch (e) { toast(e.message, 'error'); }
+  renderPush();
+}
+// pushCheck runs at start: re-registers a subscription the host lost and warns when it
+// was made with another host key.
+async function pushCheck() {
+  const owner = pushProfile();
+  if (!owner) return;
+  try {
+    const sub = await currentSub(); if (!sub) return;
+    const r = await pushSync(sub, owner);
+    if (r.kind === 'stale') toast('Alerts need to be turned on again: open Connection profiles', 'warning');
+  } catch { /* offline: try again next start */ }
+}
+// usePushProfile makes the profile alerts belong to the active one (a tapped alert points
+// at that host's tasks). Returns whether it switched.
+function usePushProfile() {
+  const owner = pushProfile();
+  if (!owner || owner.id === activeProfile().id) return false;
+  store.set('activeProfile', owner.id); S.seen.clear();
+  return true;
+}
+// openAlertLink shows what a tapped alert points at while the app is running.
+function openAlertLink(url) {
+  if (!isAlertLink(url)) return;
+  if (usePushProfile()) connectEvents();
+  closeSheet();
+  if (url === '/') showTab('inbox');
+  else location.hash = url.slice(1); // routed by the hashchange handler like any alert link
+}
+// takePendingLink reads and deletes the link the service worker stored on a tap; old
+// entries (a tap whose message already arrived long ago) are ignored.
+async function takePendingLink() {
+  if (!pushSupported()) return null;
+  try {
+    const c = await caches.open('pending-link');
+    const r = await c.match(PENDING_LINK); if (!r) return null;
+    await c.delete(PENDING_LINK);
+    const { url, at } = await r.json();
+    return Date.now() - at < 5 * 60 * 1000 && isAlertLink(url) ? url : null;
+  } catch { return null; }
+}
+function initPush() {
+  if (!pushSupported()) return;
+  registerWorker();
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data && typeof e.data.open === 'string') { takePendingLink(); openAlertLink(e.data.open); }
+  });
+  // iOS may bring the running app forward without delivering the worker's message.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) takePendingLink().then((u) => { if (u) openAlertLink(u); });
+  });
+  pushCheck();
+}
 
 // ---------------------------------------------------------------- profile UI
 function profilesSheet() {
@@ -727,9 +939,9 @@ function profilesSheet() {
         <button class="btn small" data-act="editprofile" data-id="${p.id}">Edit</button>
         ${ps.length > 1 ? `<button class="btn small danger" data-act="delprofile" data-id="${p.id}">Delete</button>` : ''}
       </div><ul class="diag" id="diag-${p.id}"></ul></div>`).join('')}
-    <div class="actions"><button class="btn primary" data-act="editprofile" data-id="">+ New profile</button>
-    ${'Notification' in window && Notification.permission === 'default' ? '<button class="btn" data-act="notifperm">Enable alerts</button>' : ''}</div>
-    <p class="meta">Alerts arrive only while this app is open and connected. Phones suspend background pages; reopening the app fetches everything you missed.</p>`);
+    <div class="actions"><button class="btn primary" data-act="editprofile" data-id="">+ New profile</button></div>
+    <div class="card push" id="pushCard"><b>Alerts on this phone</b><p class="meta">Checking…</p></div>`);
+  renderPush();
 }
 function editProfile(id) {
   const p = profiles().find((x) => x.id === id) || { id: '', name: '', host: '', type: 'LAN', protocol: 'https', port: '8080', sshPort: 22, sshUser: '', authRef: 'token', tls: 'system trust store', timeout: 8 };
@@ -848,11 +1060,15 @@ document.addEventListener('click', async (e) => {
     case 'testprofile': testProfile(d.id); break;
     case 'editprofile': editProfile(d.id); break;
     case 'delprofile': {
+      // Alerts from this profile's host are turned off first, while its token is still here.
+      if (store.get('pushProfileId') === d.id) await pushOff(profiles().find((x) => x.id === d.id), false);
       const ps = profiles().filter((x) => x.id !== d.id); store.set('profiles', ps); localStorage.removeItem(`token:${d.id}`);
       if (store.get('activeProfile') === d.id) store.set('activeProfile', ps[0].id);
       profilesSheet(); break;
     }
-    case 'notifperm': Notification.requestPermission().then(profilesSheet); break;
+    case 'pushon': pushOn(btn); break;
+    case 'pushoff': pushOff(); break;
+    case 'pushtest': pushTest(btn); break;
     case 'confirm': if (S.chatPending) { const p = S.chatPending; S.chatPending = null; btn.parentElement.remove(); runCommand(p); } break;
     case 'dismiss': S.chatPending = null; btn.parentElement.remove(); chatMsg('bot', 'Cancelled.'); break;
     case 'nav': showTab(d.tab); if (d.tab === 'work' && d.task) openTask(d.task); if (d.tab === 'terminal') loadSessions(d.session); break;
@@ -936,9 +1152,14 @@ window.addEventListener('hashchange', () => {
   if (tab) showTab(tab);
 });
 
-(function boot() {
-  const tab = routeFromHash();
+(async function boot() {
+  // A cold start from a tapped alert: the worker stored the link (iOS may open the app root
+  // instead of it). Switch to the alerts' profile before anything loads, so one Inbox loads.
+  const link = location.hash.includes('token=') ? null : await takePendingLink();
+  if (link) { usePushProfile(); if (link !== '/') history.replaceState(null, '', link); }
+  const tab = routeFromHash() || (link ? 'inbox' : null);
   connectEvents();
   showTab(tab || 'work');
   if (!localStorage.getItem(tokenKey(activeProfile()))) profilesSheet();
+  initPush();
 }());

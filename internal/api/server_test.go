@@ -3,10 +3,13 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/gin-gonic/gin"
+
+	"personal-ai-workspace/apps/mobile"
 )
 
 func TestLoopbackOnlyRejectsRemoteAndProxiedRequests(t *testing.T) {
@@ -49,5 +52,17 @@ func TestWebFilesAreRevalidated(t *testing.T) {
 		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-cache" {
 			t.Errorf("GET %s: %d, Cache-Control %q", p, w.Code, w.Header().Get("Cache-Control"))
 		}
+	}
+}
+
+// TestServiceWorkerIsServedFromTheRoot checks the embedded worker: it must live at /sw.js
+// (scope /), be JavaScript and be revalidated so a rebuilt hostd replaces it.
+func TestServiceWorkerIsServedFromTheRoot(t *testing.T) {
+	h := NewRouter(Deps{WebFS: mobile.FS()})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Type"), "javascript") ||
+		w.Header().Get("Cache-Control") != "no-cache" || !strings.Contains(w.Body.String(), "showNotification") {
+		t.Fatalf("GET /sw.js: %d %q %q", w.Code, w.Header().Get("Content-Type"), w.Header().Get("Cache-Control"))
 	}
 }
