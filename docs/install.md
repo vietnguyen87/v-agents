@@ -62,7 +62,8 @@ Alerts reach the phone while the app is closed, through Web Push. On iPhone this
    **Agents** from the Home Screen.
 3. In the app, tap the connection chip to open **Connection profiles**, scroll to
    **Alerts on this phone**, tap **Turn on** and allow notifications.
-4. Tap **Send test**. The notification should arrive within seconds.
+4. Tap **Send test**, then go to the Home Screen or lock the phone: iOS shows no notification
+   while the app is open (the app shows its own message instead). It should arrive within seconds.
 
 How it works:
 - Push comes first. Each alert goes to every phone that turned alerts on, at the same time. The
@@ -83,6 +84,7 @@ How it works:
 | Send test shows `BadJwtToken` | Apple rejected the subject. Set `notifications.web_push.subject: mailto:you@example.com`, restart hostd, then tap **Send test** again. |
 | Send test shows another refusal or a timeout | The Mac must reach `*.push.apple.com` on port 443 (and `fcm.googleapis.com` for Chrome). A firewall or VPN policy may block it: ask IT. Until then alerts go to the Teams webhook, if set. |
 | "Alerts need to be turned on again: the host's key changed." | The host's VAPID key is not the one this phone subscribed with, for example after restoring a different database. Tap **Turn on**. |
+| Send test says "Test sent" but nothing appears | Leave the app: iOS hides notifications from a Home Screen app while it is open. |
 | The sheet shows "On" and a last error | The sheet shows the push service's last error. Tap **Send test** for its current answer. |
 | "Alerts on this phone go to …" another profile | Expected: one host per phone. Tap **Move alerts here** on the profile you want. |
 | hostd does not start: "notifications.web_push.enabled needs …" | Set `notifications.app_url` or `notifications.web_push.subject`. |

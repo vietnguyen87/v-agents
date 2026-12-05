@@ -14,7 +14,7 @@ this file is the working backlog.
 | Claude Code adapter: hooks → status, phone approvals, tokens + cost | verified with real Claude Code |
 | Codex CLI adapter: hooks via `-c` → status, phone approvals (interactive only), resume, tokens (headless only) | verified with codex-cli 0.172.0; one-time hook trust ([install](install.md#codex-cli-optional)) |
 | Web app (phone-first), five tabs: Work, Terminal, Resources, Chat (EN/VI commands), Inbox (Approve / Reject / Open terminal) | working, tested |
-| Web Push alerts to the phone while the app is closed (#T) | built, tested in desktop Chrome; iPhone check pending |
+| Web Push alerts to the phone while the app is closed (#T) | working; checked on the iPhone and desktop Chrome 2026-12-05 |
 | Alerts to a chat webhook ("Waiting for your input", "Needs your approval"), fallback when push reaches no phone | verified with a real Teams flow |
 | Connection profiles: LAN, FortiClient VPN, Tailscale, SSH tunnel | Tailscale (`tailscale serve`) verified from an iPhone on Wi-Fi and 4G; SSH tunnel is the fallback; LAN and FortiClient not tested from a phone |
 
@@ -108,23 +108,21 @@ of the agent's latest response); D, E and I are built and tested together.
    (embedded files had no cache validator; web files are now sent with `Cache-Control:
    no-cache`), and a link tapped in Teams opens Safari or Teams' browser, not the Home Screen
    app.
-- **#T Web Push alerts to the phone (added 2026-12-05).** Status: built and tested on desktop
-   Chrome with real FCM; iPhone check pending. Alerts go to every subscribed phone through Web
-   Push, and the Teams webhook is used only when no phone got the alert. Set up in
-   [install](install.md#phone-alerts-optional); design and decisions in the
-   [plan](../plans/261205-1613-web-push/plan.md). Open, on the iPhone (Home Screen app, Mac
-   on Wi-Fi, then 4G):
-   1. Send test arrives. If Apple rejects the subject, set `mailto:` and retry.
-   2. Waiting-for-input and completed alerts with the app closed and the phone locked.
-   3. Tap from a cold start opens the Inbox at that task.
-   4. Two alerts for one task: one notification, and the second still sounds.
-   5. Badge count; opening the app updates it.
-   6. Teams gets nothing while push works; after turning alerts off on the phone, the next alert
-      goes to Teams.
-   7. Throwaway token: subscribe a second browser, revoke the token, no pushes arrive.
-   Also to answer on the device: whether iOS honours `renotify` and the tag replacement, whether
-   `openWindow` opens the deep link, and whether WebKit re-subscribes without a tap (the app does
-   not rely on it).
+- **#T Web Push alerts to the phone (added 2026-12-05).** **Done 2026-12-05.** Alerts go to every
+   subscribed phone through Web Push, and the Teams webhook is used only when no phone got the
+   alert. Set up in [install](install.md#phone-alerts-optional); design and decisions in the
+   [plan](../plans/261205-1613-web-push/plan.md).
+   - Checked on the iPhone 2026-12-05 (Home Screen app over `tailscale serve`, live host):
+     Apple accepted the https subject (app URL); waiting-for-input alerts arrived with the app
+     closed and the phone locked; a tap from a cold start opened the Inbox at the task; a second
+     alert for the same task replaced the first and still sounded; the badge showed the unread
+     Inbox count and cleared after Read all; Teams received nothing while push worked; a
+     revoked throwaway token's subscription got no push and was deleted at the next send.
+   - **iOS shows no notification while the Home Screen app is open** (Send test and an alert
+     sent with the app on screen were accepted by Apple and not shown). The in-app toast covers
+     that case; Send test says so on iOS.
+   - Not checked separately: delivery over 4G; Turn off on the phone followed by an alert going to
+     Teams (covered by unit tests).
 
 ### Stage 3 — worktree lifecycle
 
