@@ -49,7 +49,7 @@ type App struct {
 	Audit     *security.Auditor
 	Bus       *event.Bus
 	Inbox     *notification.Inbox
-	Push      *notification.Webhook // nil unless notifications.webhook_url is set
+	Alerts    *notification.Alerts // nil unless notifications.webhook_url is set
 	Approvals *approval.Manager
 	Tasks     *task.Manager
 	Providers *agent.Registry
@@ -115,10 +115,10 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	a.Monitor.SetCounter(a.Tasks)
 	if cfg.Notifications.WebhookURL != "" {
 		pushOpt := notification.PushOptions{AppURL: cfg.Notifications.AppURL, IncludeExcerpt: cfg.Notifications.IncludeExcerpt}
-		a.Push = notification.NewWebhook(cfg.Notifications.WebhookURL, pushOpt, a.Bus, func(id string) string {
+		a.Alerts = notification.NewAlerts(a.Bus, func(id string) string {
 			t, _ := a.Tasks.Get(id)
 			return t.Title
-		}, log)
+		}, pushOpt, nil, notification.NewWebhook(cfg.Notifications.WebhookURL), log)
 	}
 
 	a.Commands = command.NewRegistry(db, a.Bus, a.Audit)
@@ -195,8 +195,8 @@ func (a *App) Serve(ctx context.Context) error {
 	if a.Cfg.Power.KeepAwake && power.Supported() {
 		run(func(ctx context.Context) { a.Power.Run(ctx, a.Tasks.RunningTaskCount, 10*time.Second) })
 	}
-	if a.Push != nil {
-		run(a.Push.Run)
+	if a.Alerts != nil {
+		run(a.Alerts.Run)
 		a.Log.Info("push webhook enabled: attention events are sent to notifications.webhook_url")
 	}
 	run(func(ctx context.Context) {

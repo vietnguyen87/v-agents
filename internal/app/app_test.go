@@ -56,7 +56,7 @@ func TestServeForwardsAttentionEventsToWebhook(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	if a.Push == nil {
+	if a.Alerts == nil {
 		t.Fatal("webhook_url is set but no forwarder was built")
 	}
 	now := time.Now().UTC()

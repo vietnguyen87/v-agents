@@ -149,7 +149,7 @@ func TestRunDeliversOnlyNewAttentionEvents(t *testing.T) {
 	rcv := newReceiver(t)
 	bus.Publish(event.Event{Type: event.AgentFailed, TaskID: "old"}) // stored before the forwarder exists
 
-	w := NewWebhook(rcv.srv.URL, PushOptions{}, bus, func(id string) string { return "Task " + id }, quietLog())
+	w := NewAlerts(bus, func(id string) string { return "Task " + id }, PushOptions{}, nil, NewWebhook(rcv.srv.URL), quietLog())
 	// Published after construction but before Run: must still be delivered.
 	bus.Publish(event.Event{Type: event.AgentFailed, TaskID: "a"})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -167,9 +167,8 @@ func TestRunDeliversOnlyNewAttentionEvents(t *testing.T) {
 }
 
 func TestSendRetriesTransientFailuresAndGivesUpOnRejection(t *testing.T) {
-	bus := newBus(t)
 	rcv := newReceiver(t, 503, 429)
-	w := NewWebhook(rcv.srv.URL, PushOptions{}, bus, nil, quietLog())
+	w := NewWebhook(rcv.srv.URL)
 	w.retryWaits = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
 	if err := w.Send(context.Background(), Push{Title: "T", Text: "Completed"}); err != nil {
 		t.Fatalf("send after two transient failures: %v", err)
@@ -179,7 +178,7 @@ func TestSendRetriesTransientFailuresAndGivesUpOnRejection(t *testing.T) {
 	}
 
 	rejected := newReceiver(t, 400, 200)
-	w = NewWebhook(rejected.srv.URL, PushOptions{}, bus, nil, quietLog())
+	w = NewWebhook(rejected.srv.URL)
 	w.retryWaits = []time.Duration{time.Millisecond}
 	err := w.Send(context.Background(), Push{Title: "T", Text: "Completed"})
 	if err == nil || !strings.Contains(err.Error(), "400") {
@@ -191,11 +190,10 @@ func TestSendRetriesTransientFailuresAndGivesUpOnRejection(t *testing.T) {
 }
 
 func TestSendErrorsDoNotRevealTheURL(t *testing.T) {
-	bus := newBus(t)
 	rcv := newReceiver(t)
 	secretURL := rcv.srv.URL + "/workflows/abc?sig=TOPSECRET"
 	rcv.srv.Close() // connection refused
-	w := NewWebhook(secretURL, PushOptions{}, bus, nil, quietLog())
+	w := NewWebhook(secretURL)
 	w.retryWaits = nil
 	err := w.Send(context.Background(), Push{Title: "T", Text: "x"})
 	if err == nil {
