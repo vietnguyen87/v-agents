@@ -14,6 +14,7 @@ this file is the working backlog.
 | Claude Code adapter: hooks → status, phone approvals, tokens + cost | verified with real Claude Code |
 | Codex CLI adapter: hooks via `-c` → status, phone approvals (interactive only), resume, tokens (headless only) | verified with codex-cli 0.172.0; one-time hook trust ([install](install.md#codex-cli-optional)) |
 | Web app (phone-first), five tabs: Work, Terminal, Resources, Chat (EN/VI commands), Inbox (Approve / Reject / Open terminal / Mark done) | working, tested |
+| Phone UX: "needs you" summary band, agent's last reply on Work cards, task sheet that puts approvals and the reply first (technical data under "Technical details"), Inbox lines in words, title made from the instructions, back swipe from the left edge | checked on the iPhone with real Claude and Codex tasks 2026-12-06 ([plan](../plans/261206-1400-phone-ux-simplification/plan.md)) |
 | Web Push alerts to the phone while the app is closed (#T) | working; checked on the iPhone and desktop Chrome 2026-12-05 |
 | Alerts to a chat webhook ("Waiting for your input", "Needs your approval"), fallback when push reaches no phone | verified with a real Teams flow |
 | Connection profiles: LAN, FortiClient VPN, Tailscale, SSH tunnel | Tailscale (`tailscale serve`) verified from an iPhone on Wi-Fi and 4G; SSH tunnel is the fallback; LAN and FortiClient not tested from a phone |
@@ -469,6 +470,25 @@ of the agent's latest response); D, E and I are built and tested together.
 raw drawing codes once tmux was gone. Cancel and resume now save the final rendered screen
 before closing the session; a session that vanished on its own shows its raw log with
 control sequences stripped.
+
+- **Phone UX simplification: done 2026-12-06.** After the Pygg Sync comparison the phone now
+answers "does anything need me" without opening anything:
+  - The Work tab has a summary band ("1 needs approval · 2 need reply"); tapping it opens the
+  Inbox.
+  - Each card shows the agent's last reply in two lines. `GET /tasks` returns `last_replies`,
+  cut to 280 characters.
+  - The task sheet leads with pending approvals, then the last reply with the reply box. IDs,
+  SSH, output and the timeline sit under a closed "Technical details".
+  - Inbox lines read "Needs reply · repo · 2m ago" and started items are hidden.
+  - A new task needs only instructions; the first line becomes the title.
+  - Filled buttons reach 4.86:1 contrast.
+  - A swipe from the left edge closes the sheet or returns to the previous tab, following the
+  finger.
+  - Checked: `go test ./...`, `hostd --self-test` 16/16, sandbox CDP checks, and the iPhone with
+  real Claude and Codex tasks, including an approval card for `rm -rf`
+  ([report](../plans/261206-1400-phone-ux-simplification/reports/cook-261206-1403-phone-ux-sandbox-verification-report.md)).
+  - Known trade-off: the open sheet redraws once per agent turn, which closes an expanded file
+  diff.
 
 ### Closed (won't do)
 
