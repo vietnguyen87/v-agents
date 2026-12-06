@@ -72,7 +72,9 @@ The serve config is stored under the machine's name at the time: after renaming 
 in the Tailscale admin, run `tailscale serve reset && tailscale serve --bg 8090` again.
 Profile: type *Tailscale*, host = MagicDNS name, https, port blank. Through the proxy every
 request reaches hostd from loopback, so failed-login lockout and the audit log show
-`127.0.0.1`; the agent hook endpoint refuses requests carrying proxy headers
+`127.0.0.1` (a lockout refuses only bad tokens, so the phone's valid token keeps working).
+Set `notifications.app_url` to the ts.net address: its host is on the `Host` allow-list,
+and other host names get `421`. The agent hook endpoint refuses requests carrying proxy headers
 (`X-Forwarded-*`, `Forwarded`, `Tailscale-User-Login`), so hooks stay local. This also avoids
 the macOS application firewall, which blocks a self-built hostd that listens on a
 non-loopback address (allowing it needs admin rights again after every rebuild).

@@ -16,7 +16,7 @@ number). There was no reference video to measure against.
 | Allowed private ranges | RFC1918, link-local, 100.64.0.0/10 (Tailscale) | spec §6.2–6.4 |
 | Agent hook port (remote/TLS mode) | port + 1 on 127.0.0.1 | estimated |
 | Client token | 256-bit random, `pat_` prefix, stored as SHA-256 | estimated (spec §15 "securely generated") |
-| Failed auth lockout | 10 failures → 300 s, per client address | estimated |
+| Failed auth lockout | 10 bad tokens → bad tokens refused 300 s, per client address; valid tokens always accepted | estimated |
 | Client request timeout | 8 s (per profile, 2–60) | estimated |
 
 ## Tasks and sessions

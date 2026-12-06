@@ -3,8 +3,11 @@
 Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream needs
 `Authorization: Bearer pat_…`. Errors are `{"error": "..."}` with these codes:
 400 invalid input · 401 auth · 403 disabled by config · 404 not found · 409 conflict/state/duplicate ·
-410 expired · 412 bad confirmation · 422 invalid command parameters · 429 locked out ·
-501 unsupported by provider.
+410 expired · 412 bad confirmation · 421 unknown `Host` · 422 invalid command parameters ·
+429 bad token from a locked-out address (a valid token still works) · 501 unsupported by provider.
+Every route, `/health`, hooks, the stream and the web files included, answers `421`
+`{error, code: "host_not_allowed"}` unless `Host` is `localhost`, `127.0.0.1`, `[::1]`, the bind
+address, or the host of `notifications.app_url` or `server.allowed_origins` (any port).
 
 ## Host
 | Method | Path | Notes |
@@ -107,8 +110,8 @@ A new worktree starts at a commit chosen when the task launches: `branch_from` i
 | GET | `/api/v1/events?since=SEQ&task_id=&session_id=&type=a,b` | ascending seq |
 | GET | `/api/v1/notifications?unread=1&type=&severity=&task_id=&since=` | newest first, plus `unread` count. `detail` is the agent's last reply for waiting-for-input items (redacted, at most 4,000 characters); `""` for other and older items |
 | POST | `/api/v1/notifications/{id}/read` · `/api/v1/notifications/read-all?task_id=` | read-all returns `{marked}`; with `task_id` only that task's items (the web app sends it when a task is opened). `agent.started` items are stored already read |
-| GET | `/api/v1/approvals?status=pending&task_id=` | |
-| POST | `/api/v1/approvals/{id}/approve` · `/reject` | body `{task_id, note?}`; task_id must match |
+| GET | `/api/v1/approvals?status=pending&task_id=` | newest first. Each approval: `target` (command, path or URL, up to 8,000 bytes), `target_shown` (the same with hidden characters as markers like `⟨TAB⟩`, `⟨U+202E⟩`), `tool_input` (JSON, up to 8,000 bytes), `input_cut` (target was longer than 8,000 bytes and stored cut), `inbox_fit` (whole target fits a one-line Inbox quick approve: one line, ≤ 120 characters, nothing hidden, not cut), `risk_level` |
+| POST | `/api/v1/approvals/{id}/approve` · `/reject` | body `{task_id, note?}`; task_id must match. Approve answers `409` when `input_cut` ("too long to review on the phone"); reject is allowed |
 
 ## Web Push (phone alerts)
 Every route needs a bearer token. The endpoint of a push subscription is a secret, so it travels

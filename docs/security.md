@@ -16,11 +16,23 @@ account can do anything you can. Treat tokens like SSH keys.
   `X-Forwarded-*` / `Forwarded` / `Tailscale-User-Login` headers, since their peer is loopback
   but the client is another device.
 - Proxy headers are not trusted; the TCP peer address is used for lockout and hook checks.
+- Host allow-list (DNS rebinding): every request, the static files, hooks and the WebSocket
+  included, must carry a `Host` that names this daemon: `localhost`, `127.0.0.1`, `[::1]`, the
+  bind address, or the host of `notifications.app_url` or of an entry in
+  `server.allowed_origins` (any port). Anything else gets `421`, so a web page that points its
+  own DNS name at 127.0.0.1 cannot use the browser to reach hostd. Reaching a TLS listener by a
+  host name needs that name in `notifications.app_url` or `server.allowed_origins`.
 
 ## Authentication
 - Single user, bearer tokens: 256-bit random, shown once, stored only as SHA-256.
 - Per-device tokens; `hostd token rotate|revoke` takes effect immediately.
-- 10 failed attempts from one address → 5-minute lockout. Failures are audited.
+- 10 bad tokens from one address within 5 minutes → that address's bad tokens get `429` for
+  5 minutes (malformed ones without a database lookup). A valid token is always accepted, even
+  from a locked address: behind `tailscale serve` the phone shares 127.0.0.1 with every local
+  process, so a local process sending bad tokens must not lock the phone out. Tokens have 256
+  bits of entropy, so the lockout limits noise, not guessing. Audit: one `auth.failed` row for
+  the first bad token of a window and one `auth.locked_out` row per lockout, not a row per
+  attempt.
 - The WebSocket authenticates in its first frame (no tokens in URLs or logs).
 - Browser storage: the web client keeps its token in the browser's local storage. Browsers
   do not offer OS keychain access to web pages; a native client should use the platform's
@@ -40,10 +52,9 @@ account can do anything you can. Treat tokens like SSH keys.
 - Data directory and database are 0700/0600.
 - Task diffs read the agent's repository without changing it. Git runs with argv only, with
   `--no-optional-locks` (no index writes), `core.fsmonitor` off, literal pathspecs, and no
-  external diff or textconv programs. Every configured clean/process filter driver is blanked,
-  so those filters never run as hostd and LFS or git-crypt files show their raw content
-  (a `required` filter is relaxed instead of failing the diff); smudge filters are the one
-  exception, see Worktree lifecycle below. Signature display is off, so
+  external diff or textconv programs. Every configured clean, smudge and process filter driver
+  is blanked, so no repository filter runs as hostd and LFS or git-crypt files show their raw
+  content (a `required` filter is relaxed instead of failing). Signature display is off, so
   the repository's `gpg.program` never runs, and missing objects of a partial clone are not
   fetched (`GIT_NO_LAZY_FETCH`). Each git call has a 20 s timeout and a 64 MB output cap.
 - The fetch that refreshes a worktree's start point (`workspace.FetchRef`) reads the same
@@ -66,10 +77,17 @@ account can do anything you can. Treat tokens like SSH keys.
 - Creating, restoring and removing worktrees (`git worktree add/remove/prune`, `update-ref -d`)
   use the same runner with `core.hooksPath=/dev/null`, so no repository hook runs. Each call has
   a 2-minute timeout.
-- **Exception (accepted 2026-12-03): smudge filters run.** The git-lfs and git-crypt smudge filters
-  are not blanked during `worktree add` and restore, so LFS and git-crypt worktrees stay usable.
-  Clean and process filters are still blanked. This is the one place a repository's filter runs
-  as hostd.
+- New and restored worktrees are made with `worktree add --no-checkout`, then checked out with
+  `reset --hard --no-recurse-submodules` run inside the new worktree, so filter drivers are
+  listed and blanked where config applies to the checkout (a driver behind
+  `includeIf.onbranch:agent/**` or `includeIf.gitdir:**/worktrees/**` is not visible from the
+  main checkout).
+- No smudge filter runs during `worktree add` and restore (since 2026-12-06; until then
+  smudge filters ran so LFS and git-crypt worktrees would work). An agent can set
+  `filter.<x>.smudge` and an attributes file with `git config`, without committing anything, and
+  worktree creation is the default for every task. A worktree of an LFS or git-crypt repository
+  therefore holds the pointer or encrypted files; no registered repository uses either (survey
+  2026-12-06). `submodule.recurse` does not make `worktree add` check out submodules (tested).
 - Removal never uses `--force` and never moves files. Git refuses to remove modified or untracked
   files, and hostd refuses first. Ignored files that removal would delete are listed and must be
   confirmed with the exact `loss_hash`.
@@ -91,6 +109,22 @@ account can do anything you can. Treat tokens like SSH keys.
 - Phone approvals use Claude's PermissionRequest hook. A decision is delivered only if the
   request is pending, unexpired, matches its task, and the hook is still waiting; otherwise it
   is refused and Claude's own terminal prompt remains. Approvals are never simulated.
+- The phone shows the whole target before it can be approved: the command for Bash, the file
+  path for Write/Edit, the URL for WebFetch (other tools: their input as JSON). File contents
+  and other arguments of Write/Edit are not shown. hostd stores the tool input and its target
+  up to 8,000 bytes. The task sheet shows the whole target with its spacing and line breaks;
+  characters that do not show as themselves (control and format characters such as Tab, CR,
+  bidi overrides and isolates, zero-width characters and BOM; non-ASCII spaces; blank fillers;
+  private-use and unassigned code points) appear as markers such as `⟨TAB⟩` or `⟨U+202E⟩`, and a
+  literal `⟨` as `⟨U+27E8⟩`, so text in a command cannot pose as a marker.
+- A request whose target was longer than 8,000 bytes is stored cut (`input_cut`): the server
+  refuses to approve it (`409`); it can be rejected on the phone or answered in the terminal.
+  Only the target counts: a Write with more than 8,000 bytes of content stays approvable, as its
+  shown target (the path) is whole; its content was never shown.
+- The Inbox offers quick Approve only when the whole target fits its line (one line, at most 120
+  characters, nothing hidden, not cut). Otherwise the item offers Review, which opens the task.
+- Risk is `high` for known dangerous commands and for anything hard to read in full: several
+  lines, more than 200 characters, hidden characters, or a run of 8 or more spaces.
 - Codex CLI: hostd registers its hooks per launch with `-c` overrides and never edits
   `~/.codex/config.toml`. Phone approvals work for interactive sessions only (`codex exec` never
   asks); with no answer in time, Codex's own terminal prompt remains.
