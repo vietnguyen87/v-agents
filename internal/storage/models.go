@@ -153,11 +153,16 @@ type ApprovalRequest struct {
 	Reason       string         `json:"reason"`
 	RiskLevel    string         `json:"risk_level"`
 	ToolInput    string         `json:"tool_input"`
+	InputCut     bool           `json:"input_cut"` // target stored cut: not reviewable on the phone
 	Status       ApprovalStatus `json:"status"`
 	DecisionNote string         `json:"decision_note"`
 	DecidedAt    *time.Time     `json:"decided_at"`
 	CreatedAt    time.Time      `json:"created_at"`
 	ExpiresAt    time.Time      `json:"expires_at"`
+	// Derived, not stored (set by the approval manager): Target with invisible characters
+	// shown as markers, and whether the whole request fits a one-line Inbox quick approve.
+	TargetShown string `gorm:"-" json:"target_shown"`
+	InboxFit    bool   `gorm:"-" json:"inbox_fit"`
 }
 
 func (ApprovalRequest) TableName() string { return "approval_requests" }

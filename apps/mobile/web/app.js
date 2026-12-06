@@ -315,14 +315,25 @@ function diffToHtml(patch) {
   }).join('');
 }
 
+// shownCommand escapes the server's marked-up target (target_shown: invisible characters
+// already replaced by ⟨TAB⟩, ⟨U+202E⟩, …) and highlights the markers. Escape first, then mark.
+function shownCommand(a) {
+  return esc(a.target_shown ?? a.target).replace(/⟨(TAB|CR|U\+[0-9A-F]{4,6})⟩/g, '<mark class="inv">$&</mark>');
+}
+
 function approvalCard(a) {
+  const t = a.target || '';
+  const lines = t.split('\n').length;
+  const size = `${[...t].length} characters${lines > 1 ? `, ${lines} lines` : ''}${a.input_cut ? ' — cut, not the whole request' : ''}`;
   return `<div class="card">
     <h3>Approval needed · risk ${esc(a.risk_level)}</h3>
-    <div><b>${esc(a.action)}</b>: <code>${esc(a.target)}</code></div>
+    <div><b>${esc(a.action)}</b> <span class="meta">${size}</span></div>
+    <pre class="cmd">${shownCommand(a)}</pre>
     ${a.reason ? `<div class="meta">${esc(a.reason)}</div>` : ''}
     <div class="meta">Expires ${new Date(a.expires_at).toLocaleTimeString()}</div>
+    ${a.input_cut ? '<div class="meta warn">Too long to review on the phone: reject it here, or answer the agent\'s prompt in the terminal.</div>' : ''}
     <div class="actions">
-      <button class="btn ok" data-act="approve" data-id="${a.id}" data-task="${a.task_id}">Approve</button>
+      <button class="btn ok" data-act="approve" data-id="${a.id}" data-task="${a.task_id}"${a.input_cut ? ' disabled' : ''}>Approve</button>
       <button class="btn danger" data-act="reject" data-id="${a.id}" data-task="${a.task_id}">Reject</button>
     </div></div>`;
 }
@@ -613,7 +624,7 @@ async function loadInbox() {
     setUnread(d.unread);
     const [appr, waitingTasks] = await Promise.all([api('/api/v1/approvals?status=pending'),
       api('/api/v1/tasks?status=WAITING_FOR_INPUT').catch(() => ({ tasks: [] }))]);
-    const pend = new Set((appr.approvals || []).map((a) => a.id));
+    const pend = new Map((appr.approvals || []).map((a) => [a.id, a]));
     // Only the newest question of a task that is still waiting gets a reply box; older
     // entries are history and show the message only.
     const waiting = new Set((waitingTasks.tasks || []).filter((t) => t.mode === 'interactive').map((t) => t.id));
@@ -628,9 +639,12 @@ async function loadInbox() {
     }
     $('#inboxList').innerHTML = ns.length ? ns.map((n) => {
       // Approve/Reject only while the approval is pending; Mark done only where the reply
-      // box shows (newest item of a task still waiting, not right after a reply).
+      // box shows (newest item of a task still waiting, not right after a reply). Quick
+      // Approve only when the whole request fits the Inbox line; otherwise Review opens the
+      // task, which shows all of it.
       const acts = JSON.parse(n.actions || '[]').filter((a) => ((a.id !== 'approve' && a.id !== 'reject') || pend.has(n.approval_id))
-        && (a.id !== 'complete' || n.replyBox));
+        && (a.id !== 'complete' || n.replyBox))
+        .map((a) => (a.id === 'approve' && !pend.get(n.approval_id).inbox_fit ? { id: 'open_task', label: 'Review' } : a));
       return `<div class="card note ${n.read_at ? '' : 'unread'}" data-note="${esc(n.id)}" data-for="${esc(n.task_id)}">
         <div class="sev ${esc(n.severity)}"></div>
         <div class="body"><div class="msgtext">${esc(n.message)}</div>

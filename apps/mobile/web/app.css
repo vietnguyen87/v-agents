@@ -68,6 +68,9 @@ main { padding: calc(var(--topbar) + env(safe-area-inset-top) + 10px) 12px calc(
 .termtools { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--surface2); color: var(--muted); white-space: nowrap; }
 .pill.live { color: var(--green); } .pill.ended { color: var(--amber); } .pill.err { color: var(--red); }
+.cmd { margin: 8px 0; padding: 8px 10px; background: var(--surface2); border-radius: 8px; max-height: 50vh; overflow: auto;
+  font: 12px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd mark.inv { background: var(--amber); color: #000; border-radius: 3px; padding: 0 2px; }
 code, .mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
 
 .gauge { margin: 10px 0; }

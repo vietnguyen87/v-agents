@@ -275,7 +275,7 @@ func fail(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, task.ErrNotFound), errors.Is(err, approval.ErrNotFound), errors.Is(err, workspace.ErrNotInChanges):
 		code = http.StatusNotFound
-	case errors.Is(err, task.ErrInvalidState), errors.Is(err, approval.ErrDuplicate), errors.Is(err, approval.ErrMismatch), errors.Is(err, approval.ErrNotWaiting),
+	case errors.Is(err, task.ErrInvalidState), errors.Is(err, approval.ErrDuplicate), errors.Is(err, approval.ErrMismatch), errors.Is(err, approval.ErrNotWaiting), errors.Is(err, approval.ErrNotReviewable),
 		errors.Is(err, session.ErrClientAttached):
 		code = http.StatusConflict
 	case errors.Is(err, approval.ErrExpired), errors.Is(err, task.ErrWorkdirGone):
