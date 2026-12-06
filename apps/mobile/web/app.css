@@ -138,6 +138,7 @@ th { color: var(--muted); font-weight: 500; }
 .note.focus { border-color: var(--accent); }
 .note .sev { width: 4px; border-radius: 4px; flex: none; background: var(--accent); }
 .note .sev.warning { background: var(--amber); } .note .sev.critical { background: var(--red); }
+.note .sev.closed { background: var(--border); } /* approval already answered: history only */
 .note .body { flex: 1; min-width: 0; }
 .note .msgtext { overflow-wrap: anywhere; }
 .note.unread .msgtext { font-weight: 600; }

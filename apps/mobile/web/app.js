@@ -739,17 +739,20 @@ async function runCommand(req) {
 async function loadInbox() {
   try {
     const q = S.inboxFilter === 'unread' ? '?unread=1&limit=200' : '?limit=200';
-    const d = await api('/api/v1/notifications' + q);
+    const noTasks = { tasks: [] };
+    const [d, appr, recentAppr, waitingTasks, blockedTasks] = await Promise.all([api('/api/v1/notifications' + q),
+      api('/api/v1/approvals?status=pending'), api('/api/v1/approvals').catch(() => ({ approvals: [] })),
+      api('/api/v1/tasks?status=WAITING_FOR_INPUT').catch(() => noTasks),
+      api('/api/v1/tasks?status=WAITING_FOR_APPROVAL').catch(() => noTasks)]);
+    setUnread(d.unread);
+    const pend = new Map((appr.approvals || []).map((a) => [a.id, a]));
     // A start needs no action (stored read; still in the task's Timeline).
     let ns = (d.notifications || []).filter((n) => n.type !== 'agent.started');
-    if (S.inboxFilter === 'approvals') ns = ns.filter((n) => n.type.includes('permission') || n.type.includes('approval'));
+    markApprovalItems(ns, pend, recentAppr.approvals || [], blockedTasks.tasks || []);
+    if (S.inboxFilter === 'approvals') ns = ns.filter((n) => n.open);
     if (S.inboxFilter === 'problems') ns = ns.filter((n) => n.severity !== 'info');
-    setUnread(d.unread);
-    const [appr, waitingTasks] = await Promise.all([api('/api/v1/approvals?status=pending'),
-      api('/api/v1/tasks?status=WAITING_FOR_INPUT').catch(() => ({ tasks: [] }))]);
     // Repository names come from the tasks already loaded; an unknown task shows none.
-    const known = new Map([...S.tasks, ...(waitingTasks.tasks || [])].map((t) => [t.id, t]));
-    const pend = new Map((appr.approvals || []).map((a) => [a.id, a]));
+    const known = new Map([...S.tasks, ...(waitingTasks.tasks || []), ...(blockedTasks.tasks || [])].map((t) => [t.id, t]));
     // Only the newest question of a task that is still waiting gets a reply box; older
     // entries are history and show the message only.
     const waiting = new Set((waitingTasks.tasks || []).filter((t) => t.mode === 'interactive').map((t) => t.id));
@@ -771,9 +774,9 @@ async function loadInbox() {
         && (a.id !== 'complete' || n.replyBox))
         .map((a) => (a.id === 'approve' && !pend.get(n.approval_id).inbox_fit ? { id: 'open_task', label: 'Review' } : a));
       return `<div class="card note ${n.read_at ? '' : 'unread'}" data-note="${esc(n.id)}" data-for="${esc(n.task_id)}">
-        <div class="sev ${esc(n.severity)}"></div>
+        <div class="sev ${n.open === false ? 'closed' : esc(n.severity)}"></div>
         <div class="body"><div class="msgtext">${esc(n.message)}</div>
-        <div class="meta">${esc([noteLabel(n.type), known.has(n.task_id) && repoName(known.get(n.task_id)), ago(n.created_at)].filter(Boolean).join(' · '))}</div>
+        <div class="meta">${esc([n.label || noteLabel(n.type), known.has(n.task_id) && repoName(known.get(n.task_id)), ago(n.created_at)].filter(Boolean).join(' · '))}</div>
         ${lastMessageHTML(n.detail)}${n.replyBox ? replyFormHTML(n.task_id) : ''}
         ${acts.length ? `<div class="acts">${acts.map((a) => `<button class="btn small ${a.id === 'approve' || a.id === 'complete' ? 'ok' : a.id === 'reject' ? 'danger' : ''}" data-nact="${esc(a.id)}" data-note="${esc(n.id)}" data-task="${esc(n.task_id)}" data-session="${esc(n.session_id)}" data-approval="${esc(n.approval_id)}">${esc(a.label)}</button>`).join('')}</div>` : ''}
         </div></div>`;
@@ -787,6 +790,31 @@ const NOTE_LABEL = { 'agent.waiting_for_input': 'Needs reply', 'agent.permission
   'agent.approval_requested': 'Needs approval', 'approval.decided': 'Approval answered', 'agent.failed': 'Failed',
   'agent.completed': 'Done', 'worktree.warning': 'Worktree warning', 'host.threshold_exceeded': 'Host alert' };
 const noteLabel = (type) => NOTE_LABEL[type] || type.replace(/[._]/g, ' ');
+const APPROVAL_TYPES = new Set(['agent.permission_requested', 'agent.approval_requested']);
+const CLOSED_APPROVAL = { approved: 'Approved', rejected: 'Rejected', expired: 'Expired', cancelled: 'Cancelled' };
+// markApprovalItems sets `open` on approval items that still need the user: a pending request,
+// or the newest startup-screen item (trust prompts carry no request) of a task still waiting
+// for approval with no request pending. The others stay as history: they say how they ended,
+// get a grey bar and severity info, so they leave the Approvals and Problems filters. `ns` is
+// newest first; `recent` holds the newest requests of any status.
+function markApprovalItems(ns, pend, recent, blockedTasks) {
+  const status = new Map(recent.map((a) => [a.id, a.status]));
+  const blocked = new Set(blockedTasks.map((t) => t.id));
+  const pendingTask = new Set([...pend.values()].map((a) => a.task_id));
+  const screenSeen = new Set();
+  for (const n of ns) {
+    if (!APPROVAL_TYPES.has(n.type)) continue;
+    if (n.approval_id) {
+      n.open = pend.has(n.approval_id);
+      if (!n.open) n.label = CLOSED_APPROVAL[status.get(n.approval_id)] || 'Approval closed';
+    } else {
+      n.open = blocked.has(n.task_id) && !pendingTask.has(n.task_id) && !screenSeen.has(n.task_id);
+      screenSeen.add(n.task_id);
+      if (!n.open) n.label = 'No longer waiting';
+    }
+    if (!n.open) n.severity = 'info';
+  }
+}
 // focusInboxTask highlights the newest item of the task an alert link named and shows its
 // whole message; it scrolls there once. Redraws (e.g. replayed events right after opening)
 // keep the highlight until the user taps in the list or leaves the tab. An unknown task

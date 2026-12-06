@@ -491,6 +491,12 @@ answers "does anything need me" without opening anything:
   ([report](../plans/261206-1400-phone-ux-simplification/reports/cook-261206-1403-phone-ux-sandbox-verification-report.md)).
   - Known trade-off: the open sheet redraws once per agent turn, which closes an expanded file
   diff.
+  - Follow-up 2026-12-06 (seen on the iPhone): answered approvals still read "Needs approval"
+  with an amber or red bar in the Approvals tab. Now only a pending request, or the newest
+  startup screen of a task still waiting for approval, counts as open. Answered items read
+  Approved / Rejected / Expired / Cancelled (startup screens: "No longer waiting"), get a grey
+  bar and leave the Approvals and Problems filters. Web app only, no API change. Checked in a
+  sandbox at 390 px with all four cases.
 
 ### Closed (won't do)
 
