@@ -41,8 +41,8 @@ func exitCode(err error) int {
 
 // reader runs git commands in one work tree. The repository is the agent's to change, so
 // nothing it configures may run as hostd: no optional index locks, no filesystem monitor,
-// pathspecs taken literally, and every configured clean/process filter driver blanked
-// (wherever its attributes come from). External diff and textconv programs are disabled
+// pathspecs taken literally, and every configured clean/smudge/process filter driver
+// blanked (wherever its attributes come from), so a checkout writes files as stored. External diff and textconv programs are disabled
 // per command. A mutating reader (newMutator) also runs no repository hooks.
 type reader struct {
 	dir     string
@@ -54,7 +54,7 @@ type reader struct {
 func newReader(dir string) *reader {
 	r := &reader{dir: dir, timeout: gitTimeout, pre: []string{"-C", dir, "-c", "core.fsmonitor=false", "-c", "log.showSignature=false",
 		"--no-optional-locks", "--literal-pathspecs"}}
-	out, _, _ := r.run(0, "config", "--get-regexp", `^filter\..*\.(clean|process)$`) // exit 1 = none
+	out, _, _ := r.run(0, "config", "--get-regexp", `^filter\..*\.(clean|smudge|process)$`) // exit 1 = none
 	for _, line := range strings.Split(out, "\n") {
 		key, _, _ := strings.Cut(line, " ")
 		if key == "" {
@@ -75,6 +75,21 @@ func newMutator(dir string) *reader {
 	r.pre = append(r.pre, "-c", "core.hooksPath="+os.DevNull)
 	r.timeout = mutateTimeout
 	return r
+}
+
+// addWorktree runs `git worktree add --no-checkout <args>` from repo, then checks the files
+// out from inside the new worktree at path. Config can depend on where it is read
+// (includeIf onbranch:agent/** or gitdir:**/worktrees/**), so filter drivers are listed and
+// blanked where the checkout happens; listing them from repo would miss those.
+func addWorktree(repo, path string, args ...string) error {
+	if _, err := newMutator(repo).git(append([]string{"worktree", "add", "--no-checkout"}, args...)...); err != nil {
+		return fmt.Errorf("git worktree add: %w", err)
+	}
+	// Like the checkout worktree add does itself: no submodules, whatever submodule.recurse says.
+	if _, err := newMutator(path).git("reset", "--hard", "-q", "--no-recurse-submodules", "HEAD"); err != nil {
+		return fmt.Errorf("git checkout in the new worktree: %w", err)
+	}
+	return nil
 }
 
 // patterned returns a copy that reads pathspecs as patterns: check-ignore refuses

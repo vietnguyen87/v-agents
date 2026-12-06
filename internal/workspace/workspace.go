@@ -100,8 +100,8 @@ func (m *Manager) CreateWorktree(repoPath, taskID, start string) (path, branch s
 	if start == "" {
 		start = "HEAD"
 	}
-	if _, err := newMutator(repoPath).git("worktree", "add", "-b", branch, "--end-of-options", path, start); err != nil {
-		return "", "", fmt.Errorf("git worktree add: %w", err)
+	if err := addWorktree(repoPath, path, "-b", branch, "--end-of-options", path, start); err != nil {
+		return "", "", err
 	}
 	return path, branch, nil
 }

@@ -585,16 +585,10 @@ func (m *Manager) RestoreWorktree(repo, wtPath, branch, base string) error {
 				return fmt.Errorf("branch %s is checked out at %s", branch, w.path)
 			}
 		}
-		if _, err := mut.git("worktree", "add", wtPath, branch); err != nil {
-			return fmt.Errorf("git worktree add: %w", err)
-		}
-		return nil
+		return addWorktree(repo, wtPath, wtPath, branch)
 	}
 	if base == "" || !ObjectExists(repo, base+"^{commit}") {
 		return fmt.Errorf("branch %s and the task's starting commit are both gone", branch)
 	}
-	if _, err := mut.git("worktree", "add", "-b", branch, wtPath, base); err != nil {
-		return fmt.Errorf("git worktree add: %w", err)
-	}
-	return nil
+	return addWorktree(repo, wtPath, "-b", branch, wtPath, base)
 }

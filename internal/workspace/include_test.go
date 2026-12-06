@@ -215,3 +215,100 @@ func TestCreateWorktreeRunsNoRepositoryHook(t *testing.T) {
 		t.Fatal("control: hook did not run under plain git")
 	}
 }
+
+// A smudge filter the agent configures (here without committing anything: a global-style
+// attributes file plus repository config) must not run as hostd when a worktree is created
+// or restored. The file is checked out as stored.
+func TestWorktreeCheckoutRunsNoSmudgeFilter(t *testing.T) {
+	repo, _ := newRepo(t)
+	marker := filepath.Join(t.TempDir(), "smudge-ran")
+	attrs := filepath.Join(t.TempDir(), "attributes")
+	write(t, attrs, "keep.txt filter=pwn\n")
+	run(t, repo, "config", "core.attributesFile", attrs)
+	run(t, repo, "config", "filter.pwn.smudge", "touch "+marker+"; cat")
+	run(t, repo, "config", "filter.pwn.required", "true")
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	m := NewManager(nil, security.NewPathGuard([]string{repo, root}), root)
+	wt, branch, err := m.CreateWorktree(repo, "smudge-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("smudge filter ran as hostd at worktree add")
+	}
+	if b, _ := os.ReadFile(filepath.Join(wt, "keep.txt")); string(b) != "one\ntwo\nthree\n" {
+		t.Fatalf("keep.txt = %q, want the stored content", b)
+	}
+	run(t, repo, "-c", "filter.pwn.required=false", "-c", "filter.pwn.clean=cat", "worktree", "remove", wt)
+	if err := m.RestoreWorktree(repo, wt, branch, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("smudge filter ran as hostd at worktree restore")
+	}
+	// Control: plain git runs it, so the checks above are meaningful.
+	run(t, repo, "worktree", "add", "-q", "-b", "agent/control", filepath.Join(root, "control"), "HEAD")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("control: smudge filter did not run under plain git")
+	}
+}
+
+// submodule.recurse in the repository config must not make worktree creation check out
+// (and so run the config of) a submodule.
+func TestCreateWorktreeDoesNotRecurseIntoSubmodules(t *testing.T) {
+	sub, _ := newRepo(t)
+	repo, _ := newRepo(t)
+	run(t, repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "vendor/sub")
+	run(t, repo, "commit", "-q", "-m", "add submodule")
+	run(t, repo, "config", "submodule.recurse", "true")
+	run(t, repo, "config", "protocol.file.allow", "always")
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	m := NewManager(nil, security.NewPathGuard([]string{repo, root}), root)
+	wt, _, err := m.CreateWorktree(repo, "submod-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(wt, "vendor", "sub")); len(entries) != 0 {
+		t.Fatalf("worktree add checked out the submodule: %d entries", len(entries))
+	}
+}
+
+// A smudge driver that only applies inside the new worktree (conditional include on the
+// task branch or on a linked worktree's git dir) is invisible from the main checkout; it
+// must not run either.
+func TestWorktreeCheckoutRunsNoConditionalSmudgeFilter(t *testing.T) {
+	for _, cond := range []string{"onbranch:agent/**", "gitdir:**/worktrees/**"} {
+		repo, _ := newRepo(t)
+		marker := filepath.Join(t.TempDir(), "smudge-ran")
+		attrs := filepath.Join(t.TempDir(), "attributes")
+		write(t, attrs, "keep.txt filter=pwn\n")
+		inc := filepath.Join(t.TempDir(), "inc.config")
+		write(t, inc, "[filter \"pwn\"]\n\tsmudge = touch "+marker+"; cat\n")
+		run(t, repo, "config", "core.attributesFile", attrs)
+		run(t, repo, "config", "includeIf."+cond+".path", inc)
+		root, _ := filepath.EvalSymlinks(t.TempDir())
+		m := NewManager(nil, security.NewPathGuard([]string{repo, root}), root)
+		wt, branch, err := m.CreateWorktree(repo, "cond-1", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("%s: smudge filter ran as hostd at worktree add", cond)
+		}
+		if b, _ := os.ReadFile(filepath.Join(wt, "keep.txt")); string(b) != "one\ntwo\nthree\n" {
+			t.Fatalf("%s: keep.txt = %q", cond, b)
+		}
+		run(t, repo, "worktree", "remove", wt)
+		if err := m.RestoreWorktree(repo, wt, branch, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("%s: smudge filter ran as hostd at worktree restore", cond)
+		}
+		// Control: plain git runs it, so the checks above are meaningful.
+		run(t, repo, "worktree", "add", "-q", "-b", "agent/control", filepath.Join(root, "control"), "HEAD")
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("%s: control: smudge filter did not run under plain git", cond)
+		}
+	}
+}
