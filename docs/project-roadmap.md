@@ -228,7 +228,8 @@ of the agent's latest response); D, E and I are built and tested together.
 - **#X Auto-archive Done tasks after N days (added 2026-12-06, proposed by the user).** Mark
  done keeps the worktree on purpose: the Changes view reads it and Resume continues in it.
  Removal waits for Archive, which nobody remembers once a task is off the Active list.
- hostd would archive a COMPLETED, not-yet-archived task once it has had no activity for N days.
+ hostd would archive a finished (COMPLETED, FAILED or CANCELLED), not-yet-archived task once it
+ has had no activity for N days.
  It would use the archive rules from item C with an empty body, so nothing is ever deleted
  without a confirmation.
   - Measured 2026-12-06 in the live database: 7 Done tasks still hold a worktree (70 MB under
@@ -245,10 +246,11 @@ of the agent's latest response); D, E and I are built and tested together.
   - Shape: a config value such as `tasks.auto_archive_after_days` (0 = off), checked by the
   existing monitor loop at most once an hour. Effort is small: one query plus a call to
   `Manager.Archive`.
-  - Open questions:
-    - The default N: 7 days, or off until the user turns it on.
-    - Whether FAILED and CANCELLED tasks are included.
-    - Whether the phone shows "archived automatically" on the task.
+  - Decided by the user 2026-12-06:
+    - N defaults to 7 days.
+    - FAILED and CANCELLED tasks are included.
+    - The phone shows nothing special: an auto-archived task looks like any archived task.
+    The audit log still records `system` as the actor.
 
 ### Stage 4 — choose where a task starts and review it from the phone
 
@@ -507,8 +509,7 @@ with "No such file or directory" (seen in Codex logs on 2026-12-01).
 Web Push (T, done 2026-12-05) → Q (done 2026-12-05) → U (done 2026-12-05) → R (done 2026-12-05)
 → spike for V → J → A → rest of G → 4 → F → N + L → spike for 2. Do W, S, O, P, M and 9 only
 when the need shows up (W has a measurable trigger; O, M and 9 need GitLab or Jira in the app).
-X is small and depends on nothing, so it can fill any free slot once its open questions are
-answered.
+X is small, depends on nothing and its questions are answered, so it can fill any free slot.
 
 Changes on 2026-12-06 (Pygg Sync review, re-ranked on measured data, agreed with the user):
 how each item was judged — is the pain real (count in hostd's database 2026-11-29 to
