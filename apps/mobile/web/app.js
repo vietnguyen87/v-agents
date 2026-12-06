@@ -101,7 +101,10 @@ function setConn(state, label) {
 
 // ---------------------------------------------------------------- tabs
 const TITLES = { work: 'Work', terminal: 'Terminal', resources: 'Resources', chat: 'Chat', inbox: 'Inbox' };
-function showTab(tab) {
+// tabHistory holds the tabs left behind, newest last, so a back swipe can return to them.
+const tabHistory = [];
+function showTab(tab, { back = false } = {}) {
+  if (!back && tab !== S.tab) { tabHistory.push(S.tab); if (tabHistory.length > 20) tabHistory.shift(); }
   S.tab = tab;
   if (tab !== 'inbox') S.focusTask = null;
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${tab}`));
@@ -186,7 +189,8 @@ function renderTasks() {
   // task sheet.
   $('#taskList').innerHTML = S.tasks.map((t) => {
     const path = t.repo_path || t.working_dir;
-    const reply = (S.lastReplies || {})[t.id];
+    // One paragraph: blank lines in the reply must not use up the card's 2 lines.
+    const reply = String((S.lastReplies || {})[t.id] || '').replace(/\s+/g, ' ').trim();
     return `
     <div class="card task" data-task="${esc(t.id)}">
       <div class="row1"><div class="title">${esc(t.title)}</div>${statusPill(t.status)}</div>
@@ -494,9 +498,10 @@ function syncBranchFrom() {
 const LAUNCH_TIMEOUT = 45;
 
 // titleFrom makes a task title from its instructions: the first non-empty line, trimmed,
-// cut to 80 characters at the last space (hard cut without one), with "…" when cut.
+// cut to 80 characters at the last space (hard cut without one), with "…" when cut. A
+// trailing ":" ";" or "," is dropped: the line usually introduces what follows.
 function titleFrom(text) {
-  const line = (String(text).split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/\s+/g, ' ');
+  const line = (String(text).split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/\s+/g, ' ').replace(/\s*[:;,]+$/, '');
   const chars = [...line];
   if (chars.length <= 80) return line;
   const head = chars.slice(0, 80).join('');
@@ -514,12 +519,12 @@ async function submitTask(form) {
   const btn = form.querySelector('button.primary');
   const label = btn.textContent;
   btn.disabled = true;
-  btn.textContent = body.start && body.isolation === 'worktree' ? 'Creating… (preparing the worktree)' : 'Creating…';
+  btn.textContent = 'Creating…'; // short: a longer label wraps and moves the form
   try {
     const t = await api('/api/v1/tasks', { method: 'POST', body, timeout: LAUNCH_TIMEOUT });
     // Remembered for the next form; a storage failure must not report the created task as failed.
     try { store.set('taskDefaults', { provider: body.provider, category: body.category, mode: body.mode, repository_id: body.repository_id }); } catch { /* not remembered */ }
-    closeSheet(); toast(`Task ${short(t.id)} ${t.status.toLowerCase()}`);
+    closeSheet(); toast(`${t.status === 'CREATED' ? 'Created' : STATUS_LABEL[t.status] || t.status}: ${t.title}`);
     S.taskFilter = 'active'; $$('#taskFilter button').forEach((b) => b.classList.toggle('on', b.dataset.f === 'active'));
     loadTasks();
   } catch (e) {
@@ -1336,6 +1341,30 @@ $('#readAllBtn').addEventListener('click', async () => { await api('/api/v1/noti
 $('#profileBtn').addEventListener('click', profilesSheet);
 $('#sheetClose').addEventListener('click', closeSheet);
 $('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') closeSheet(); });
+
+// Back swipe: a rightward swipe that starts at the left edge closes the open sheet, else
+// returns to the previous tab. The Home Screen app has no browser back gesture of its own.
+function goBack() {
+  if (!$('#sheet').classList.contains('hidden')) { closeSheet(); return true; }
+  const prev = tabHistory.pop();
+  if (prev) { showTab(prev, { back: true }); return true; }
+  return false;
+}
+const EDGE = 32; // px from the left edge where a back swipe may start
+let swipe = null;
+document.addEventListener('touchstart', (e) => {
+  const t = e.touches[0];
+  swipe = e.touches.length === 1 && t.clientX <= EDGE ? { x: t.clientX, y: t.clientY, at: Date.now() } : null;
+}, { passive: true });
+document.addEventListener('touchend', (e) => {
+  if (!swipe) return;
+  const t = e.changedTouches[0];
+  const dx = t.clientX - swipe.x, dy = Math.abs(t.clientY - swipe.y);
+  const quick = Date.now() - swipe.at < 800;
+  swipe = null;
+  if (quick && dx > 70 && dy < dx / 2) goBack();
+}, { passive: true });
+document.addEventListener('touchcancel', () => { swipe = null; }, { passive: true });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && (!S.ws || S.ws.readyState > 1)) { S.wsBackoff = 1000; connectEvents(); }
   if (!document.hidden && S.tab === 'terminal' && S.session) startTerm();
