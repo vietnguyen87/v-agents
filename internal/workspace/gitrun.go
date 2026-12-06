@@ -48,6 +48,7 @@ type reader struct {
 	dir     string
 	pre     []string
 	timeout time.Duration
+	env     []string // extra environment for this command (e.g. non-interactive fetch)
 }
 
 func newReader(dir string) *reader {
@@ -93,7 +94,7 @@ func (r *reader) run(limit int, args ...string) (out string, over bool, err erro
 	cmd := exec.CommandContext(ctx, "git", append(append([]string(nil), r.pre...), args...)...)
 	// No lazy fetch of missing objects (partial clones): it would run ssh or credential
 	// helpers. WaitDelay stops waiting for a child that keeps the output pipe open.
-	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	cmd.Env = append(append(os.Environ(), "GIT_NO_LAZY_FETCH=1"), r.env...)
 	cmd.WaitDelay = 2 * time.Second
 	w := &capWriter{max: limit}
 	if limit == 0 {

@@ -18,7 +18,7 @@ import (
 // finishedWorktreeTask stores a COMPLETED task whose worktree exists, as after a run.
 func finishedWorktreeTask(t *testing.T, m *Manager, id, repo string) storage.Task {
 	t.Helper()
-	wt, branch, err := m.ws.CreateWorktree(repo, id)
+	wt, branch, err := m.ws.CreateWorktree(repo, id, "")
 	if err != nil {
 		t.Fatal(err)
 	}

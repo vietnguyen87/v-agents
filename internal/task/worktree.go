@@ -47,6 +47,62 @@ func (m *Manager) prepareWorktree(t storage.Task) {
 		Payload: map[string]any{"kind": "include_copy", "detail": warningDetail(lines)}})
 }
 
+// startPoint picks the commit a new worktree starts at: the task's base_ref, else the
+// configured default. A remote-tracking ref is fetched first; a failed fetch falls back to
+// the local ref with a "base_fetch" warning. A missing default ref falls back to HEAD ("")
+// with a "base_ref_missing" warning; a missing ref the user chose fails the launch.
+// Callers hold m.mu: the fetch is bounded by workspace's fetch timeout.
+func (m *Manager) startPoint(t storage.Task) (commit string, warning *event.Event, err error) {
+	ref, chosen := t.BaseRef, t.BaseRef != ""
+	if !chosen {
+		ref = m.opt.DefaultBaseRef
+	}
+	if ref == "" {
+		return "", nil, nil
+	}
+	var fetchErr error
+	resolve, remote, branch, err := workspace.StartRef(t.RepoPath, ref)
+	if err == nil && remote != "" {
+		fetchErr = workspace.FetchRef(t.RepoPath, remote, branch)
+		m.audit.Record("task-manager", "worktree.fetch", t.ID, fmt.Sprintf("ref=%s ok=%t", ref, fetchErr == nil))
+	}
+	if err == nil {
+		commit, err = workspace.ResolveStart(t.RepoPath, resolve)
+	}
+	warn := func(kind, msg string, lines ...string) *event.Event {
+		if fetchErr != nil {
+			lines = append([]string{"Fetch failed: " + fetchErr.Error()}, lines...)
+		}
+		return &event.Event{Type: event.WorktreeWarning, Source: "task-manager", Severity: event.SevWarning, TaskID: t.ID,
+			Message: t.Title + ": " + msg, Payload: map[string]any{"kind": kind, "detail": warningDetail(lines)}}
+	}
+	switch {
+	case err != nil && chosen:
+		if fetchErr != nil {
+			// The reason is stored and published: git's message may carry a credential-shaped URL.
+			return "", nil, fmt.Errorf("start point: %w (fetch failed: %s)", err, security.Redact(fetchErr.Error()))
+		}
+		return "", nil, fmt.Errorf("start point: %w", err)
+	case err != nil:
+		return "", warn("base_ref_missing", ref+" was not found; the worktree started from the main checkout",
+			err.Error(), "Started from the main checkout's HEAD instead ("+workspace.CurrentBranch(t.RepoPath)+")."), nil
+	case fetchErr != nil:
+		used := "Started from " + shortCommit(commit) + ", the local " + ref
+		if when := workspace.RefUpdated(t.RepoPath, resolve); when != "" {
+			used += " (" + when + ")"
+		}
+		return commit, warn("base_fetch", "could not fetch "+ref+"; started from the local copy", used+"."), nil
+	}
+	return commit, nil, nil
+}
+
+func shortCommit(c string) string {
+	if len(c) > 10 {
+		return c[:10]
+	}
+	return c
+}
+
 // ErrWorktreeBusy means another archive, removal or launch is changing the task's worktree.
 var ErrWorktreeBusy = fmt.Errorf("%w: the task's worktree is being changed; try again in a moment", ErrInvalidState)
 

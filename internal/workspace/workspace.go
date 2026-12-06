@@ -82,8 +82,9 @@ func IsGitRepo(dir string) bool {
 	return err == nil && strings.TrimSpace(out) == "true"
 }
 
-// CreateWorktree adds an isolated worktree on a new branch for a task.
-func (m *Manager) CreateWorktree(repoPath, taskID string) (path, branch string, err error) {
+// CreateWorktree adds an isolated worktree on a new branch for a task, starting at the
+// commit start (ResolveStart's result); "" starts at the main checkout's HEAD.
+func (m *Manager) CreateWorktree(repoPath, taskID, start string) (path, branch string, err error) {
 	if _, err := m.guard.Check(repoPath); err != nil {
 		return "", "", err
 	}
@@ -96,7 +97,10 @@ func (m *Manager) CreateWorktree(repoPath, taskID string) (path, branch string, 
 	if err := os.MkdirAll(m.worktreeRoot, 0o700); err != nil {
 		return "", "", err
 	}
-	if _, err := newMutator(repoPath).git("worktree", "add", "-b", branch, path, "HEAD"); err != nil {
+	if start == "" {
+		start = "HEAD"
+	}
+	if _, err := newMutator(repoPath).git("worktree", "add", "-b", branch, "--end-of-options", path, start); err != nil {
 		return "", "", fmt.Errorf("git worktree add: %w", err)
 	}
 	return path, branch, nil

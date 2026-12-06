@@ -113,6 +113,8 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	a.Tasks = task.NewManager(db, a.Bus, a.Providers, a.Tmux, a.Workspace, a.Approvals, a.Usage, a.Audit, log, task.Options{
 		MaxConcurrent: cfg.Agents.MaxConcurrentTasks, TasksDir: cfg.TasksDir(), SessionPrefix: cfg.Tmux.SessionPrefix,
 		HostdPath: opt.HostdPath, HookURL: a.HookURL(), DefaultProvider: cfg.Agents.DefaultProvider,
+		DefaultBaseRef: cfg.Workspace.DefaultBaseRef, DefaultIsolation: cfg.Workspace.DefaultIsolation,
+		RepoIsolation: repoIsolation(cfg, a.Workspace, log),
 	})
 	a.Monitor.SetCounter(a.Tasks)
 	a.PushSubs = notification.NewSubscriptionStore(db)
@@ -296,4 +298,20 @@ func (a *App) Close() {
 	if sqlDB, err := a.DB.DB(); err == nil {
 		sqlDB.Close()
 	}
+}
+
+// repoIsolation maps repository names to their configured isolation. Names that are not
+// registered yet are logged (likely a typo) but kept, so registering the repository later
+// picks the setting up without a restart.
+func repoIsolation(cfg config.Config, ws *workspace.Manager, log *slog.Logger) map[string]string {
+	out := map[string]string{}
+	for name, r := range cfg.Workspace.Repositories {
+		if r.Isolation != "" {
+			out[name] = r.Isolation
+		}
+		if _, err := ws.FindRepository(name); err != nil {
+			log.Warn("workspace.repositories: no registered repository has this name; the setting applies once one does", "name", name)
+		}
+	}
+	return out
 }

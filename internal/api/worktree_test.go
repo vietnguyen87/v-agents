@@ -59,7 +59,7 @@ func TestWorktreeEndpoints(t *testing.T) {
 		tk := storage.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
 			RepoPath: repo, WorkingDir: repo, Status: storage.StatusCompleted, CreatedAt: now, UpdatedAt: now, LastActivityAt: now}
 		if worktree {
-			wt, branch, err := ws.CreateWorktree(repo, id)
+			wt, branch, err := ws.CreateWorktree(repo, id, "")
 			if err != nil {
 				t.Fatal(err)
 			}

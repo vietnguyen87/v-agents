@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"personal-ai-workspace/internal/workspace"
 )
 
 // Config is the full daemon configuration. Every field has a localhost-safe default.
@@ -75,7 +77,24 @@ type AuthConfig struct {
 type WorkspaceConfig struct {
 	AllowedRepositoryPaths []string `yaml:"allowed_repository_paths"`
 	WorktreeRoot           string   `yaml:"worktree_root"`
+	// DefaultBaseRef is where a new worktree starts when the task names no start point.
+	// A remote-tracking ref (origin/master) is fetched first; if the fetch fails the local
+	// ref is used with an Inbox warning. Empty: the main checkout's HEAD, as before.
+	DefaultBaseRef string `yaml:"default_base_ref"`
+	// DefaultIsolation applies when a task does not choose: auto | worktree | none.
+	DefaultIsolation string `yaml:"default_isolation"`
+	// Repositories holds per-repository settings, keyed by registered repository name.
+	Repositories map[string]RepositorySettings `yaml:"repositories"`
 }
+
+// RepositorySettings overrides workspace defaults for one registered repository.
+type RepositorySettings struct {
+	// Isolation replaces default_isolation for this repository (empty: no override).
+	Isolation string `yaml:"isolation"`
+}
+
+// ValidIsolation reports whether v is an isolation mode tasks accept.
+func ValidIsolation(v string) bool { return v == "auto" || v == "worktree" || v == "none" }
 
 type AgentsConfig struct {
 	DefaultProvider    string `yaml:"default_provider"`
@@ -171,9 +190,10 @@ func DefaultDataDir() string {
 func Default() Config {
 	dataDir := DefaultDataDir()
 	return Config{
-		Server:  ServerConfig{BindAddress: "127.0.0.1", Port: 8080},
-		Storage: StorageConfig{DataDir: dataDir},
-		Auth:    AuthConfig{MaxFailedAttempts: 10, LockoutSeconds: 300},
+		Server:    ServerConfig{BindAddress: "127.0.0.1", Port: 8080},
+		Storage:   StorageConfig{DataDir: dataDir},
+		Workspace: WorkspaceConfig{DefaultBaseRef: "origin/master", DefaultIsolation: "worktree"},
+		Auth:      AuthConfig{MaxFailedAttempts: 10, LockoutSeconds: 300},
 		Agents: AgentsConfig{
 			DefaultProvider:      "claude",
 			MaxConcurrentTasks:   4,
@@ -231,6 +251,7 @@ func (c *Config) fill() {
 	c.Server.TLS.CertFile = expandHome(c.Server.TLS.CertFile)
 	c.Server.TLS.KeyFile = expandHome(c.Server.TLS.KeyFile)
 	c.Logging.File = expandHome(c.Logging.File)
+	c.Workspace.DefaultBaseRef = strings.TrimSpace(c.Workspace.DefaultBaseRef)
 	c.Notifications.AppURL = strings.TrimRight(strings.TrimSpace(c.Notifications.AppURL), "/")
 	c.Notifications.WebPush.Subject = strings.TrimSpace(c.Notifications.WebPush.Subject)
 	if c.Notifications.WebPush.Subject == "" {
@@ -284,6 +305,22 @@ func (c Config) Validate() error {
 	}
 	if strings.TrimSpace(c.Tmux.SessionPrefix) == "" || strings.ContainsAny(c.Tmux.SessionPrefix, ":. ") {
 		return errors.New("tmux.session_prefix must be non-empty and contain no ':', '.' or spaces")
+	}
+	if ref := c.Workspace.DefaultBaseRef; ref != "" {
+		if err := workspace.CheckRef(ref); err != nil {
+			return fmt.Errorf("workspace.default_base_ref: %w", err)
+		}
+		if strings.HasSuffix(ref, "/HEAD") {
+			return fmt.Errorf("workspace.default_base_ref %q may point to a stale branch: name the branch (e.g. origin/master)", ref)
+		}
+	}
+	if !ValidIsolation(c.Workspace.DefaultIsolation) {
+		return fmt.Errorf("workspace.default_isolation %q must be auto, worktree or none", c.Workspace.DefaultIsolation)
+	}
+	for name, r := range c.Workspace.Repositories {
+		if r.Isolation != "" && !ValidIsolation(r.Isolation) {
+			return fmt.Errorf("workspace.repositories.%s.isolation %q must be auto, worktree or none", name, r.Isolation)
+		}
 	}
 	if raw := c.Notifications.WebhookURL; raw != "" {
 		// The URL is a secret, so errors describe the problem without echoing it.

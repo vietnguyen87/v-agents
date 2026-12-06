@@ -203,7 +203,7 @@ func TestCreateWorktreeRunsNoRepositoryHook(t *testing.T) {
 	run(t, repo, "config", "core.hooksPath", hooks)
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	m := NewManager(nil, security.NewPathGuard([]string{repo, root}), root)
-	if _, _, err := m.CreateWorktree(repo, "hooktest-1"); err != nil {
+	if _, _, err := m.CreateWorktree(repo, "hooktest-1", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(marker); err == nil {

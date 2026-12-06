@@ -21,6 +21,7 @@ import (
 	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/power"
 	"personal-ai-workspace/internal/resource"
+	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/task"
 )
 
@@ -124,7 +125,18 @@ func (s *Server) listRepos(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"repositories": repos, "allowed_roots": s.d.Workspace.Guard().Roots()})
+	// Each repository carries the isolation a task gets when it does not choose, so the
+	// new-task form can preselect it.
+	type repoView struct {
+		storage.Repository
+		Isolation string `json:"isolation"`
+	}
+	out := make([]repoView, len(repos))
+	for i, r := range repos {
+		out[i] = repoView{r, s.d.Tasks.DefaultIsolation(r.Name)}
+	}
+	c.JSON(http.StatusOK, gin.H{"repositories": out, "allowed_roots": s.d.Workspace.Guard().Roots(),
+		"default_isolation": s.d.Tasks.DefaultIsolation(""), "default_base_ref": s.d.Tasks.DefaultBaseRef()})
 }
 
 func (s *Server) addRepo(c *gin.Context) {

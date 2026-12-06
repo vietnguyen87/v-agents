@@ -70,6 +70,12 @@ type Options struct {
 	HookURL         string // loopback base URL hooks post to
 	DefaultProvider string
 	PollInterval    time.Duration
+	// DefaultBaseRef is where a new worktree starts when the task names none ("": HEAD).
+	DefaultBaseRef string
+	// DefaultIsolation applies when a task does not choose ("": auto); RepoIsolation
+	// overrides it per registered repository name.
+	DefaultIsolation string
+	RepoIsolation    map[string]string
 }
 
 // Manager implements the task lifecycle.
@@ -112,8 +118,11 @@ type CreateRequest struct {
 	Provider     string `json:"provider"`
 	Category     string `json:"category"`
 	Mode         string `json:"mode"`
-	Isolation    string `json:"isolation"` // auto | worktree | none
-	Start        bool   `json:"start"`
+	Isolation    string `json:"isolation"` // auto | worktree | none; "" = the repository's or the configured default
+	// BranchFrom is where the task's worktree starts: a branch, remote-tracking ref or
+	// commit ("" = workspace.default_base_ref). Needs worktree isolation.
+	BranchFrom string `json:"branch_from"`
+	Start      bool   `json:"start"`
 }
 
 // Create validates and stores a task in CREATED (and starts it when asked).
@@ -145,20 +154,19 @@ func (m *Manager) Create(req CreateRequest, actor string) (storage.Task, error) 
 		return storage.Task{}, fmt.Errorf("provider %s does not support mode %q", req.Provider, req.Mode)
 	}
 	switch req.Isolation {
-	case "":
-		req.Isolation = "auto"
-	case "auto", "worktree", "none":
+	case "", "auto", "worktree", "none":
 	default:
 		return storage.Task{}, errors.New("isolation must be auto, worktree or none")
 	}
+	req.BranchFrom = strings.TrimSpace(req.BranchFrom)
 
-	var repoID, repoPath, dir string
+	var repoID, repoName, repoPath, dir string
 	if req.RepositoryID != "" {
 		repo, err := m.ws.FindRepository(req.RepositoryID)
 		if err != nil {
 			return storage.Task{}, err
 		}
-		repoID, repoPath, dir = repo.ID, repo.Path, repo.Path
+		repoID, repoName, repoPath, dir = repo.ID, repo.Name, repo.Path, repo.Path
 		if req.WorkingDir != "" {
 			sub := req.WorkingDir
 			if !filepath.IsAbs(sub) {
@@ -191,20 +199,41 @@ func (m *Manager) Create(req CreateRequest, actor string) (storage.Task, error) 
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return storage.Task{}, fmt.Errorf("working directory %s is not a directory", dir)
 	}
-	if req.Isolation == "worktree" && repoPath == "" {
+	if req.Isolation == "" {
+		// A default never refuses a task: outside a git repository a worktree default falls
+		// back to auto, the value such tasks always had (nothing to isolate there).
+		if req.Isolation = m.DefaultIsolation(repoName); req.Isolation == "worktree" && repoPath == "" {
+			req.Isolation = "auto"
+		}
+	} else if req.Isolation == "worktree" && repoPath == "" {
 		return storage.Task{}, errors.New("worktree isolation needs a git repository")
+	}
+	if req.BranchFrom != "" {
+		// Only a new worktree can start elsewhere: "auto" may still run in the main checkout.
+		if req.Isolation != "worktree" {
+			return storage.Task{}, errors.New("branch from needs worktree isolation (the main checkout keeps what it has checked out)")
+		}
+		// A remote ref only has to exist locally now; launch fetches it first.
+		resolve, _, _, err := workspace.StartRef(repoPath, req.BranchFrom)
+		if err == nil {
+			_, err = workspace.ResolveStart(repoPath, resolve)
+		}
+		if err != nil {
+			return storage.Task{}, fmt.Errorf("branch from: %w", err)
+		}
 	}
 	now := time.Now().UTC()
 	t := storage.Task{
 		ID: uuid.NewString(), Title: req.Title, Description: req.Description,
 		RepositoryID: repoID, RepoPath: repoPath, WorkingDir: dir, Branch: workspace.CurrentBranch(dir),
-		Provider: req.Provider, Category: req.Category, Mode: req.Mode, Isolation: req.Isolation,
+		Provider: req.Provider, Category: req.Category, Mode: req.Mode, Isolation: req.Isolation, BaseRef: req.BranchFrom,
 		Status: storage.StatusCreated, CreatedAt: now, UpdatedAt: now, LastActivityAt: now,
 	}
 	if err := m.db.Create(&t).Error; err != nil {
 		return t, err
 	}
-	m.audit.Record(actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s", t.Provider, t.Category, t.WorkingDir))
+	m.audit.Record(actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s isolation=%s base_ref=%s",
+		t.Provider, t.Category, t.WorkingDir, t.Isolation, t.BaseRef))
 	m.bus.Publish(event.Event{Type: event.TaskCreated, Source: "task-manager", TaskID: t.ID,
 		Message: "Task created: " + t.Title, Payload: map[string]any{"status": t.Status, "provider": t.Provider}})
 	if req.Start {
@@ -212,6 +241,21 @@ func (m *Manager) Create(req CreateRequest, actor string) (storage.Task, error) 
 	}
 	return t, nil
 }
+
+// DefaultIsolation is the isolation a task in the named repository gets when it does not
+// choose: the repository's configured override, else the configured default, else auto.
+func (m *Manager) DefaultIsolation(repoName string) string {
+	if v := m.opt.RepoIsolation[repoName]; v != "" {
+		return v
+	}
+	if m.opt.DefaultIsolation != "" {
+		return m.opt.DefaultIsolation
+	}
+	return "auto"
+}
+
+// DefaultBaseRef is where a new worktree starts when the task names no start point.
+func (m *Manager) DefaultBaseRef() string { return m.opt.DefaultBaseRef }
 
 // Get loads a task.
 func (m *Manager) Get(id string) (storage.Task, error) {
@@ -356,7 +400,11 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 	dir := t.WorkingDir
 	extra := map[string]any{}
 	if t.WorktreePath == "" && t.RepoPath != "" && m.needsWorktree(*t) {
-		wt, branch, err := m.ws.CreateWorktree(t.RepoPath, t.ID)
+		start, warning, err := m.startPoint(*t)
+		if err != nil {
+			return fail(err)
+		}
+		wt, branch, err := m.ws.CreateWorktree(t.RepoPath, t.ID, start)
 		if err != nil {
 			return fail(err)
 		}
@@ -371,6 +419,9 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 		}
 		t.WorktreePath, t.Branch, t.WorkingDir = wt, branch, dir
 		m.prepareWorktree(*t)
+		if warning != nil {
+			m.bus.Publish(*warning)
+		}
 	}
 	// The first launch records where the work tree started (the empty tree in a repository
 	// without commits); resume and restart keep it, so the task's diff covers everything the

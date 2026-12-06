@@ -48,6 +48,15 @@ func TestRemoteExposureRules(t *testing.T) {
 		{"push bad mailto", "notifications: {web_push: {subject: 'mailto:nobody'}}", "web_push.subject"},
 		{"codex approval policy", "agents: {codex_approval_policy: on-request}", ""},
 		{"codex approval policy removed in codex", "agents: {codex_approval_policy: untrusted}", "codex_approval_policy"},
+		{"base ref branch", "workspace: {default_base_ref: origin/main}", ""},
+		{"base ref off", "workspace: {default_base_ref: ''}", ""},
+		{"base ref option", "workspace: {default_base_ref: '--upload-pack=x'}", "default_base_ref"},
+		{"base ref with space", "workspace: {default_base_ref: 'a b'}", "default_base_ref"},
+		{"base ref remote HEAD", "workspace: {default_base_ref: origin/HEAD}", "default_base_ref"},
+		{"isolation none", "workspace: {default_isolation: none}", ""},
+		{"isolation unknown", "workspace: {default_isolation: always}", "default_isolation"},
+		{"repo isolation", "workspace: {repositories: {be-tix: {isolation: auto}}}", ""},
+		{"repo isolation unknown", "workspace: {repositories: {be-tix: {isolation: sometimes}}}", "repositories.be-tix.isolation"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -82,5 +91,15 @@ func TestAppURLTrailingSlashTrimmed(t *testing.T) {
 	}
 	if d := Default(); d.Notifications.WebPush.Enabled || d.Notifications.WebPush.IncludeExcerpt {
 		t.Fatal("web push and its excerpt must be off by default")
+	}
+}
+
+func TestWorkspaceStartPointDefaults(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Workspace.DefaultBaseRef != "origin/master" || cfg.Workspace.DefaultIsolation != "worktree" {
+		t.Fatalf("defaults: base ref %q, isolation %q", cfg.Workspace.DefaultBaseRef, cfg.Workspace.DefaultIsolation)
 	}
 }
