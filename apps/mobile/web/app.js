@@ -85,6 +85,7 @@ const S = {
   unread: 0, chatPending: null, drafts: {}, inboxStale: false,
   focusTask: null, focusScrolled: false, // task an alert link opened the Inbox at
   replied: new Map(), // task id -> time of a sent reply, until the task's next event
+  lastReplies: {}, sheetStale: null, // task id whose open sheet needs a redraw
 };
 
 function toast(msg, sev = 'info') {
@@ -139,8 +140,9 @@ async function loadTasks() {
     const reposReq = S.reposLoaded ? null : api('/api/v1/repositories').then((r) => { S.repos = r.repositories || []; S.reposLoaded = true; }).catch(() => {});
     const [data] = await Promise.all([api('/api/v1/tasks' + q), reposReq]);
     S.tasks = (data.tasks || []).filter((t) => S.taskFilter !== 'archived' || t.archived);
+    S.lastReplies = data.last_replies || {}; // task id -> the agent's last reply (older hosts send none)
     renderTasks();
-  } catch (e) { renderError('#taskList', e); }
+  } catch (e) { $('#summary').className = 'hidden'; renderError('#taskList', e); }
 }
 function renderError(sel, e) {
   const authHint = e.kind === 'auth' ? '<p>Open the connection profile and paste a client token.</p>' : '';
@@ -149,31 +151,60 @@ function renderError(sel, e) {
 // Short status words for people; the raw state stays in the class for its colour.
 const STATUS_LABEL = { CREATED: 'Not started', QUEUED: 'Queued', RUNNING: 'Running', WAITING_FOR_INPUT: 'Needs reply',
   WAITING_FOR_APPROVAL: 'Needs approval', COMPLETED: 'Done', FAILED: 'Failed', CANCELLED: 'Cancelled' };
+// A task's place for people: the registered repository name, else the folder name.
+function repoName(t) {
+  const repo = S.repos.find((x) => x.id === t.repository_id);
+  return (repo && repo.name) || baseName(t.repo_path || t.working_dir);
+}
 const statusPill = (s) => `<span class="status st-${esc(s)}" title="${esc(s)}">${esc(STATUS_LABEL[s] || s.replace(/_/g, ' ').toLowerCase())}</span>`;
+// renderSummary answers "does anything need me" in one line above the Active list. Counts
+// come from the loaded list, so the band shows only on the Active filter, where they match
+// the cards under it. When something needs the user it is a button that opens the Inbox.
+function renderSummary() {
+  const box = $('#summary');
+  const n = (st) => S.tasks.filter((t) => t.status === st).length;
+  const [appr, reply, run, queued] = [n('WAITING_FOR_APPROVAL'), n('WAITING_FOR_INPUT'), n('RUNNING'), n('QUEUED')];
+  if (S.taskFilter !== 'active' || !(appr + reply + run + queued)) { box.className = 'hidden'; box.innerHTML = ''; return; }
+  const need = (k) => (k === 1 ? 'needs' : 'need');
+  const needs = [appr && `${appr} ${need(appr)} approval`, reply && `${reply} ${need(reply)} reply`].filter(Boolean);
+  const busy = [run && `${run} running`, queued && `${queued} queued`].filter(Boolean);
+  const text = [...(needs.length ? needs : ['Nothing needs you']), ...busy].join(' · ');
+  box.className = '';
+  box.innerHTML = needs.length
+    ? `<button type="button" class="summary needs" data-act="inbox">${esc(text)}</button>`
+    : `<div class="summary">${esc(text)}</div>`;
+}
 function renderTasks() {
+  renderSummary();
   if (!S.tasks.length) {
     $('#taskList').innerHTML = `<div class="empty">No ${S.taskFilter === 'all' ? '' : S.taskFilter} tasks.<br>Create one with “+ Task”.</div>`;
     return;
   }
   // A card says what, where and when: the registered repository name, else the folder name
-  // (full path on hover), the agent and the last activity, plus why it is in its state.
-  // Paths, branch, mode and ID live in the task sheet.
+  // (full path on hover), the agent and the last activity, plus why it is in its state and
+  // the agent's last reply (plain text, 2 lines). Paths, branch, mode and ID live in the
+  // task sheet.
   $('#taskList').innerHTML = S.tasks.map((t) => {
     const path = t.repo_path || t.working_dir;
-    const repo = S.repos.find((x) => x.id === t.repository_id);
+    const reply = (S.lastReplies || {})[t.id];
     return `
     <div class="card task" data-task="${esc(t.id)}">
       <div class="row1"><div class="title">${esc(t.title)}</div>${statusPill(t.status)}</div>
-      <div class="meta"><span title="${esc(path)}">${esc((repo && repo.name) || baseName(path) || '—')}</span> · ${esc(t.provider)} · ${ago(t.last_activity_at)}</div>
+      <div class="meta"><span title="${esc(path)}">${esc(repoName(t) || '—')}</span> · ${esc(t.provider)} · ${ago(t.last_activity_at)}</div>
       ${t.status_reason ? `<div class="meta reason" title="${esc(t.status_reason)}">${esc(t.status_reason)}</div>` : ''}
+      ${reply ? `<div class="reply clamp2">${esc(reply)}</div>` : ''}
     </div>`;
   }).join('');
 }
 
+// taskReq numbers openTask loads: when refreshes overlap (a reply, an event, a focusout),
+// only the newest one draws, so an older response never replaces a fresher one.
+let taskReq = 0;
 async function openTask(id) {
   // Show the sheet at once (placeholder lines) and fill it when the data arrives; a
   // refresh of the task already shown keeps its content until then.
   const key = `task:${id}`;
+  const req = ++taskReq;
   if (!sheetShows(key)) {
     const known = S.tasks.find((x) => x.id === id);
     openSheet(known ? known.title : 'Task', SKELETON, key);
@@ -181,7 +212,7 @@ async function openTask(id) {
   const gen = sheetGen;
   let d;
   try { d = await api(`/api/v1/tasks/${id}`); } catch (e) {
-    if (gen === sheetGen) $('#sheetContent').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    if (gen === sheetGen && req === taskReq) $('#sheetContent').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
     else toast(e.message, 'error');
     return;
   }
@@ -194,13 +225,27 @@ async function openTask(id) {
   if (t.session_id) {
     try { output = (await api(`/api/v1/sessions/${t.session_id}/output?lines=60`)).output; } catch { output = ''; }
   }
-  if (gen !== sheetGen) return; // closed, or another sheet opened, while loading
+  if (gen !== sheetGen || req !== taskReq) return; // closed, another sheet opened, or a newer load started
   const usage = (d.usage || []).map((u) => `${u.input_tokens} in / ${u.output_tokens} out tokens${u.cost_usd != null ? ` · $${u.cost_usd.toFixed(4)}` : ''} <span class="meta">(${esc(u.source)})</span>`).join('<br>') || '<span class="meta">Not reported by the provider</span>';
   const ended = ['COMPLETED', 'FAILED', 'CANCELLED'].includes(t.status);
   const liveWt = t.worktree_path && !t.worktree_removed_at;
+  // What the user acts on comes first: pending approvals (they block the agent), then the
+  // agent's last reply (notifications are newest first) with a reply box while it waits,
+  // then the actions. IDs,
+  // paths, output and timeline sit under "Technical details", kept open across refreshes.
+  const lastReply = (d.notifications || []).find((n) => n.type === 'agent.waiting_for_input' && n.detail);
+  // Same guard as the Inbox: right after a reply the task still reads WAITING until the
+  // agent's hook arrives, and a second Send would type into the agent's new turn.
+  const canReply = t.status === 'WAITING_FOR_INPUT' && t.mode === 'interactive'
+    && !(Date.now() - (S.replied.get(t.id) || 0) < 15000);
+  const techOpen = sheetShows(key) && !!$('#sheetContent details.tech[open]');
   openSheet(t.title, `
     ${statusPill(t.status)}
     ${t.status_reason ? `<div class="meta">${esc(t.status_reason)}</div>` : ''}
+    ${pending.map((a) => approvalCard(a)).join('')}
+    ${lastReply || canReply ? `<div class="card lastreply">
+      ${lastReply ? `<h3>Agent's last reply</h3>${lastMessageHTML(lastReply.detail)}` : ''}
+      ${canReply ? replyFormHTML(t.id) : ''}</div>` : ''}
     <div class="actions">
       ${t.status === 'CREATED' ? `<button class="btn primary" data-act="start" data-id="${t.id}">Start</button>` : ''}
       ${t.status === 'WAITING_FOR_INPUT' ? `<button class="btn ok" data-act="complete" data-id="${t.id}">Mark done</button>` : ''}
@@ -210,7 +255,9 @@ async function openTask(id) {
       ${ended && !t.archived ? `<button class="btn" data-act="archive" data-id="${t.id}" ${liveWt ? 'data-wt="1"' : ''}>Archive</button>` : ''}
       ${ended && liveWt ? `<button class="btn" data-act="wtsheet" data-mode="remove" data-id="${t.id}">Remove worktree</button>` : ''}
     </div>
-    ${pending.map((a) => approvalCard(a)).join('')}
+    ${t.working_dir ? `<h3>Changes</h3><div id="changes" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>` : ''}
+    ${t.description ? `<h3>Description</h3><div class="card">${esc(t.description)}</div>` : ''}
+    <details class="adv tech"${techOpen ? ' open' : ''}><summary>Technical details</summary>
     <dl class="kv card">
       <dt>Task ID</dt><dd class="mono">${esc(t.id)}</dd>
       <dt>Agent</dt><dd>${esc(t.provider)} (${esc(t.mode)})</dd>
@@ -225,13 +272,14 @@ async function openTask(id) {
       <dt>Progress</dt><dd>${t.progress != null ? Math.round(t.progress * 100) + '%' : '<span class="meta">not reported</span>'}</dd>
       <dt>Usage</dt><dd>${usage}</dd>
     </dl>
-    ${t.working_dir ? `<h3>Changes</h3><div id="changes" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>` : ''}
     ${d.session ? `<div class="meta">SSH: <code>${esc(d.session.attach_command)}</code></div>` : ''}
-    ${t.description ? `<h3>Description</h3><div class="card">${esc(t.description)}</div>` : ''}
     ${output ? `<h3>Latest output</h3><div class="output">${ansiToHtml(output.trimEnd().split('\n').slice(-40).join('\n'))}</div>` : ''}
     <h3>Timeline</h3>
     <div class="timeline">${(d.events || []).slice(-30).reverse().map((e) => `<div>${new Date(e.created_at).toLocaleTimeString()} · ${esc(e.message || e.type)}</div>`).join('') || '—'}</div>
+    </details>
   `, key);
+  const rf = $('#sheetContent form[data-reply]');
+  if (rf) rf.elements.text.value = S.drafts[t.id] || ''; // drafts are shared with the Inbox
   if (t.working_dir) loadChanges(t.id);
 }
 
@@ -381,16 +429,17 @@ async function newTaskForm() {
     S.defaultBaseRef = r.default_base_ref || '';
   } catch (e) { toast(e.message, 'error'); return; }
   const cats = ['coding', 'code_review', 'testing', 'debugging', 'research', 'design', 'documentation', 'operations'];
-  // Title, instructions and repository up front; the rest sits under "Advanced options",
-  // preset from the previous task. Without a repository a directory is needed, so the
+  // Instructions and repository up front; the title defaults to the first line of the
+  // instructions (titleFrom). The rest sits under "Advanced options", preset from the
+  // previous task. Without a repository a directory is needed, so the
   // advanced part opens whenever "use a directory" is selected.
   const last = store.get('taskDefaults', {});
   openSheet('New task', `
     <form id="taskForm">
-      <div class="field"><label>Title</label><input name="title" required maxlength="200" placeholder="Fix flaky login test"></div>
-      <div class="field"><label>Instructions</label><textarea name="description" placeholder="What should the agent do?"></textarea></div>
+      <div class="field"><label>Instructions</label><textarea name="description" required placeholder="What should the agent do?"></textarea></div>
       <div class="field"><label>Repository</label><select name="repository_id">${S.repos.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}<option value="">— use a directory —</option></select></div>
       <details class="adv"><summary>Advanced options</summary>
+        <div class="field"><label>Title (optional)</label><input name="title" maxlength="200" placeholder="First line of the instructions"></div>
         <div class="row">
           <div class="field"><label>Agent</label><select name="provider">${S.providers.map((x) => `<option value="${esc(x.provider)}" ${x.available ? '' : 'disabled'}>${esc(x.display_name)}${x.available ? '' : ' (not installed)'}</option>`).join('')}</select></div>
           <div class="field"><label>Category</label><select name="category">${cats.map((c) => `<option value="${c}">${c.replace('_', ' ')}</option>`).join('')}</select></div>
@@ -444,10 +493,23 @@ function syncBranchFrom() {
 // more time than the default.
 const LAUNCH_TIMEOUT = 45;
 
+// titleFrom makes a task title from its instructions: the first non-empty line, trimmed,
+// cut to 80 characters at the last space (hard cut without one), with "…" when cut.
+function titleFrom(text) {
+  const line = (String(text).split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/\s+/g, ' ');
+  const chars = [...line];
+  if (chars.length <= 80) return line;
+  const head = chars.slice(0, 80).join('');
+  const sp = chars[80] === ' ' ? head.length : head.lastIndexOf(' '); // a word ending at 80 stays whole
+  return (sp > 0 ? head.slice(0, sp) : head).trimEnd() + '…';
+}
+
 async function submitTask(form) {
   const f = new FormData(form);
   const body = Object.fromEntries(f.entries());
   body.start = f.get('start') === 'on';
+  if (!String(body.title || '').trim()) body.title = titleFrom(body.description);
+  if (!body.title) { toast('Write what the agent should do first', 'error'); form.elements.description.focus(); return; }
   // One request at a time: a second tap while the first is still fetching makes a duplicate task.
   const btn = form.querySelector('button.primary');
   const label = btn.textContent;
@@ -672,12 +734,15 @@ async function loadInbox() {
   try {
     const q = S.inboxFilter === 'unread' ? '?unread=1&limit=200' : '?limit=200';
     const d = await api('/api/v1/notifications' + q);
-    let ns = d.notifications || [];
+    // A start needs no action (stored read; still in the task's Timeline).
+    let ns = (d.notifications || []).filter((n) => n.type !== 'agent.started');
     if (S.inboxFilter === 'approvals') ns = ns.filter((n) => n.type.includes('permission') || n.type.includes('approval'));
     if (S.inboxFilter === 'problems') ns = ns.filter((n) => n.severity !== 'info');
     setUnread(d.unread);
     const [appr, waitingTasks] = await Promise.all([api('/api/v1/approvals?status=pending'),
       api('/api/v1/tasks?status=WAITING_FOR_INPUT').catch(() => ({ tasks: [] }))]);
+    // Repository names come from the tasks already loaded; an unknown task shows none.
+    const known = new Map([...S.tasks, ...(waitingTasks.tasks || [])].map((t) => [t.id, t]));
     const pend = new Map((appr.approvals || []).map((a) => [a.id, a]));
     // Only the newest question of a task that is still waiting gets a reply box; older
     // entries are history and show the message only.
@@ -702,7 +767,7 @@ async function loadInbox() {
       return `<div class="card note ${n.read_at ? '' : 'unread'}" data-note="${esc(n.id)}" data-for="${esc(n.task_id)}">
         <div class="sev ${esc(n.severity)}"></div>
         <div class="body"><div class="msgtext">${esc(n.message)}</div>
-        <div class="meta">${esc(n.type)} · ${esc(n.source)} · ${ago(n.created_at)}${n.task_id ? ' · #' + short(n.task_id) : ''}</div>
+        <div class="meta">${esc([noteLabel(n.type), known.has(n.task_id) && repoName(known.get(n.task_id)), ago(n.created_at)].filter(Boolean).join(' · '))}</div>
         ${lastMessageHTML(n.detail)}${n.replyBox ? replyFormHTML(n.task_id) : ''}
         ${acts.length ? `<div class="acts">${acts.map((a) => `<button class="btn small ${a.id === 'approve' || a.id === 'complete' ? 'ok' : a.id === 'reject' ? 'danger' : ''}" data-nact="${esc(a.id)}" data-note="${esc(n.id)}" data-task="${esc(n.task_id)}" data-session="${esc(n.session_id)}" data-approval="${esc(n.approval_id)}">${esc(a.label)}</button>`).join('')}</div>` : ''}
         </div></div>`;
@@ -711,6 +776,11 @@ async function loadInbox() {
     if (S.focusTask) focusInboxTask();
   } catch (e) { renderError('#inboxList', e); }
 }
+// Inbox items say what happened in words, never as an event type.
+const NOTE_LABEL = { 'agent.waiting_for_input': 'Needs reply', 'agent.permission_requested': 'Needs approval',
+  'agent.approval_requested': 'Needs approval', 'approval.decided': 'Approval answered', 'agent.failed': 'Failed',
+  'agent.completed': 'Done', 'worktree.warning': 'Worktree warning', 'host.threshold_exceeded': 'Host alert' };
+const noteLabel = (type) => NOTE_LABEL[type] || type.replace(/[._]/g, ' ');
 // focusInboxTask highlights the newest item of the task an alert link named and shows its
 // whole message; it scrolls there once. Redraws (e.g. replayed events right after opening)
 // keep the highlight until the user taps in the list or leaves the tab. An unknown task
@@ -739,22 +809,28 @@ function replyFormHTML(taskId) {
     <button class="btn primary small" type="submit">Send</button></div></form>`;
 }
 const replyFocused = () => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest('form[data-reply]'));
-// sendReply answers a waiting task from its Inbox item. The answer is one line: the
-// server turns newlines into spaces so Enter is pressed only once.
+// sendReply answers a waiting task from its Inbox item or its task sheet. The answer is one
+// line: the server turns newlines into spaces so Enter is pressed only once. Afterwards the
+// sheet (when it shows the task) and the Inbox (when it is the tab) are redrawn.
 async function sendReply(f) {
   const inp = f.elements.text, btn = f.querySelector('[type=submit]'), id = f.dataset.reply;
   const text = inp.value.trim();
   if (!text || btn.disabled) { inp.focus(); return; }
   btn.disabled = true;
+  // Set before sending: a redraw while the request is in flight must not offer Send again.
+  S.replied.set(id, Date.now());
   try {
     await api(`/api/v1/tasks/${id}/reply`, { method: 'POST', body: { text } });
-    delete S.drafts[id]; inp.value = ''; inp.blur(); S.replied.set(id, Date.now());
+    delete S.drafts[id]; inp.value = ''; inp.blur();
     toast('Reply sent to the agent');
   } catch (e) {
+    S.replied.delete(id);
     if (e.status === 409) toast('No longer waiting: the task has moved on', 'info'); else toast(e.message, 'error');
   }
   btn.disabled = false;
-  S.inboxStale = false; loadInbox(); refreshUnread();
+  if (sheetShows(`task:${id}`)) openTask(id);
+  if (S.tab === 'inbox') { S.inboxStale = false; loadInbox(); }
+  refreshUnread();
 }
 function setUnread(n) {
   S.unread = n; const b = $('#inboxBadge');
@@ -799,6 +875,10 @@ function markSuccess(p) {
   if (x) { x.lastSuccess = new Date().toISOString(); store.set('profiles', ps); }
 }
 let refreshTimer = null;
+// Events that change the first screen of a task sheet (status, last reply, approvals).
+// They come about once per agent turn; each redraw reloads the Changes list (an open file
+// diff closes). Tool events are left out, as they would redraw many times per turn.
+const SHEET_REFRESH = new Set(['task.status_changed', 'agent.waiting_for_input', 'agent.permission_requested', 'agent.approval_requested']);
 function onEvent(ev, ws, p) {
   const cur = store.get(cursorKey(p), 0);
   if (ev.seq <= cur || S.seen.has(ev.id)) return; // duplicate (replay overlap)
@@ -808,10 +888,14 @@ function onEvent(ev, ws, p) {
   ws.send(JSON.stringify({ type: 'ack', seq: ev.seq }));
   const live = Date.now() - new Date(ev.created_at).getTime() < 60000;
   if (live && (ev.severity !== 'info' || ['agent.completed', 'agent.waiting_for_input'].includes(ev.type))) toast(ev.message, ev.severity);
+  if (ev.task_id && SHEET_REFRESH.has(ev.type) && sheetShows(`task:${ev.task_id}`)) S.sheetStale = ev.task_id;
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
     refreshUnread();
     if (S.tab === 'work') loadTasks();
+    // The open task sheet shows the agent's new reply or approval; not while a reply is typed.
+    if (!S.sheetStale || !sheetShows(`task:${S.sheetStale}`)) S.sheetStale = null;
+    else if (!replyFocused()) { openTask(S.sheetStale); S.sheetStale = null; } // else: on focusout
     // Redrawing the Inbox while the user types a reply would close the phone keyboard;
     // refresh once the field loses focus instead.
     if (S.tab === 'inbox') { if (replyFocused()) S.inboxStale = true; else loadInbox(); }
@@ -1192,6 +1276,9 @@ document.addEventListener('click', async (e) => {
     case 'pushtest': pushTest(btn); break;
     case 'confirm': if (S.chatPending) { const p = S.chatPending; S.chatPending = null; btn.parentElement.remove(); runCommand(p); } break;
     case 'dismiss': S.chatPending = null; btn.parentElement.remove(); chatMsg('bot', 'Cancelled.'); break;
+    case 'inbox': // the Work summary: show every item, as an alert link does
+      S.inboxFilter = 'all'; $$('#inboxFilter button').forEach((b) => b.classList.toggle('on', b.dataset.f === 'all'));
+      showTab('inbox'); break;
     case 'nav': showTab(d.tab); if (d.tab === 'work' && d.task) openTask(d.task); if (d.tab === 'terminal') loadSessions(d.session); break;
     case 'copytext': navigator.clipboard.writeText(d.text).then(() => toast('Copied')); break;
     default:
@@ -1223,8 +1310,12 @@ document.addEventListener('input', (e) => {
   if (f) S.drafts[f.dataset.reply] = e.target.value;
 });
 document.addEventListener('focusout', (e) => {
-  if (!S.inboxStale || !(e.target.closest && e.target.closest('form[data-reply]'))) return;
-  setTimeout(() => { if (S.inboxStale && !replyFocused()) { S.inboxStale = false; loadInbox(); } }, 300);
+  if (!(S.inboxStale || S.sheetStale) || !(e.target.closest && e.target.closest('form[data-reply]'))) return;
+  setTimeout(() => {
+    if (replyFocused()) return;
+    if (S.inboxStale) { S.inboxStale = false; loadInbox(); }
+    if (S.sheetStale) { const id = S.sheetStale; S.sheetStale = null; if (sheetShows(`task:${id}`)) openTask(id); }
+  }, 300);
 });
 $('#termInput').addEventListener('input', (e) => {
   if (S.ctrl && e.target.value.length) { sendTerm('', [`C-${e.target.value[0].toLowerCase()}`]); e.target.value = ''; S.ctrl = false; $('#ctrlKey').classList.remove('on'); }

@@ -1,6 +1,8 @@
 :root {
   --bg: #0f1420; --surface: #182031; --surface2: #212b40; --border: #2a3550;
   --text: #e6ebf5; --muted: #8b97b0; --accent: #5b8cff; --green: #34c77b;
+  /* Filled surfaces with white text: #3a6ae0 gives 4.86:1 (--accent is 3.16:1, text use only). */
+  --accent-strong: #3a6ae0;
   --amber: #f0b429; --red: #ef5b5b; --purple: #a57cff;
   --tabbar: 64px; --topbar: 52px;
 }
@@ -38,16 +40,16 @@ main { padding: calc(var(--topbar) + env(safe-area-inset-top) + 10px) 12px calc(
 .btn { border: 1px solid var(--border); background: var(--surface); padding: 8px 14px; border-radius: 10px; cursor: pointer;
   min-height: 44px; }
 .btn:disabled { opacity: .45; cursor: default; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.btn.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; font-weight: 600; }
 .btn.danger { border-color: var(--red); color: var(--red); }
 .btn.ok { border-color: var(--green); color: var(--green); }
 .btn.small { padding: 5px 10px; font-size: 13px; min-height: 36px; }
 
 /* Press feedback: transform only, so nothing around the pressed element moves. */
-.btn, .seg button, .keys button, .hints button, .tabbar button, .filebtn, .task, .chip {
+.btn, .seg button, .keys button, .hints button, .tabbar button, .filebtn, .task, .chip, .summary {
   transition: transform .12s ease-out, opacity .12s ease-out; }
 .btn:active:not(:disabled), .seg button:active, .keys button:active, .hints button:active,
-.tabbar button:active, .chip:active { transform: scale(.96); opacity: .85; }
+.tabbar button:active, .chip:active, .summary.needs:active { transform: scale(.96); opacity: .85; }
 .task:active, .filebtn:active { transform: scale(.985); opacity: .9; }
 
 .list { display: flex; flex-direction: column; gap: 10px; }
@@ -57,6 +59,15 @@ main { padding: calc(var(--topbar) + env(safe-area-inset-top) + 10px) 12px calc(
 .task .row1 { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
 .task .title { font-weight: 600; }
 .task .meta.reason { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task .reply { color: var(--muted); font-size: 14px; margin-top: 6px; white-space: pre-line; overflow-wrap: anywhere; }
+.clamp2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+/* Work summary: one line on what needs the user; amber rule when something does. */
+.summary { display: block; width: 100%; text-align: left; font-size: 16px; padding: 12px 14px; margin-bottom: 10px;
+  background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--border); border-radius: 12px; color: var(--muted); }
+.summary.needs { border-left-color: var(--amber); color: var(--text); cursor: pointer; min-height: 44px; }
+.summary.needs::after { content: " ›"; color: var(--muted); }
+.lastreply { margin-top: 10px; }
+.lastreply h3 { margin-bottom: 0; }
 .meta { color: var(--muted); font-size: 13px; margin-top: 4px; overflow-wrap: anywhere; }
 .status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 3px 9px;
   border-radius: 999px; white-space: nowrap; }
@@ -75,7 +86,7 @@ main { padding: calc(var(--topbar) + env(safe-area-inset-top) + 10px) 12px calc(
   height: 46vh; overflow: auto; font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; color: #d6dbe6; }
 .keys { display: flex; gap: 6px; overflow-x: auto; padding: 8px 0; }
 .keys button { flex: none; border: 1px solid var(--border); background: var(--surface2); padding: 8px 11px; border-radius: 9px; font-size: 13px; cursor: pointer; }
-.keys button.on { background: var(--accent); border-color: var(--accent); }
+.keys button.on { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
 .termform, .chatform { display: flex; gap: 8px; }
 .termform input, .chatform input, .field input, .field select, .field textarea, #sessionPick {
   flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; }
@@ -103,7 +114,7 @@ th { color: var(--muted); font-weight: 500; }
 
 .chatlog { display: flex; flex-direction: column; gap: 8px; min-height: 40vh; margin-bottom: 10px; }
 .msg { max-width: 88%; padding: 9px 12px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.msg.me { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+.msg.me { align-self: flex-end; background: var(--accent-strong); color: #fff; border-bottom-right-radius: 4px; }
 .msg.bot { align-self: flex-start; background: var(--surface); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
 .msg .cmd { display: inline-block; font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--purple); margin-bottom: 4px; }
 .msg .acts { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
@@ -120,14 +131,14 @@ th { color: var(--muted); font-weight: 500; }
 .note .msgtext { overflow-wrap: anywhere; }
 .note.unread .msgtext { font-weight: 600; }
 .note .acts { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
-.note .lastmsg { margin-top: 8px; padding: 8px 10px; background: var(--surface2); border-radius: 10px;
+.note .lastmsg, .lastreply .lastmsg { margin-top: 8px; padding: 8px 10px; background: var(--surface2); border-radius: 10px;
   white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
-.note .lastmsg.clamp { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.note .lastmsg.clamp, .lastreply .lastmsg.clamp { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
 .linkbtn { border: 0; background: none; color: var(--accent); padding: 4px 0; font-size: 13px; cursor: pointer; }
-.note .reply { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
-.note .reply .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.note .reply, .lastreply .reply { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.note .reply .chips, .lastreply .reply .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 /* Inbox actions are the ones used most, often one-handed: full touch-size targets. */
-.note .btn.small { min-height: 44px; padding: 8px 14px; font-size: 14px; }
+.note .btn.small, .lastreply .btn.small { min-height: 44px; padding: 8px 14px; font-size: 14px; }
 
 .tabbar { position: fixed; bottom: 0; left: 0; right: 0; height: calc(var(--tabbar) + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom); display: flex; background: rgba(15,20,32,.97); border-top: 1px solid var(--border); z-index: 10; }
