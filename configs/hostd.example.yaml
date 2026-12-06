@@ -25,6 +25,11 @@ auth:
 workspace:
   allowed_repository_paths: [] # example: [~/code, ~/work]  — tasks may only run inside these
   worktree_root: ""            # default: <data_dir>/worktrees
+  default_base_ref: origin/master  # where a new worktree starts; fetched first. "" = the main checkout's HEAD
+  default_isolation: worktree  # auto | worktree | none, for tasks that do not choose
+  # repositories:              # per registered repository name, overrides default_isolation
+  #   <registered-name>:
+  #     isolation: auto        # example: the first task runs in the main checkout, as before
 
 agents:
   default_provider: claude
@@ -32,6 +37,7 @@ agents:
   claude_path: claude
   codex_path: codex
   claude_permission_mode: default  # "default" keeps your own Claude Code setting; or manual, acceptEdits, plan…
+  codex_approval_policy: ""        # empty keeps your own Codex setting; or on-request, on-failure, never
   enable_mock_provider: false      # deterministic test agent
 
 tmux:
@@ -65,10 +71,34 @@ terminal:
   web_input_enabled: true      # let authenticated clients type into managed sessions
   ssh_port: 22                 # shown to clients for SSH attach
 
+power:
+  keep_awake: true             # macOS: prevent idle sleep (caffeinate -i -s) while any task is running or
+                               # waiting for you; released when none are. Closing a laptop lid still sleeps.
+
 notifications:
   # Optional. An https URL that receives a JSON POST when an agent needs approval or
   # input, completes or fails — e.g. a Teams workflow
   # that posts to a chat, so the phone is alerted while the web app is closed.
-  # Only the task title and the kind of event are sent; never commands or output.
+  # Only the task title, a short text for the kind of event and ids are sent; never commands,
+  # paths or agent output (unless include_excerpt is true).
   # The URL is a secret: keep this file private (chmod 600). Test: hostd notify-test
   webhook_url: ""
+  # Optional. The web app's https address as the phone reaches it, with no path, query or
+  # fragment. When set, each alert links to the task's Inbox item (ids only).
+  # example: https://<machine>.<tailnet>.ts.net
+  app_url: ""
+  # Off by default. When true, waiting-for-input alerts also carry up to 280 characters of
+  # the agent's last reply (secrets masked; other content is not filtered).
+  include_excerpt: false
+  # Web Push straight to phones that turned alerts on in the Home Screen app (Connection
+  # profiles → Alerts on this phone). While push reaches a phone, webhook_url is not used:
+  # it becomes the fallback. The Mac must reach *.push.apple.com:443 (iPhone) and
+  # fcm.googleapis.com:443 (Chrome). Payloads are end-to-end encrypted.
+  web_push:
+    enabled: false
+    # VAPID contact the push services see; defaults to app_url (needed when enabled
+    # without app_url). If Apple answers BadJwtToken, use mailto:you@example.com.
+    subject: ""
+    # Off by default: when true, waiting-for-input alerts show the start of the agent's
+    # last reply on the lock screen. include_excerpt above applies to the webhook only.
+    include_excerpt: false

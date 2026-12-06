@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"personal-ai-workspace/internal/agent/mock"
 	"personal-ai-workspace/internal/command"
 	"personal-ai-workspace/internal/snapshot"
 	"personal-ai-workspace/internal/storage"
@@ -61,12 +62,30 @@ func Run(path, exe, version string, web fs.FS) error {
 	add("move", err, d)
 	d, err = stepAct(sb, taskID)
 	add("act", err, d)
+	d, err = stepApprovalReview(sb)
+	add("approval_review", err, d)
+	d, err = stepHostCheck(sb)
+	add("host_check", err, d)
 	d, err = stepCommands(sb, taskID)
 	add("commands", err, d)
 	d, err = stepEvents(sb, taskID)
 	add("events", err, d)
+	d, err = stepStartupPrompt(sb)
+	add("startup_prompt", err, d)
+	d, err = stepRestartAndDone(sb)
+	add("restart_and_done", err, d)
+	d, err = stepReply(sb)
+	add("reply", err, d)
+	d, err = stepDiff(sb)
+	add("diff", err, d)
+	d, err = stepWorktreeLifecycle(sb)
+	add("worktree_lifecycle", err, d)
+	d, err = stepStartPoint(sb)
+	add("start_point", err, d)
 	d, err = stepConcurrencyRecovery(sb)
 	add("concurrency_recovery", err, d)
+	d, err = stepLockout(sb) // last API step: it leaves this address locked for bad tokens
+	add("lockout", err, d)
 	d, err = stepHUD(sb)
 	add("hud", err, d)
 
@@ -250,6 +269,215 @@ func stepEvents(sb *Sandbox, taskID string) (string, error) {
 		return "", errors.New("no persisted notifications for the task")
 	}
 	return fmt.Sprintf("WebSocket replay from cursor 0 delivered %d ordered events; reconnect from cursor %d delivered %d new, 0 duplicates; %d notifications persisted for the task", len(evs), last, len(more), len(inbox.Notifications)), nil
+}
+
+// stepStartupPrompt covers an agent that waits at a startup screen before any hook runs
+// (like Codex's hook or folder trust question): the task must not look RUNNING.
+func stepStartupPrompt(sb *Sandbox) (string, error) {
+	task, err := sb.CreateTask("Startup prompt", "testing", "interactive", "startup")
+	if err != nil {
+		return "", err
+	}
+	if task, err = sb.WaitStatus(task.ID, 10*time.Second, storage.StatusWaitingForApproval); err != nil {
+		return "", err
+	}
+	var inbox struct {
+		Notifications []storage.Notification `json:"notifications"`
+	}
+	sb.API("GET", "/api/v1/notifications?task_id="+task.ID, nil, &inbox)
+	var item *storage.Notification
+	for i, n := range inbox.Notifications {
+		if n.Type == "agent.permission_requested" {
+			item = &inbox.Notifications[i]
+		}
+	}
+	if item == nil {
+		return "", errors.New("no Inbox item for the startup prompt")
+	}
+	if !strings.Contains(item.Actions, "open_terminal") || strings.Contains(item.Actions, "approve") {
+		return "", fmt.Errorf("startup prompt Inbox actions are %s, want Open terminal only", item.Actions)
+	}
+	if _, err := sb.API("POST", "/api/v1/sessions/"+task.SessionID+"/input", map[string]any{"keys": []string{"Enter"}}, nil); err != nil {
+		return "", err
+	}
+	if _, err := sb.WaitStatus(task.ID, 20*time.Second, storage.StatusCompleted); err != nil {
+		return "", err
+	}
+	_, evs, err := sb.StreamEvents(0, 1500*time.Millisecond)
+	if err != nil {
+		return "", err
+	}
+	answered := false
+	for _, e := range evs {
+		answered = answered || (e.TaskID == task.ID && e.Type == "task.status_changed" && strings.Contains(e.Payload, "terminal prompt answered"))
+	}
+	if !answered {
+		return "", errors.New("task did not return to RUNNING when the prompt screen cleared")
+	}
+	return fmt.Sprintf("startup screen → WAITING_FOR_APPROVAL with Inbox item %q (Open terminal); Enter cleared it → RUNNING → COMPLETED", item.Message), nil
+}
+
+// stepRestartAndDone: a task whose agent stopped before starting a conversation is
+// restarted in a new session (there is nothing to resume), and a task waiting for
+// input can be marked done by the user.
+func stepRestartAndDone(sb *Sandbox) (string, error) {
+	t, err := sb.CreateTask("Declined startup screen", "testing", "interactive", "startup")
+	if err != nil {
+		return "", err
+	}
+	if t, err = sb.WaitStatus(t.ID, 10*time.Second, storage.StatusWaitingForApproval); err != nil {
+		return "", err
+	}
+	if t.ProviderSessionID != "" {
+		return "", fmt.Errorf("session id %q recorded before the agent sent any hook", t.ProviderSessionID)
+	}
+	if _, err := sb.API("POST", "/api/v1/tasks/"+t.ID+"/cancel", nil, nil); err != nil {
+		return "", err
+	}
+	if _, err := sb.API("POST", "/api/v1/tasks/"+t.ID+"/resume", nil, &t); err != nil {
+		return "", err
+	}
+	if !strings.Contains(t.StatusReason, "new session") {
+		return "", fmt.Errorf("resume without a conversation gave %q, want a restart in a new session", t.StatusReason)
+	}
+	if t, err = sb.WaitStatus(t.ID, 10*time.Second, storage.StatusWaitingForApproval); err != nil {
+		return "", err
+	}
+	if _, err := sb.API("POST", "/api/v1/sessions/"+t.SessionID+"/input", map[string]any{"keys": []string{"Enter"}}, nil); err != nil {
+		return "", err
+	}
+	if t, err = sb.WaitStatus(t.ID, 20*time.Second, storage.StatusCompleted); err != nil {
+		return "", err
+	}
+	if t.ProviderSessionID == "" {
+		return "", errors.New("no session id recorded after the agent's hooks arrived")
+	}
+
+	idle, err := sb.CreateTask("Finished turn", "testing", "interactive", "idle")
+	if err != nil {
+		return "", err
+	}
+	if _, err = sb.WaitStatus(idle.ID, 10*time.Second, storage.StatusWaitingForInput); err != nil {
+		return "", err
+	}
+	if _, err := sb.API("POST", "/api/v1/tasks/"+idle.ID+"/complete", nil, nil); err != nil {
+		return "", err
+	}
+	if idle, err = sb.WaitStatus(idle.ID, 5*time.Second, storage.StatusCompleted); err != nil {
+		return "", err
+	}
+	if code, _ := sb.API("POST", "/api/v1/tasks/"+idle.ID+"/complete", nil, nil); code != 409 {
+		return "", fmt.Errorf("marking a finished task done returned %d, want 409", code)
+	}
+	return fmt.Sprintf("no session id before the first hook; resume after cancel → %q → COMPLETED with id %s; "+
+		"WAITING_FOR_INPUT → Mark done → COMPLETED (%s), again → 409", "restarted in a new session", t.ProviderSessionID, idle.StatusReason), nil
+}
+
+// stepReply: the Inbox item of a task waiting for input carries the agent's last reply,
+// and a quick reply reaches the agent; a reply once the task moved on is refused.
+func stepReply(sb *Sandbox) (string, error) {
+	t, err := sb.CreateTask("Quick reply", "testing", "interactive", "idle")
+	if err != nil {
+		return "", err
+	}
+	if _, err = sb.WaitStatus(t.ID, 10*time.Second, storage.StatusWaitingForInput); err != nil {
+		return "", err
+	}
+	detail := func() (string, error) {
+		var inbox struct {
+			Notifications []storage.Notification `json:"notifications"`
+		}
+		if _, err := sb.API("GET", "/api/v1/notifications?type=agent.waiting_for_input&task_id="+t.ID, nil, &inbox); err != nil {
+			return "", err
+		}
+		if len(inbox.Notifications) == 0 {
+			return "", errors.New("no waiting-for-input Inbox item")
+		}
+		return inbox.Notifications[0].Detail, nil // newest first
+	}
+	got, err := detail()
+	if err != nil {
+		return "", err
+	}
+	if got != mock.IdleQuestion {
+		return "", fmt.Errorf("Inbox detail = %q, want the agent's last reply %q", got, mock.IdleQuestion)
+	}
+	if _, err := sb.API("POST", "/api/v1/tasks/"+t.ID+"/reply", map[string]any{"text": "go\non"}, nil); err != nil {
+		return "", fmt.Errorf("reply: %w", err)
+	}
+	if _, err = sb.WaitStatus(t.ID, 10*time.Second, storage.StatusCompleted); err != nil {
+		return "", err
+	}
+	if got, err = detail(); err != nil || got != "Received: go on" {
+		return "", fmt.Errorf("after the reply the agent's last message is %q (%v), want %q", got, err, "Received: go on")
+	}
+	if code, _ := sb.API("POST", "/api/v1/tasks/"+t.ID+"/reply", map[string]any{"text": "again"}, nil); code != 409 {
+		return "", fmt.Errorf("reply to a finished task returned %d, want 409", code)
+	}
+	return fmt.Sprintf("Inbox detail %q; reply \"go\\non\" reached the agent as one line (%q); reply after it finished → 409",
+		mock.IdleQuestion, "Received: go on"), nil
+}
+
+// stepDiff: a task records where its work tree started, and the diff API lists what changed
+// since then (tracked and new files), serves listed files only, and redacts secrets.
+func stepDiff(sb *Sandbox) (string, error) {
+	t, err := sb.CreateTask("Diff check", "testing", "interactive", "quick")
+	if err != nil {
+		return "", err
+	}
+	if t, err = sb.WaitStatus(t.ID, 15*time.Second, storage.StatusCompleted); err != nil {
+		return "", err
+	}
+	if t.BaseCommit == "" {
+		return "", errors.New("no base commit recorded at launch")
+	}
+	readme := filepath.Join(sb.Repo, "README.md")
+	fresh := filepath.Join(sb.Repo, "diff-check.txt")
+	orig, _ := os.ReadFile(readme)
+	defer func() { os.WriteFile(readme, orig, 0o600); os.Remove(fresh) }()
+	secret := "pat_" + strings.Repeat("s", 24)
+	if err := os.WriteFile(readme, append(orig, []byte("changed by the diff check\n")...), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(fresh, []byte("hello\ntoken "+secret+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	var d struct {
+		Isolated bool   `json:"isolated"`
+		Note     string `json:"note"`
+		Files    []struct {
+			Path, Status         string
+			Additions, Deletions int
+		} `json:"files"`
+	}
+	if _, err := sb.API("GET", "/api/v1/tasks/"+t.ID+"/diff", nil, &d); err != nil {
+		return "", err
+	}
+	got := map[string]string{}
+	for _, f := range d.Files {
+		got[f.Path] = fmt.Sprintf("%s +%d -%d", f.Status, f.Additions, f.Deletions)
+	}
+	if got["README.md"] != "modified +1 -0" || got["diff-check.txt"] != "untracked +2 -0" || len(got) != 2 {
+		return "", fmt.Errorf("diff listed %v", got)
+	}
+	if d.Isolated || d.Note == "" {
+		return "", errors.New("a task without a worktree must be reported as not isolated, with a note")
+	}
+	var p struct {
+		Patch string `json:"patch"`
+	}
+	if _, err := sb.API("GET", "/api/v1/tasks/"+t.ID+"/diff?path=diff-check.txt", nil, &p); err != nil {
+		return "", err
+	}
+	if !strings.Contains(p.Patch, "+hello") || strings.Contains(p.Patch, secret) || !strings.Contains(p.Patch, "[REDACTED]") {
+		return "", fmt.Errorf("file patch not rendered or not redacted: %q", p.Patch)
+	}
+	if code, _ := sb.API("GET", "/api/v1/tasks/"+t.ID+"/diff?path=../../etc/passwd", nil, nil); code != 404 {
+		return "", fmt.Errorf("a path outside the change list returned %d, want 404", code)
+	}
+	return fmt.Sprintf("base %s recorded at launch; diff listed README.md (%s) and diff-check.txt (%s), "+
+		"not isolated with a note; file patch redacted the token; unlisted path → 404",
+		t.BaseCommit[:8], got["README.md"], got["diff-check.txt"]), nil
 }
 
 func stepConcurrencyRecovery(sb *Sandbox) (string, error) {

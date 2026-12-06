@@ -56,7 +56,7 @@ func TestServeForwardsAttentionEventsToWebhook(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	if a.Push == nil {
+	if a.Alerts == nil {
 		t.Fatal("webhook_url is set but no forwarder was built")
 	}
 	now := time.Now().UTC()
@@ -80,4 +80,48 @@ func TestServeForwardsAttentionEventsToWebhook(t *testing.T) {
 		mu.Unlock()
 	}
 	t.Fatalf("webhook did not receive the completion; got %v", got)
+}
+
+// TestWebPushWiring checks that enabling web push alone builds the sender and the alert
+// loop, keeps the VAPID key across restarts, and prunes rows of revoked tokens at start.
+func TestWebPushWiring(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	os.WriteFile(cfgPath, []byte(fmt.Sprintf("storage: {data_dir: %s}\nnotifications: {app_url: 'https://host.ts.net', web_push: {enabled: true}}\n", dir)), 0o600)
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a, err := New(cfg, log, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.WebPush == nil || a.Alerts == nil || a.PushSubs == nil {
+		t.Fatalf("push=%v alerts=%v subs=%v", a.WebPush != nil, a.Alerts != nil, a.PushSubs != nil)
+	}
+	key := a.WebPush.PublicKey()
+	now := time.Now().UTC()
+	if err := a.DB.Create(&storage.ClientToken{ID: "gone", Name: "gone", TokenHash: "h", CreatedAt: now, RevokedAt: &now}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.Create(&storage.PushSubscription{ID: "s", TokenID: "gone", Endpoint: "https://web.push.apple.com/x",
+		P256dh: "p", Auth: "a", KeyHash: a.WebPush.KeyHash(), CreatedAt: now}).Error; err != nil {
+		t.Fatal(err)
+	}
+	a.Close()
+
+	b, err := New(cfg, log, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if b.WebPush.PublicKey() != key {
+		t.Fatal("VAPID key changed across restarts")
+	}
+	var n int64
+	b.DB.Model(&storage.PushSubscription{}).Count(&n)
+	if n != 0 {
+		t.Fatal("subscription of a revoked token survived startup")
+	}
 }

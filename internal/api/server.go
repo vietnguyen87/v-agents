@@ -21,6 +21,7 @@ import (
 	"personal-ai-workspace/internal/config"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/power"
 	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/session"
@@ -50,20 +51,35 @@ type Deps struct {
 	StartedAt time.Time
 	// AckStore remembers each client's last acknowledged event cursor.
 	AckStore func(clientID string, seq int64)
+	// Power keeps the computer awake while tasks are active; nil in tests.
+	Power *power.Keeper
+	// Push sends Web Push alerts; nil while notifications.web_push is disabled.
+	Push *notification.WebPush
+	// PushSubs stores push subscriptions; set even while push is disabled, so a phone
+	// can still turn alerts off.
+	PushSubs *notification.SubscriptionStore
 }
 
 type Server struct {
-	d Deps
+	d     Deps
+	hosts map[string]bool // allowed Host header names, from config.AllowedHosts
 }
 
-const ctxClient = "client"
+const (
+	ctxClient  = "client"
+	ctxTokenID = "token_id" // full id of the caller's client token
+)
 
 // NewRouter builds the HTTP handler.
 func NewRouter(d Deps) http.Handler {
 	gin.SetMode(gin.ReleaseMode)
-	s := &Server{d: d}
+	s := &Server{d: d, hosts: map[string]bool{}}
+	for _, h := range d.Config.AllowedHosts() {
+		s.hosts[h] = true
+	}
 	r := gin.New()
-	r.Use(gin.Recovery(), s.securityHeaders, s.cors, s.accessLog)
+	// hostAllowed comes before every route, the static files included.
+	r.Use(gin.Recovery(), s.securityHeaders, s.hostAllowed, s.cors, s.accessLog)
 	r.MaxMultipartMemory = 1 << 20
 
 	r.GET("/health", s.health)
@@ -88,10 +104,15 @@ func NewRouter(d Deps) http.Handler {
 	v1.GET("/tasks", s.listTasks)
 	v1.POST("/tasks", s.createTask)
 	v1.GET("/tasks/:id", s.getTask)
+	v1.GET("/tasks/:id/diff", s.taskDiff)
 	v1.POST("/tasks/:id/start", s.startTask)
 	v1.POST("/tasks/:id/cancel", s.cancelTask)
+	v1.POST("/tasks/:id/complete", s.completeTask)
 	v1.POST("/tasks/:id/resume", s.resumeTask)
 	v1.POST("/tasks/:id/archive", s.archiveTask)
+	v1.GET("/tasks/:id/worktree", s.taskWorktree)
+	v1.POST("/tasks/:id/worktree/remove", s.removeTaskWorktree)
+	v1.POST("/tasks/:id/reply", s.replyTask)
 
 	v1.GET("/sessions", s.listSessions)
 	v1.GET("/sessions/:id", s.getSession)
@@ -113,6 +134,13 @@ func NewRouter(d Deps) http.Handler {
 	v1.POST("/commands/execute", s.executeCommand)
 	v1.GET("/commands/history", s.commandHistory)
 
+	// Endpoints are capability URLs, so they travel in JSON bodies, never in the path.
+	v1.GET("/push", s.pushInfo)
+	v1.POST("/push/status", s.pushStatus)
+	v1.POST("/push/subscriptions", s.pushSubscribe)
+	v1.POST("/push/subscriptions/delete", s.pushUnsubscribe)
+	v1.POST("/push/test", s.pushTest)
+
 	v1.GET("/usage", s.usageSummary)
 	v1.GET("/audit", s.auditLog)
 
@@ -123,10 +151,41 @@ func NewRouter(d Deps) http.Handler {
 				c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 				return
 			}
+			// Embedded files carry no modification time, so browsers get no validator and an
+			// iOS Home Screen app kept running the previous app.js after hostd was rebuilt.
+			// The files are small and served on the local network: always fetch fresh.
+			c.Header("Cache-Control", "no-cache")
 			static.ServeHTTP(c.Writer, c.Request)
 		})
 	}
 	return r
+}
+
+// hostAllowed refuses a Host header that names no address of this daemon (421). A page on
+// another site that rebinds its DNS name to 127.0.0.1 still sends its own name, so it
+// cannot use the browser to reach the API, the WebSocket or the hooks. The port is ignored.
+func (s *Server) hostAllowed(c *gin.Context) {
+	if s.hosts[hostName(c.Request.Host)] {
+		c.Next()
+		return
+	}
+	if s.d.Log != nil {
+		h := c.Request.Host
+		if len(h) > 100 {
+			h = h[:100] + "…"
+		}
+		s.d.Log.Debug("refused request for an unknown host", "host", security.Redact(h), "path", c.Request.URL.Path)
+	}
+	c.AbortWithStatusJSON(http.StatusMisdirectedRequest, gin.H{"error": "unknown host: open the app at its configured address", "code": "host_not_allowed"})
+}
+
+// hostName returns the lower-case host of a Host header, without port or brackets.
+func hostName(hostport string) string {
+	h, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		h = hostport
+	}
+	return strings.TrimSuffix(strings.ToLower(strings.Trim(h, "[]")), ".")
 }
 
 func (s *Server) securityHeaders(c *gin.Context) {
@@ -197,20 +256,37 @@ func (s *Server) auth(c *gin.Context) {
 	client, err := s.d.Tokens.Verify(token, remoteIP(c.Request))
 	if err != nil {
 		code := http.StatusUnauthorized
-		if !errors.Is(err, security.ErrUnauthorized) {
+		if errors.Is(err, security.ErrLockedOut) {
 			code = http.StatusTooManyRequests
 		}
-		s.d.Audit.Record(remoteIP(c.Request), "auth.failed", c.Request.URL.Path, err.Error())
+		s.auditAuthFailure(c.Request, err)
 		c.AbortWithStatusJSON(code, gin.H{"error": err.Error(), "code": "auth_failed"})
 		return
 	}
 	c.Set(ctxClient, client.Name+"#"+client.ID[:8])
+	c.Set(ctxTokenID, client.ID)
 	c.Next()
 }
 
+// auditAuthFailure records a refused token when the token store marks it worth a row.
+func (s *Server) auditAuthFailure(r *http.Request, err error) {
+	var ae *security.AuthError
+	if errors.As(err, &ae) && ae.Action != "" {
+		s.d.Audit.Record(remoteIP(r), ae.Action, r.URL.Path, ae.Detail)
+	}
+}
+
+// proxyHeaders mark a request relayed by a local reverse proxy such as `tailscale serve`:
+// its TCP peer is loopback, but the client is another device.
+var proxyHeaders = []string{"X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "Forwarded", "Tailscale-User-Login"}
+
 func (s *Server) loopbackOnly(c *gin.Context) {
 	ip := net.ParseIP(remoteIP(c.Request))
-	if ip == nil || !ip.IsLoopback() {
+	proxied := false
+	for _, h := range proxyHeaders {
+		proxied = proxied || c.GetHeader(h) != ""
+	}
+	if ip == nil || !ip.IsLoopback() || proxied {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "hooks are only accepted from this host"})
 		return
 	}
@@ -237,12 +313,12 @@ func actor(c *gin.Context) string {
 func fail(c *gin.Context, err error) {
 	code := http.StatusBadRequest
 	switch {
-	case errors.Is(err, task.ErrNotFound), errors.Is(err, approval.ErrNotFound):
+	case errors.Is(err, task.ErrNotFound), errors.Is(err, approval.ErrNotFound), errors.Is(err, workspace.ErrNotInChanges):
 		code = http.StatusNotFound
-	case errors.Is(err, task.ErrInvalidState), errors.Is(err, approval.ErrDuplicate), errors.Is(err, approval.ErrMismatch), errors.Is(err, approval.ErrNotWaiting),
+	case errors.Is(err, task.ErrInvalidState), errors.Is(err, approval.ErrDuplicate), errors.Is(err, approval.ErrMismatch), errors.Is(err, approval.ErrNotWaiting), errors.Is(err, approval.ErrNotReviewable),
 		errors.Is(err, session.ErrClientAttached):
 		code = http.StatusConflict
-	case errors.Is(err, approval.ErrExpired):
+	case errors.Is(err, approval.ErrExpired), errors.Is(err, task.ErrWorkdirGone):
 		code = http.StatusGone
 	case errors.Is(err, command.ErrUnknownCommand):
 		code = http.StatusNotFound

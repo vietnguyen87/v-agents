@@ -61,9 +61,34 @@ connectivity has **not** been tested by the developers; test it in your authoris
 environment.
 
 ## 4. Tailscale (optional)
+**Recommended: `tailscale serve`.** Keep hostd on `127.0.0.1` and let Tailscale publish it on
+the tailnet with HTTPS (it obtains and renews the certificate; enable *HTTPS Certificates* in
+the tailnet admin DNS page first):
+```bash
+tailscale serve --bg 8090        # https://<machine>.<tailnet>.ts.net → http://127.0.0.1:8090
+tailscale serve status           # must say "(tailnet only)"; never use `tailscale funnel`
+```
+The serve config is stored under the machine's name at the time: after renaming the machine
+in the Tailscale admin, run `tailscale serve reset && tailscale serve --bg 8090` again.
+Profile: type *Tailscale*, host = MagicDNS name, https, port blank. Through the proxy every
+request reaches hostd from loopback, so failed-login lockout and the audit log show
+`127.0.0.1` (a lockout refuses only bad tokens, so the phone's valid token keeps working).
+Set `notifications.app_url` to the ts.net address: its host is on the `Host` allow-list,
+and other host names get `421`. The agent hook endpoint refuses requests carrying proxy headers
+(`X-Forwarded-*`, `Forwarded`, `Tailscale-User-Login`), so hooks stay local. This also avoids
+the macOS application firewall, which blocks a self-built hostd that listens on a
+non-loopback address (allowing it needs admin rights again after every rebuild).
+
+**Alternative: bind hostd to the Tailscale address.**
 1. With Tailscale on both devices, use the computer's Tailscale IP (`100.x.y.z`) or MagicDNS
    name as `bind_address` (100.64.0.0/10 is accepted as private).
 2. `tailscale cert <machine>.<tailnet>.ts.net` gives a trusted certificate for the MagicDNS name.
+   It needs *HTTPS Certificates* enabled in the tailnet admin (DNS page); the name then appears in
+   public Certificate Transparency logs. The macOS App Store build of Tailscale runs its CLI in a
+   sandbox and writes files into its own container, so write to stdout and split the output:
+   `tailscale cert --cert-file - --key-file - <name>` gives the certificate chain followed by
+   the private key (keep the key file mode 600). Certificates last 90 days; rerun and restart
+   hostd before they expire.
 3. Profile: type *Tailscale*, host = MagicDNS name, https, 8080.
 Tailscale is not required for anything else in the app.
 
@@ -83,24 +108,43 @@ authentication and run the attach command shown under *SSH attach*, e.g.
 fingerprint shown there on first connection. Detach with Ctrl+B then D; the agent keeps running.
 
 ## Background limits on phones
-Phones suspend background web pages and close their WebSockets. Alerts are delivered only
+Phones suspend background web pages and close their WebSockets. In-app updates arrive only
 while the app is open; when you return, it reconnects and fetches everything missed from its
-saved cursor. hostd runs no push service (APNs/FCM) of its own.
+saved cursor.
 
-To be alerted while the app is closed, set `notifications.webhook_url` and let a chat app
-you already have on the phone deliver the alert (see below). This tells you an agent is
-waiting; acting on it still needs one of the routes above to reach hostd.
+To be alerted while the app is closed, turn on Web Push (see
+[install.md → Phone alerts](install.md#phone-alerts-optional)): hostd sends end-to-end
+encrypted alerts through Apple's or Google's push service, which needs only outbound
+access from the Mac, not a route from the internet to hostd. A chat webhook (below) is the
+fallback, used only when push reached no phone. Either way, acting on an alert still needs
+one of the routes above to reach hostd.
 
 ## Alerts through a chat webhook (optional)
+With Web Push on, this webhook is used only for an alert that reached no phone.
 hostd POSTs a small JSON message to one https URL when an agent needs approval or input,
-completes or fails. Only the task title and the kind of event leave the computer; commands,
-paths and agent output never do.
+completes or fails. Only the task title, a short text for the kind of event and ids leave the
+computer. Commands and paths never do; agent output does only with `include_excerpt` (below).
 
 ```json
 {"type": "message", "title": "Fix login test", "text": "Needs your approval to use Bash",
  "severity": "warning", "event_type": "agent.permission_requested", "task_id": "…",
  "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "content": {…}}]}
 ```
+
+Two optional settings add to it:
+```yaml
+notifications:
+  app_url: "https://<machine>.<tailnet>.ts.net"  # the web app's address, no path, query or fragment
+  include_excerpt: false                          # true adds up to 280 characters of the agent's last reply
+```
+- `app_url`: every alert gets a flat `url` field and an *Open in app* button for
+  `<app_url>/#tab=inbox&task=<task_id>`. The web app opens the Inbox at that task's newest
+  item. The link holds ids only. Use the address your phone profile uses (for `tailscale serve`,
+  see [Tailscale](#4-tailscale-optional)). `hostd notify-test` links to the Inbox when it is set.
+- `include_excerpt` (default `false`): waiting-for-input alerts also carry an `excerpt` field
+  and a third text line with the start of the agent's last reply, flattened to one line. Only
+  known secret shapes are masked; other content is not filtered. Leave it off unless the
+  destination may read the agent's output.
 
 Microsoft Teams (Power Automate / Workflows), verified with `hostd notify-test` on an iPhone:
 1. Create a flow with exactly two steps:
@@ -125,6 +169,20 @@ Microsoft Teams (Power Automate / Workflows), verified with `hostd notify-test` 
 
 `notify-test` succeeding means Teams accepted the request: the flow runs afterwards. If the
 phone gets nothing, open the flow's run history and look at the failed step.
+
+The flow above posts only `title: text`, so it shows neither the link nor the excerpt. To show
+them, change the *Message* expression to
+
+```
+concat(triggerBody()?['title'], ': ', triggerBody()?['text'], ' ', coalesce(triggerBody()?['excerpt'], ''), ' ', coalesce(triggerBody()?['url'], ''))
+```
+
+(`coalesce` keeps alerts without a link or excerpt working; Teams turns the URL into a tappable
+link), then run `hostd notify-test` again to check it.
+
+**Links on iPhone:** a link tapped in Teams opens in Safari or in Teams' in-app browser, not in
+the Home Screen web app. That browser has its own storage, so the first time, add the connection
+profile and paste a phone token there.
 
 Delivery is retried a few times on network errors, HTTP 429 and 5xx, then dropped (the
 Inbox still has the entry). Events from before hostd started are not sent. Check that your

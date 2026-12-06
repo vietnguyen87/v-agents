@@ -31,6 +31,10 @@ const (
 	ToolCompleted       = "tool.completed"
 	MergeRequestUpdated = "merge_request.updated"
 	UsageUpdated        = "usage.updated"
+	// WorktreeWarning reports a worktree problem that did not stop the task: local files
+	// not copied in (payload kind "include_copy") or a worktree kept on archive
+	// ("worktree_kept"). Payload "detail" holds redacted "path — reason" lines.
+	WorktreeWarning = "worktree.warning"
 )
 
 // Severity levels.

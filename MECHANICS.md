@@ -16,7 +16,7 @@ number). There was no reference video to measure against.
 | Allowed private ranges | RFC1918, link-local, 100.64.0.0/10 (Tailscale) | spec §6.2–6.4 |
 | Agent hook port (remote/TLS mode) | port + 1 on 127.0.0.1 | estimated |
 | Client token | 256-bit random, `pat_` prefix, stored as SHA-256 | estimated (spec §15 "securely generated") |
-| Failed auth lockout | 10 failures → 300 s, per client address | estimated |
+| Failed auth lockout | 10 bad tokens → bad tokens refused 300 s, per client address; valid tokens always accepted | estimated |
 | Client request timeout | 8 s (per profile, 2–60) | estimated |
 
 ## Tasks and sessions
@@ -31,7 +31,8 @@ number). There was no reference video to measure against.
 | Terminal view refresh | 1 s while the Terminal tab is open | estimated |
 | Output lines fetched | 1 000 (terminal), 60 (task sheet) | estimated |
 | Max text per input | 8 192 characters | estimated |
-| Worktree isolation | auto: new worktree when another active task uses the same repo | spec §7.1 |
+| Worktree isolation | default worktree (`workspace.default_isolation`, per-repo override); auto: new worktree when another active task uses the same repo | spec §7.1, user 2026-12-05 |
+| Worktree start point | `origin/master`, fetched first (30 s cap, 10 s connect timeout); local ref + Inbox warning if the fetch fails | user 2026-12-05 |
 | Task title / description limits | 200 / 20 000 characters | estimated |
 | Categories | coding, code review, testing, debugging, research, design, documentation, operations | spec §7.1 |
 

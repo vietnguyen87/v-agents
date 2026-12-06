@@ -2,16 +2,19 @@
 
 Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream needs
 `Authorization: Bearer pat_…`. Errors are `{"error": "..."}` with these codes:
-400 invalid input · 401 auth · 404 not found · 409 conflict/state/duplicate ·
-410 expired · 412 bad confirmation · 422 invalid command parameters · 429 locked out ·
-501 unsupported by provider.
+400 invalid input · 401 auth · 403 disabled by config · 404 not found · 409 conflict/state/duplicate ·
+410 expired · 412 bad confirmation · 421 unknown `Host` · 422 invalid command parameters ·
+429 bad token from a locked-out address (a valid token still works) · 501 unsupported by provider.
+Every route, `/health`, hooks, the stream and the web files included, answers `421`
+`{error, code: "host_not_allowed"}` unless `Host` is `localhost`, `127.0.0.1`, `[::1]`, the bind
+address, or the host of `notifications.app_url` or `server.allowed_origins` (any port).
 
 ## Host
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/health` | no auth; `{status, version, time}` |
 | GET | `/api/v1/auth/check` | validates the token |
-| GET | `/api/v1/host/status` | hostname, heartbeat, uptime, tmux, task counts, unread, pending approvals, latest event seq |
+| GET | `/api/v1/host/status` | hostname, heartbeat, uptime, tmux, task counts, unread, pending approvals, latest event seq, `keep_awake {enabled, active}` |
 | GET | `/api/v1/host/resources?hours=1` | current sample, history, usage totals |
 | PUT | `/api/v1/host/thresholds` | `{cpu_percent, memory_percent, disk_percent}` |
 | GET | `/api/v1/host/ssh` | SSH username, port, host key fingerprints, tmux socket |
@@ -21,26 +24,83 @@ Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream n
 |---|---|---|
 | GET | `/api/v1/providers` | capabilities + availability for claude, codex (and mock if enabled) |
 | GET | `/api/v1/providers/{id}/capabilities` | |
-| GET | `/api/v1/repositories` | plus `allowed_roots` |
+| GET | `/api/v1/repositories` | plus `allowed_roots`, `default_isolation`, `default_base_ref`. Each repository has `isolation`: what a task in it gets when it does not choose (its `workspace.repositories` override, else `default_isolation`) |
 | POST | `/api/v1/repositories` | `{path, name?}` — must be a git repo inside an allowed root |
 
 ## Tasks
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/v1/tasks?active=1&archived=1&status=` | |
-| POST | `/api/v1/tasks` | `{title, description, provider, category, mode: interactive|headless, repository_id | working_dir, isolation: auto|worktree|none, start}` |
-| GET | `/api/v1/tasks/{id}` | task, live session, approvals, notifications, usage, events |
+| GET | `/api/v1/tasks?active=1&archived=1&status=` | `{tasks, last_replies}`. `last_replies` maps a listed task's id to the agent's newest stored reply (the detail of its latest `agent.waiting_for_input` notification, already redacted), cut to 280 characters with `…`; tasks without one are absent. Omitted if it cannot be read (the list still returns) |
+| POST | `/api/v1/tasks` | `{title, description, provider, category, mode: interactive|headless, repository_id | working_dir, isolation: auto|worktree|none, branch_from, start}`. `isolation` is optional: omitted, it is the repository's `workspace.repositories` override, else `workspace.default_isolation` (`worktree` by default; outside a git repository a `worktree` default becomes `auto`). `branch_from` is where a new worktree starts: a local branch, a remote-tracking ref (`origin/…`) or a commit. At most 200 characters, no spaces, no leading `-`. It needs `worktree` isolation (else `400`) and must resolve in the local repository when the task is created (else `400`); a remote-tracking ref is fetched at launch. Omitted, the start is `workspace.default_base_ref`. Returns `201` with the task, whose `base_ref` is the requested `branch_from` (`""` = default) |
+| GET | `/api/v1/tasks/{id}` | task, live session, approvals, notifications, usage, events. The task's `base_commit` is the start of its diff: the commit its worktree started at, or the working-tree HEAD at first launch when no worktree was made (empty tree when the repo has no commits); resume keeps it; empty for tasks recorded before it existed. `base_ref` is the start point requested with `branch_from` (see [Start point](#start-point)) |
+| GET | `/api/v1/tasks/{id}/diff` | what the task changed since its base: `{base, base_source: task_start|branch_start|head, isolated, files[{path, old_path, status, additions, deletions, binary, truncated}], truncated, note}`. Covers commits after base, uncommitted tracked changes and non-ignored untracked files; max 500 files. `status`: added, modified, deleted, renamed, copied, type_changed, untracked. `base_source` `branch_start` and `head` are the fallbacks for older tasks (see note). `410` working dir gone, `409` not a git repo |
+| GET | `/api/v1/tasks/{id}/diff?path=P` | `{path, patch, binary, truncated}` for one changed file; `404` when P is not in the file list (including non-local paths). Patch is redacted and cut at 256 KB on a line boundary; binary files have no patch |
 | POST | `/api/v1/tasks/{id}/start` | CREATED → RUNNING (or QUEUED when slots are full) |
 | POST | `/api/v1/tasks/{id}/cancel` | Ctrl+C, then the session is closed after 3 s |
-| POST | `/api/v1/tasks/{id}/resume` | finished task with a provider session id → new session |
-| POST | `/api/v1/tasks/{id}/archive` | finished tasks only |
+| POST | `/api/v1/tasks/{id}/complete` | "Mark done": WAITING_FOR_INPUT → COMPLETED (`marked done by user`), session closed as on cancel; other states `409` |
+| POST | `/api/v1/tasks/{id}/reply` | body `{text}`. Types the text plus Enter into the task's session. Only for an interactive task in WAITING_FOR_INPUT, else `409` with `{error, status}`. `text` is 1–2,000 characters after trimming (`400` otherwise); control characters (newlines, Tab, Esc) become spaces, so it is one line. `403` when `terminal.web_input_enabled` is off. `200 {sent: true}`. Marks the task's unread `agent.waiting_for_input` notifications read. Audited as `task.reply` with the length only |
+| POST | `/api/v1/tasks/{id}/resume` | finished task → new terminal session. With a `provider_session_id` the conversation is resumed; without one (the agent never started a conversation) the task is started again with its original prompt. `provider_session_id` is only set once the agent's first hook (or headless log) confirms the session. A removed worktree is recreated at the same path first: from its branch, or as a new branch of the same name at `base_commit`; `.worktreeinclude` files are copied again and `worktree_removed_at` is cleared. A branch checked out in another worktree is refused |
+| POST | `/api/v1/tasks/{id}/archive` | finished tasks only. Optional body `{remove_worktree, loss_hash, keep_worktree}`; empty body = archive as before. Response: task JSON plus `worktree {removed, kept_reason?, branch_deleted, branch_reason?}` (omitted for a task without a worktree). See [Worktree removal](#worktree-removal) |
+| GET | `/api/v1/tasks/{id}/worktree` | preview of removing the worktree: `{exists, path, branch, blockers[{kind, message, paths?}], losses[{path, kind, files, bytes, commits?}], branch_action: delete|keep, branch_reason?, loss_hash}`. Read-only. Finished tasks only, `409` otherwise |
+| POST | `/api/v1/tasks/{id}/worktree/remove` | body `{loss_hash?}`. Removes the worktree a finished task kept, under the archive rules. An empty `loss_hash` means "only if nothing would be lost". `409` with no worktree, when blocked, or when the list changed (`409` with `{error, preview}` for the last two). Response: task JSON plus `worktree` as for archive |
+
+### Worktree removal
+Removal never moves files and never forces git. Losses are ignored files that would be deleted
+(they differ from, or are missing in, the main checkout); blockers are uncommitted files, commits
+only on a detached HEAD, or a folder that is not a registered worktree of the repository.
+`loss_hash` identifies the exact loss list; the server recomputes it right before removal.
+
+Archive body: `{"remove_worktree": true, "loss_hash": "<loss_hash from GET …/worktree>", "keep_worktree": false}`
+
+| Worktree state | Body | Result |
+|---|---|---|
+| No worktree, or already removed | any | archived; no `worktree` key |
+| Any | `keep_worktree: true` | archived, worktree kept (`kept_reason: user_choice`) |
+| Blockers | any | archived, worktree kept (`kept_reason: blockers`) |
+| No losses | empty, or `remove_worktree: true` | worktree removed |
+| Losses | empty, or `remove_worktree: false` | archived, worktree kept (`kept_reason: unconfirmed_losses`) |
+| Losses | `remove_worktree: true` and current `loss_hash` | worktree removed |
+| Losses | `remove_worktree: true`, stale or missing `loss_hash` | `409 {error, preview}`; task **not** archived, nothing removed |
+| git fails | any | archived, worktree kept (`kept_reason: error`), retry with `worktree/remove` |
+
+- A removed worktree sets `worktree_removed_at` on the task (`null` while the worktree is present).
+  When the branch `agent/<id>` holds nothing beyond the task's start (tip and every reflog entry
+  equal `base_commit`, no other worktree has it checked out), it is deleted too:
+  `branch_deleted: true`; otherwise it is kept with `branch_reason`. Tasks without `base_commit`
+  keep their branch.
+- A worktree kept for blockers, unconfirmed losses or a git error adds one Inbox item,
+  `worktree.warning` with `kind: worktree_kept`, listing the reasons (redacted). It sends no alert, to
+  phones or the webhook. A worktree kept with `keep_worktree: true` adds no item.
+- `POST /worktree/remove` and archive are refused with `409` while another start, resume, archive or
+  removal is changing the same task's worktree (`worktree is being changed`); retry shortly.
+
+### Start point
+A new worktree starts at a commit chosen when the task launches: `branch_from` if given, else
+`workspace.default_base_ref` (`origin/master`). The commit becomes the task's `base_commit`.
+
+| Case at launch | Result |
+|---|---|
+| Start point is a remote-tracking ref | fetched first: non-interactive, ssh in batch mode, 30 s at most; `<remote>/HEAD` is refused (name the branch) |
+| The fetch fails (no VPN, timeout, auth) | starts from the local ref; `worktree.warning` `base_fetch` |
+| Default ref missing in the repository | starts from the main checkout's HEAD; `worktree.warning` `base_ref_missing` |
+| `branch_from` no longer resolves | launch fails: task `FAILED`, reason `launch failed: …` |
+
+`worktree.warning` items are Inbox entries only; they send no phone or webhook alert, except
+`include_copy`. `detail` is redacted, at most 50 lines.
+
+| `worktree.warning` `kind` | Meaning |
+|---|---|
+| `include_copy` | some `.worktreeinclude` files were not copied into the new worktree (also sent as an alert) |
+| `base_fetch` | the start point could not be fetched; the local copy was used. `detail` gives the reason, the commit used and when the local ref last moved |
+| `base_ref_missing` | the default start point does not exist here; the worktree started from HEAD. `detail` says so |
+| `worktree_kept` | an archived task's worktree was kept (see [Worktree removal](#worktree-removal)) |
 
 ## Sessions (managed terminals)
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/v1/sessions?active=1` | |
 | GET | `/api/v1/sessions/{id}` | `alive`, `exists`, `attached_clients`, `attach_command` |
-| GET | `/api/v1/sessions/{id}/output?lines=500&ansi=1` | live pane capture, or the saved log once the session is gone (`live: false`) |
+| GET | `/api/v1/sessions/{id}/output?lines=500&ansi=1` | live pane capture; once the session is gone (`live: false`), the final screen saved when hostd closed it (cancel/resume), else the raw output log with terminal control sequences stripped |
 | POST | `/api/v1/sessions/{id}/input` | `{text, keys:["Enter","C-c","Up",…]}`; keys are whitelisted |
 | POST | `/api/v1/sessions/{id}/resize` | `{cols, rows}`; `409` while a laptop/SSH tmux client is attached (that client owns the size). The window is left following the next attached client, never pinned |
 
@@ -48,10 +108,40 @@ Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream n
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/v1/events?since=SEQ&task_id=&session_id=&type=a,b` | ascending seq |
-| GET | `/api/v1/notifications?unread=1&type=&severity=&task_id=&since=` | newest first, plus `unread` count |
-| POST | `/api/v1/notifications/{id}/read` · `/api/v1/notifications/read-all` | |
-| GET | `/api/v1/approvals?status=pending&task_id=` | |
-| POST | `/api/v1/approvals/{id}/approve` · `/reject` | body `{task_id, note?}`; task_id must match |
+| GET | `/api/v1/notifications?unread=1&type=&severity=&task_id=&since=` | newest first, plus `unread` count. `detail` is the agent's last reply for waiting-for-input items (redacted, at most 4,000 characters); `""` for other and older items |
+| POST | `/api/v1/notifications/{id}/read` · `/api/v1/notifications/read-all?task_id=` | read-all returns `{marked}`; with `task_id` only that task's items (the web app sends it when a task is opened). `agent.started` items are stored already read |
+| GET | `/api/v1/approvals?status=pending&task_id=` | newest first. Each approval: `target` (command, path or URL, up to 8,000 bytes), `target_shown` (the same with hidden characters as markers like `⟨TAB⟩`, `⟨U+202E⟩`), `tool_input` (JSON, up to 8,000 bytes), `input_cut` (target was longer than 8,000 bytes and stored cut), `inbox_fit` (whole target fits a one-line Inbox quick approve: one line, ≤ 120 characters, nothing hidden, not cut), `risk_level` |
+| POST | `/api/v1/approvals/{id}/approve` · `/reject` | body `{task_id, note?}`; task_id must match. Approve answers `409` when `input_cut` ("too long to review on the phone"); reject is allowed |
+
+## Web Push (phone alerts)
+Every route needs a bearer token. The endpoint of a push subscription is a secret, so it travels
+in the JSON body, never in the path or query, and the API never returns it. Only `GET /api/v1/push`
+and the status and unsubscribe routes work while push is off; the others answer `409` with
+`code: push_disabled`. The `409` bodies of the push routes carry a `code` field.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/push` | `{enabled: false}` when `notifications.web_push.enabled` is off. Otherwise `{enabled: true, public_key, key_hash}`: `public_key` is the VAPID public key (base64url) the browser subscribes with; `key_hash` identifies that key in stored subscriptions |
+| POST | `/api/v1/push/status` | body `{endpoint}`. The caller's own row: `{subscribed: true, last_success_at, last_error}`, or `{subscribed: false}`. Works while push is off |
+| POST | `/api/v1/push/subscriptions` | body below. `200 {subscribed: true}`. Creates or updates the caller's row for the endpoint; a token keeps at most 10 rows and the oldest is dropped. `409 code: push_disabled`; `409 code: key_changed` when `application_server_key` is not the current key (the app then asks the user to turn alerts on again); `400` for an invalid body |
+| POST | `/api/v1/push/subscriptions/delete` | body `{endpoint}`. `200 {deleted}` (`true` when a row of the caller's was removed). Works while push is off. POST, because the endpoint is in the body |
+| POST | `/api/v1/push/test` | body `{endpoint}`. Sends one sample alert to the caller's own row, without retries, and waits up to 15 s. `200 {ok, error}`: when `ok` is false, `error` is the push service's answer, e.g. `push service answered HTTP 403 BadJwtToken`. `404` when the endpoint is not the caller's subscription; `409 code: push_disabled` |
+
+Subscribe body:
+```json
+{
+  "endpoint": "https://web.push.apple.com/…",
+  "keys": {"p256dh": "<base64url, 65-byte uncompressed P-256 point>", "auth": "<base64url, 16 bytes>"},
+  "application_server_key": "<public_key from GET /api/v1/push>"
+}
+```
+
+- `endpoint`: `https://` on port 443 with a known push host (see [security](security.md#endpoints)),
+  at most 2,048 characters. The host is lowercased and the default port dropped, so one device is one row.
+- `keys.p256dh` and `keys.auth`: base64url with or without padding.
+- Status, unsubscribe and test read only `endpoint`. Subscribe and test apply the host allowlist;
+  status and unsubscribe do not, so an owner can always look up or remove its own row.
+- Bodies are capped at 8 KB.
 
 ## Commands (Chat)
 | Method | Path | Notes |
@@ -87,3 +177,7 @@ Event types: `task.created`, `task.status_changed`, `agent.started`, `agent.comp
 `agent.failed`, `agent.waiting_for_input`, `agent.permission_requested`,
 `approval.decided`, `session.disconnected`, `host.threshold_exceeded`, `tool.completed`,
 `usage.updated` (`merge_request.updated` is reserved for the optional GitLab integration).
+
+`agent.waiting_for_input` payload: `last_message` is the agent's last reply (redacted, at most
+4,000 characters; `last_message_truncated: true` when cut). The key is absent when the agent
+sent no text.

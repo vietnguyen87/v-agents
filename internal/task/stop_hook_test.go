@@ -1,0 +1,140 @@
+package task
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"personal-ai-workspace/internal/agent"
+	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/security"
+	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/storage/sqlite"
+	"personal-ai-workspace/internal/usage"
+)
+
+const testHookToken = "hook_test_token"
+
+// newHookManager builds a manager with a real database, event bus and inbox, enough to
+// drive HandleHook without tmux or providers.
+func newHookManager(t *testing.T) (*Manager, *event.Bus, *notification.Inbox) {
+	t.Helper()
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	bus := event.NewBus(db, log)
+	inbox := notification.NewInbox(db)
+	bus.AddHook(inbox.Hook)
+	m := NewManager(db, bus, nil, nil, nil, approval.NewManager(db, time.Minute), usage.NewTracker(db),
+		security.NewAuditor(db, log), log, Options{})
+	return m, bus, inbox
+}
+
+func addHookTask(t *testing.T, m *Manager, id string, status storage.TaskStatus) {
+	t.Helper()
+	now := time.Now().UTC()
+	err := m.db.Create(&storage.Task{ID: id, Title: "T " + id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
+		Status: status, SessionID: "s-" + id, HookTokenHash: security.HashSecret(testHookToken),
+		CreatedAt: now, UpdatedAt: now, LastActivityAt: now}).Error
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func stop(t *testing.T, m *Manager, id string, payload map[string]any) {
+	t.Helper()
+	body, _ := json.Marshal(payload)
+	if _, err := m.HandleHook("claude", "Stop", id, testHookToken, body); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitingEvents(t *testing.T, bus *event.Bus, id string) []storage.Event {
+	t.Helper()
+	all, err := bus.List(event.Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []storage.Event
+	for _, e := range all {
+		if e.Type == event.AgentWaitingInput && e.TaskID == id {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func TestStopKeepsRedactedCappedLastMessage(t *testing.T) {
+	m, bus, inbox := newHookManager(t)
+	addHookTask(t, m, "a", storage.StatusRunning)
+	// The secret straddles the cut: redaction must run first, or a partial key would survive.
+	secret := "sk-" + strings.Repeat("A", 40)
+	msg := strings.Repeat("é", lastMessageMax-10) + " " + secret + " " + strings.Repeat("x", 100)
+	stop(t, m, "a", map[string]any{"last_assistant_message": msg})
+
+	evs := waitingEvents(t, bus, "a")
+	if len(evs) != 1 {
+		t.Fatalf("got %d waiting-for-input events, want 1", len(evs))
+	}
+	var p map[string]any
+	json.Unmarshal([]byte(evs[0].Payload), &p)
+	got, _ := p["last_message"].(string)
+	if n := len([]rune(got)); n != lastMessageMax {
+		t.Fatalf("last_message has %d characters, want %d", n, lastMessageMax)
+	}
+	if strings.Contains(got, "sk-") || !strings.Contains(got, "[RED") {
+		t.Fatalf("secret not masked before the cut: …%s", string([]rune(got)[lastMessageMax-20:]))
+	}
+	if p["last_message_truncated"] != true {
+		t.Fatalf("last_message_truncated = %v, want true", p["last_message_truncated"])
+	}
+	ns, _ := inbox.List(notification.Filter{TaskID: "a", Type: event.AgentWaitingInput})
+	if len(ns) != 1 || ns[0].Detail != got {
+		t.Fatalf("notification detail not copied from last_message (%d entries)", len(ns))
+	}
+}
+
+func TestStopShortMessageIsNotTruncated(t *testing.T) {
+	p := lastMessagePayload(map[string]any{"last_assistant_message": "  Done.\nShould I continue?\n"})
+	if p["last_message"] != "Done.\nShould I continue?" {
+		t.Fatalf("last_message = %q", p["last_message"])
+	}
+	if _, ok := p["last_message_truncated"]; ok {
+		t.Fatal("short message marked truncated")
+	}
+}
+
+func TestStopWithoutMessageAddsNothing(t *testing.T) {
+	m, bus, inbox := newHookManager(t)
+	addHookTask(t, m, "b", storage.StatusRunning)
+	stop(t, m, "b", map[string]any{"last_assistant_message": "   "})
+
+	evs := waitingEvents(t, bus, "b")
+	if len(evs) != 1 {
+		t.Fatalf("got %d waiting-for-input events, want 1", len(evs))
+	}
+	if strings.Contains(evs[0].Payload, "last_message") {
+		t.Fatalf("payload has last_message for an empty reply: %s", evs[0].Payload)
+	}
+	ns, _ := inbox.List(notification.Filter{TaskID: "b"})
+	if len(ns) != 1 || ns[0].Detail != "" {
+		t.Fatalf("want one notification with empty detail, got %+v", ns)
+	}
+}
+
+func TestStopWhileWaitingForApprovalPublishesNothing(t *testing.T) {
+	m, bus, _ := newHookManager(t)
+	addHookTask(t, m, "c", storage.StatusWaitingForApproval)
+	stop(t, m, "c", map[string]any{"last_assistant_message": "hello"})
+	if evs := waitingEvents(t, bus, "c"); len(evs) != 0 {
+		t.Fatalf("got %d waiting-for-input events, want 0", len(evs))
+	}
+}

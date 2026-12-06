@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"personal-ai-workspace/internal/workspace"
 )
 
 // Config is the full daemon configuration. Every field has a localhost-safe default.
@@ -29,6 +31,14 @@ type Config struct {
 	Terminal  TerminalConfig  `yaml:"terminal"`
 	// Notifications configures delivery outside the app (off by default).
 	Notifications NotificationsConfig `yaml:"notifications"`
+	Power         PowerConfig         `yaml:"power"`
+}
+
+// PowerConfig keeps the computer awake while agents work.
+type PowerConfig struct {
+	// KeepAwake prevents idle sleep while any task is RUNNING or waiting for the user
+	// (macOS caffeinate; no effect on other systems).
+	KeepAwake bool `yaml:"keep_awake"`
 }
 
 type ServerConfig struct {
@@ -67,7 +77,24 @@ type AuthConfig struct {
 type WorkspaceConfig struct {
 	AllowedRepositoryPaths []string `yaml:"allowed_repository_paths"`
 	WorktreeRoot           string   `yaml:"worktree_root"`
+	// DefaultBaseRef is where a new worktree starts when the task names no start point.
+	// A remote-tracking ref (origin/master) is fetched first; if the fetch fails the local
+	// ref is used with an Inbox warning. Empty: the main checkout's HEAD, as before.
+	DefaultBaseRef string `yaml:"default_base_ref"`
+	// DefaultIsolation applies when a task does not choose: auto | worktree | none.
+	DefaultIsolation string `yaml:"default_isolation"`
+	// Repositories holds per-repository settings, keyed by registered repository name.
+	Repositories map[string]RepositorySettings `yaml:"repositories"`
 }
+
+// RepositorySettings overrides workspace defaults for one registered repository.
+type RepositorySettings struct {
+	// Isolation replaces default_isolation for this repository (empty: no override).
+	Isolation string `yaml:"isolation"`
+}
+
+// ValidIsolation reports whether v is an isolation mode tasks accept.
+func ValidIsolation(v string) bool { return v == "auto" || v == "worktree" || v == "none" }
 
 type AgentsConfig struct {
 	DefaultProvider    string `yaml:"default_provider"`
@@ -76,6 +103,8 @@ type AgentsConfig struct {
 	CodexPath          string `yaml:"codex_path"`
 	// ClaudePermissionMode is passed to Claude Code unchanged; "default" keeps Claude's own prompts.
 	ClaudePermissionMode string `yaml:"claude_permission_mode"`
+	// CodexApprovalPolicy is passed to Codex as approval_policy; empty keeps the user's own Codex setting.
+	CodexApprovalPolicy string `yaml:"codex_approval_policy"`
 	// EnableMockProvider registers the deterministic test agent.
 	EnableMockProvider bool `yaml:"enable_mock_provider"`
 }
@@ -126,6 +155,26 @@ type NotificationsConfig struct {
 	// so a chat app can alert the phone while the web app is closed. Treat it as a
 	// secret: anyone holding it can post to the destination.
 	WebhookURL string `yaml:"webhook_url"`
+	// AppURL is the web app's address as the phone reaches it (e.g. the tailscale serve
+	// URL). When set, every alert links to the task's Inbox item. Ids only; https only.
+	AppURL string `yaml:"app_url"`
+	// IncludeExcerpt adds up to 280 characters of the agent's last reply (secrets masked)
+	// to waiting-for-input alerts. Off by default: it sends agent text to the destination.
+	IncludeExcerpt bool `yaml:"include_excerpt"`
+	// WebPush sends alerts straight to phones that turned them on in the Home Screen app.
+	// While push reaches a device, the webhook is not used; it is the fallback.
+	WebPush WebPushConfig `yaml:"web_push"`
+}
+
+type WebPushConfig struct {
+	// Enabled lets phones subscribe; off by default.
+	Enabled bool `yaml:"enabled"`
+	// Subject is the VAPID contact (https:// or mailto:) push services see with every
+	// send. Defaults to notifications.app_url.
+	Subject string `yaml:"subject"`
+	// IncludeExcerpt adds the agent's last reply to waiting-for-input push alerts, which
+	// then show on the lock screen. Off by default; include_excerpt above is for the webhook.
+	IncludeExcerpt bool `yaml:"include_excerpt"`
 }
 
 // DefaultDataDir is ~/.personal-ai-workspace, resolved at runtime (never hardcoded).
@@ -141,9 +190,10 @@ func DefaultDataDir() string {
 func Default() Config {
 	dataDir := DefaultDataDir()
 	return Config{
-		Server:  ServerConfig{BindAddress: "127.0.0.1", Port: 8080},
-		Storage: StorageConfig{DataDir: dataDir},
-		Auth:    AuthConfig{MaxFailedAttempts: 10, LockoutSeconds: 300},
+		Server:    ServerConfig{BindAddress: "127.0.0.1", Port: 8080},
+		Storage:   StorageConfig{DataDir: dataDir},
+		Workspace: WorkspaceConfig{DefaultBaseRef: "origin/master", DefaultIsolation: "worktree"},
+		Auth:      AuthConfig{MaxFailedAttempts: 10, LockoutSeconds: 300},
 		Agents: AgentsConfig{
 			DefaultProvider:      "claude",
 			MaxConcurrentTasks:   4,
@@ -157,6 +207,7 @@ func Default() Config {
 		Events:    EventConfig{RetentionDays: 30, HeartbeatIntervalSeconds: 15},
 		Logging:   LoggingConfig{Level: "info"},
 		Terminal:  TerminalConfig{WebInputEnabled: true, SSHPort: 22},
+		Power:     PowerConfig{KeepAwake: true},
 	}
 }
 
@@ -200,6 +251,12 @@ func (c *Config) fill() {
 	c.Server.TLS.CertFile = expandHome(c.Server.TLS.CertFile)
 	c.Server.TLS.KeyFile = expandHome(c.Server.TLS.KeyFile)
 	c.Logging.File = expandHome(c.Logging.File)
+	c.Workspace.DefaultBaseRef = strings.TrimSpace(c.Workspace.DefaultBaseRef)
+	c.Notifications.AppURL = strings.TrimRight(strings.TrimSpace(c.Notifications.AppURL), "/")
+	c.Notifications.WebPush.Subject = strings.TrimSpace(c.Notifications.WebPush.Subject)
+	if c.Notifications.WebPush.Subject == "" {
+		c.Notifications.WebPush.Subject = c.Notifications.AppURL
+	}
 }
 
 // TasksDir holds per-task launch specs, prompts and output logs.
@@ -212,6 +269,23 @@ func (c Config) Addr() string {
 
 // TLSEnabled reports whether both certificate files are configured.
 func (c Config) TLSEnabled() bool { return c.Server.TLS.CertFile != "" && c.Server.TLS.KeyFile != "" }
+
+// AllowedHosts lists the host names (lower case, no port) a request's Host header may
+// carry: the loopback names, the bind address, and the hosts of notifications.app_url and
+// server.allowed_origins. Anything else is refused, so a web page on another site cannot
+// reach the daemon through DNS rebinding.
+func (c Config) AllowedHosts() []string {
+	hosts := []string{"localhost", "127.0.0.1", "::1"}
+	if h := strings.Trim(strings.ToLower(c.Server.BindAddress), "[]"); h != "" {
+		hosts = append(hosts, h)
+	}
+	for _, raw := range append([]string{c.Notifications.AppURL}, c.Server.AllowedOrigins...) {
+		if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Hostname() != "" {
+			hosts = append(hosts, strings.ToLower(u.Hostname()))
+		}
+	}
+	return hosts
+}
 
 // IsLoopbackBind reports whether the listener only accepts local connections.
 func (c Config) IsLoopbackBind() bool {
@@ -249,12 +323,50 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.Tmux.SessionPrefix) == "" || strings.ContainsAny(c.Tmux.SessionPrefix, ":. ") {
 		return errors.New("tmux.session_prefix must be non-empty and contain no ':', '.' or spaces")
 	}
+	if ref := c.Workspace.DefaultBaseRef; ref != "" {
+		if err := workspace.CheckRef(ref); err != nil {
+			return fmt.Errorf("workspace.default_base_ref: %w", err)
+		}
+		if strings.HasSuffix(ref, "/HEAD") {
+			return fmt.Errorf("workspace.default_base_ref %q may point to a stale branch: name the branch (e.g. origin/master)", ref)
+		}
+	}
+	if !ValidIsolation(c.Workspace.DefaultIsolation) {
+		return fmt.Errorf("workspace.default_isolation %q must be auto, worktree or none", c.Workspace.DefaultIsolation)
+	}
+	for name, r := range c.Workspace.Repositories {
+		if r.Isolation != "" && !ValidIsolation(r.Isolation) {
+			return fmt.Errorf("workspace.repositories.%s.isolation %q must be auto, worktree or none", name, r.Isolation)
+		}
+	}
 	if raw := c.Notifications.WebhookURL; raw != "" {
 		// The URL is a secret, so errors describe the problem without echoing it.
 		u, err := url.Parse(raw)
 		if err != nil || u.Scheme != "https" || u.Host == "" {
 			return errors.New("notifications.webhook_url must be an https:// URL")
 		}
+	}
+	if raw := c.Notifications.AppURL; raw != "" {
+		// Alerts append the Inbox route themselves, so only scheme and host are accepted.
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || strings.ContainsAny(raw, "?#") {
+			return errors.New("notifications.app_url must be https://host[:port] with no path, query or fragment")
+		}
+	}
+	if sub := c.Notifications.WebPush.Subject; sub != "" {
+		u, err := url.Parse(sub)
+		okHTTPS := err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
+		okMail := err == nil && u.Scheme == "mailto" && strings.Contains(u.Opaque, "@")
+		if !okHTTPS && !okMail {
+			return errors.New("notifications.web_push.subject must be an https:// URL or a mailto: address")
+		}
+	} else if c.Notifications.WebPush.Enabled {
+		return errors.New("notifications.web_push.enabled needs notifications.app_url or notifications.web_push.subject")
+	}
+	switch c.Agents.CodexApprovalPolicy {
+	case "", "on-request", "on-failure", "never": // values accepted by codex-cli 0.172.0
+	default:
+		return fmt.Errorf("agents.codex_approval_policy %q must be empty, on-request, on-failure or never", c.Agents.CodexApprovalPolicy)
 	}
 	if c.Approvals.TimeoutSeconds < 5 {
 		return errors.New("approvals.timeout_seconds must be at least 5")

@@ -29,6 +29,7 @@ import (
 	"personal-ai-workspace/internal/config"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/power"
 	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/session"
@@ -48,7 +49,9 @@ type App struct {
 	Audit     *security.Auditor
 	Bus       *event.Bus
 	Inbox     *notification.Inbox
-	Push      *notification.Webhook // nil unless notifications.webhook_url is set
+	Alerts    *notification.Alerts // nil unless the webhook or web push is configured
+	PushSubs  *notification.SubscriptionStore
+	WebPush   *notification.WebPush // nil unless notifications.web_push.enabled
 	Approvals *approval.Manager
 	Tasks     *task.Manager
 	Providers *agent.Registry
@@ -57,6 +60,7 @@ type App struct {
 	Usage     *usage.Tracker
 	Commands  *command.Registry
 	Tmux      *session.Tmux
+	Power     *power.Keeper
 	Handler   http.Handler
 	StartedAt time.Time
 	Version   string
@@ -96,7 +100,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 
 	a.Providers = agent.NewRegistry()
 	a.Providers.Register(&claude.Provider{Path: cfg.Agents.ClaudePath, PermissionMode: cfg.Agents.ClaudePermissionMode})
-	a.Providers.Register(&codex.Provider{Path: cfg.Agents.CodexPath})
+	a.Providers.Register(&codex.Provider{Path: cfg.Agents.CodexPath, ApprovalPolicy: cfg.Agents.CodexApprovalPolicy})
 	if cfg.Agents.EnableMockProvider {
 		a.Providers.Register(&mock.Provider{HostdPath: opt.HostdPath})
 	}
@@ -109,23 +113,43 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	a.Tasks = task.NewManager(db, a.Bus, a.Providers, a.Tmux, a.Workspace, a.Approvals, a.Usage, a.Audit, log, task.Options{
 		MaxConcurrent: cfg.Agents.MaxConcurrentTasks, TasksDir: cfg.TasksDir(), SessionPrefix: cfg.Tmux.SessionPrefix,
 		HostdPath: opt.HostdPath, HookURL: a.HookURL(), DefaultProvider: cfg.Agents.DefaultProvider,
+		DefaultBaseRef: cfg.Workspace.DefaultBaseRef, DefaultIsolation: cfg.Workspace.DefaultIsolation,
+		RepoIsolation: repoIsolation(cfg, a.Workspace, log),
 	})
 	a.Monitor.SetCounter(a.Tasks)
-	if cfg.Notifications.WebhookURL != "" {
-		a.Push = notification.NewWebhook(cfg.Notifications.WebhookURL, a.Bus, func(id string) string {
+	a.PushSubs = notification.NewSubscriptionStore(db)
+	if wp := cfg.Notifications.WebPush; wp.Enabled {
+		key, err := notification.LoadOrCreateKey(db)
+		if err != nil {
+			return nil, err
+		}
+		a.WebPush = notification.NewWebPush(key, wp.Subject, wp.IncludeExcerpt, a.PushSubs, a.Inbox.UnreadCount, log)
+		// Rows from revoked tokens or another VAPID key (e.g. a restored database) can never work.
+		if err := a.PushSubs.Prune(a.WebPush.KeyHash()); err != nil {
+			log.Warn("web push: pruning subscriptions failed", "err", err)
+		}
+	}
+	if cfg.Notifications.WebhookURL != "" || a.WebPush != nil {
+		var hook *notification.Webhook
+		if cfg.Notifications.WebhookURL != "" {
+			hook = notification.NewWebhook(cfg.Notifications.WebhookURL)
+		}
+		pushOpt := notification.PushOptions{AppURL: cfg.Notifications.AppURL, IncludeExcerpt: cfg.Notifications.IncludeExcerpt}
+		a.Alerts = notification.NewAlerts(a.Bus, func(id string) string {
 			t, _ := a.Tasks.Get(id)
 			return t.Title
-		}, log)
+		}, pushOpt, a.WebPush, hook, log)
 	}
 
 	a.Commands = command.NewRegistry(db, a.Bus, a.Audit)
 	command.RegisterBuiltins(a.Commands, command.Deps{Tasks: a.Tasks, Usage: a.Usage, Monitor: a.Monitor, Workspace: a.Workspace})
 
+	a.Power = power.NewKeeper(log)
 	a.Handler = api.NewRouter(api.Deps{
 		Config: cfg, Log: log, Tokens: a.Tokens, Audit: a.Audit, Bus: a.Bus, Inbox: a.Inbox, Approvals: a.Approvals,
 		Tasks: a.Tasks, Providers: a.Providers, Workspace: a.Workspace, Monitor: a.Monitor, Usage: a.Usage,
 		Commands: a.Commands, Tmux: a.Tmux, WebFS: opt.WebFS, Version: opt.Version, StartedAt: a.StartedAt,
-		AckStore: a.storeAck,
+		AckStore: a.storeAck, Power: a.Power, Push: a.WebPush, PushSubs: a.PushSubs,
 	})
 	return a, nil
 }
@@ -188,9 +212,19 @@ func (a *App) Serve(ctx context.Context) error {
 	run := func(f func(context.Context)) { wg.Add(1); go func() { defer wg.Done(); f(ctx) }() }
 	run(a.Monitor.Run)
 	run(a.Tasks.Run)
-	if a.Push != nil {
-		run(a.Push.Run)
-		a.Log.Info("push webhook enabled: attention events are sent to notifications.webhook_url")
+	if a.Cfg.Power.KeepAwake && power.Supported() {
+		run(func(ctx context.Context) { a.Power.Run(ctx, a.Tasks.RunningTaskCount, 10*time.Second) })
+	}
+	if a.Alerts != nil {
+		run(a.Alerts.Run)
+		switch {
+		case a.WebPush != nil && a.Cfg.Notifications.WebhookURL != "":
+			a.Log.Info("alerts: web push enabled; notifications.webhook_url is used when push reaches no device")
+		case a.WebPush != nil:
+			a.Log.Info("alerts: web push enabled")
+		default:
+			a.Log.Info("push webhook enabled: attention events are sent to notifications.webhook_url")
+		}
 	}
 	run(func(ctx context.Context) {
 		t := time.NewTicker(6 * time.Hour)
@@ -264,4 +298,20 @@ func (a *App) Close() {
 	if sqlDB, err := a.DB.DB(); err == nil {
 		sqlDB.Close()
 	}
+}
+
+// repoIsolation maps repository names to their configured isolation. Names that are not
+// registered yet are logged (likely a typo) but kept, so registering the repository later
+// picks the setting up without a restart.
+func repoIsolation(cfg config.Config, ws *workspace.Manager, log *slog.Logger) map[string]string {
+	out := map[string]string{}
+	for name, r := range cfg.Workspace.Repositories {
+		if r.Isolation != "" {
+			out[name] = r.Isolation
+		}
+		if _, err := ws.FindRepository(name); err != nil {
+			log.Warn("workspace.repositories: no registered repository has this name; the setting applies once one does", "name", name)
+		}
+	}
+	return out
 }

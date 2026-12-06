@@ -26,6 +26,10 @@ func TestLaunchRegistersHooksAndKeepsPermissions(t *testing.T) {
 	if !slices.Contains(l.Argv, "--session-id") || l.ProviderSessionID == "" || l.Argv[len(l.Argv)-1] != "do it" {
 		t.Fatalf("argv = %v", l.Argv)
 	}
+	// The fullscreen renderer would leave tmux without scrollback for the web Terminal.
+	if l.Env["CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"] != "1" {
+		t.Fatalf("env = %v", l.Env)
+	}
 	var settings struct {
 		Hooks map[string][]struct {
 			Hooks []struct {
@@ -73,7 +77,7 @@ func TestTranscriptOutsideClaudeDirRejected(t *testing.T) {
 }
 
 func TestPermissionHookOutput(t *testing.T) {
-	if hookclient.ClaudePermissionOutput(hookclient.Decision{}) != nil {
+	if hookclient.PermissionOutput(hookclient.Decision{}) != nil {
 		t.Fatal("no decision must produce no output (Claude shows its own prompt)")
 	}
 	var out struct {
@@ -85,8 +89,23 @@ func TestPermissionHookOutput(t *testing.T) {
 			} `json:"decision"`
 		} `json:"hookSpecificOutput"`
 	}
-	json.Unmarshal(hookclient.ClaudePermissionOutput(hookclient.Decision{Decision: "deny"}), &out)
+	json.Unmarshal(hookclient.PermissionOutput(hookclient.Decision{Decision: "allow"}), &out)
+	if out.HookSpecificOutput.HookEventName != "PermissionRequest" || out.HookSpecificOutput.Decision.Behavior != "allow" {
+		t.Fatalf("allow output = %+v", out)
+	}
+	json.Unmarshal(hookclient.PermissionOutput(hookclient.Decision{Decision: "deny"}), &out)
 	if out.HookSpecificOutput.HookEventName != "PermissionRequest" || out.HookSpecificOutput.Decision.Behavior != "deny" || out.HookSpecificOutput.Decision.Message == "" {
 		t.Fatalf("deny output = %+v", out)
+	}
+}
+
+func TestDetectPromptRecognisesWorkspaceTrust(t *testing.T) {
+	p := &Provider{}
+	screen := " Do you trust the files in this folder?\n ❯ 1. Yes, I trust this folder\n   2. No, exit"
+	if got, ok := p.DetectPrompt(screen); !ok || got.Kind != "claude_folder_trust" || got.Label == "" {
+		t.Fatalf("workspace-trust screen not detected: %+v %v", got, ok)
+	}
+	if _, ok := p.DetectPrompt("⏺ Running tests…"); ok {
+		t.Fatal("ordinary output detected as a prompt")
 	}
 }

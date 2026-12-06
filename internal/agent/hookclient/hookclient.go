@@ -1,5 +1,5 @@
 // Package hookclient forwards provider hook events from an agent process to the
-// daemon. It runs inside `hostd hook` (called by Claude Code) and the mock agent.
+// daemon. It runs inside `hostd hook` (called by Claude Code or Codex) and the mock agent.
 // Connection details come from the environment the launcher sets for the agent.
 package hookclient
 
@@ -75,10 +75,10 @@ func (c *Client) Send(provider, event string, payload []byte, wait time.Duration
 	return d, nil
 }
 
-// ClaudePermissionOutput renders a decision in Claude Code's PermissionRequest hook
-// output format. It returns nil when there is no decision, so Claude shows its own
-// prompt instead.
-func ClaudePermissionOutput(d Decision) []byte {
+// PermissionOutput renders a decision in the PermissionRequest hook output format
+// shared by Claude Code and Codex. It returns nil when there is no decision, so the
+// provider shows its own prompt instead.
+func PermissionOutput(d Decision) []byte {
 	var decision map[string]any
 	switch d.Decision {
 	case "allow":

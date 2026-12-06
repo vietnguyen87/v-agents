@@ -2,6 +2,7 @@ package security
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -48,18 +49,50 @@ func TestTokenLifecycle(t *testing.T) {
 	}
 }
 
-func TestLockoutAfterFailures(t *testing.T) {
+// A locked-out address keeps working with a valid token: behind tailscale serve the phone
+// shares 127.0.0.1 with every local process, so bad tokens from one of them must not lock
+// the phone out. Only the first failure of a window and the lockout are audited.
+func TestLockoutNeverBlocksAValidToken(t *testing.T) {
 	db, _ := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
 	s := NewTokenStore(db, 3, time.Minute)
 	_, secret, _ := s.Create("x")
-	for i := 0; i < 3; i++ {
-		s.Verify("pat_bad", "1.2.3.4")
+	var actions []string
+	for _, bad := range []string{"pat_bad", "pat_bad", "pat_bad", "pat_bad", "garbage"} {
+		_, err := s.Verify(bad, "127.0.0.1")
+		var ae *AuthError
+		if !errors.As(err, &ae) {
+			t.Fatalf("bad token: %v", err)
+		}
+		actions = append(actions, ae.Action)
 	}
-	if _, err := s.Verify(secret, "1.2.3.4"); err == nil || err == ErrUnauthorized {
-		t.Fatalf("expected lockout, got %v", err)
+	if got := strings.Join(actions, ","); got != "auth.failed,,auth.locked_out,," {
+		t.Fatalf("audit actions = %q", got)
 	}
-	if _, err := s.Verify(secret, "5.6.7.8"); err != nil {
-		t.Fatal("other clients must not be locked out")
+	if _, err := s.Verify("pat_bad", "127.0.0.1"); !errors.Is(err, ErrLockedOut) {
+		t.Fatalf("bad token while locked: %v, want ErrLockedOut", err)
+	}
+	if _, err := s.Verify("garbage", "127.0.0.1"); !errors.Is(err, ErrLockedOut) {
+		t.Fatalf("malformed token while locked: %v, want ErrLockedOut", err)
+	}
+	if _, err := s.Verify(secret, "127.0.0.1"); err != nil {
+		t.Fatalf("valid token refused while the address is locked: %v", err)
+	}
+	if _, err := s.Verify("pat_bad", "5.6.7.8"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("other address: %v, want ErrUnauthorized", err)
+	}
+}
+
+// The failure count restarts after a window of one lockout period without a lockout.
+func TestFailureWindowRestarts(t *testing.T) {
+	db, _ := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
+	s := NewTokenStore(db, 3, 50*time.Millisecond)
+	s.Verify("pat_bad", "a")
+	s.Verify("pat_bad", "a")
+	time.Sleep(80 * time.Millisecond)
+	_, err := s.Verify("pat_bad", "a")
+	var ae *AuthError
+	if !errors.As(err, &ae) || ae.Action != "auth.failed" {
+		t.Fatalf("first failure of a new window: %+v", err)
 	}
 }
 

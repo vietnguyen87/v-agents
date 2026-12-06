@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os/exec"
@@ -17,7 +19,9 @@ import (
 	"personal-ai-workspace/internal/command"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/power"
 	"personal-ai-workspace/internal/resource"
+	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/task"
 )
 
@@ -42,6 +46,8 @@ func (s *Server) hostStatus(c *gin.Context) {
 		"max_concurrent_tasks": s.d.Tasks.MaxConcurrent(), "unread_notifications": s.d.Inbox.UnreadCount(),
 		"pending_approvals": countPending(s.d.Approvals), "latest_event_seq": s.d.Bus.LatestSeq(),
 		"connected_clients": s.d.Bus.SubscriberCount(),
+		"keep_awake": gin.H{"enabled": s.d.Config.Power.KeepAwake && power.Supported(),
+			"active": s.d.Power != nil && s.d.Power.Active()},
 	})
 }
 
@@ -119,7 +125,18 @@ func (s *Server) listRepos(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"repositories": repos, "allowed_roots": s.d.Workspace.Guard().Roots()})
+	// Each repository carries the isolation a task gets when it does not choose, so the
+	// new-task form can preselect it.
+	type repoView struct {
+		storage.Repository
+		Isolation string `json:"isolation"`
+	}
+	out := make([]repoView, len(repos))
+	for i, r := range repos {
+		out[i] = repoView{r, s.d.Tasks.DefaultIsolation(r.Name)}
+	}
+	c.JSON(http.StatusOK, gin.H{"repositories": out, "allowed_roots": s.d.Workspace.Guard().Roots(),
+		"default_isolation": s.d.Tasks.DefaultIsolation(""), "default_base_ref": s.d.Tasks.DefaultBaseRef()})
 }
 
 func (s *Server) addRepo(c *gin.Context) {
@@ -146,8 +163,27 @@ func (s *Server) listTasks(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"tasks": ts})
+	resp := gin.H{"tasks": ts}
+	// The agent's last reply per task lets the Work cards show it without another request.
+	// A failure here must not fail the list: the cards then show no reply.
+	if s.d.Inbox != nil {
+		ids := make([]string, len(ts))
+		for i, t := range ts {
+			ids[i] = t.ID
+		}
+		if replies, err := s.d.Inbox.LastReplies(ids, lastReplyMaxRunes); err != nil {
+			if s.d.Log != nil {
+				s.d.Log.Warn("last replies for the task list", "err", err)
+			}
+		} else {
+			resp["last_replies"] = replies
+		}
+	}
+	c.JSON(http.StatusOK, resp)
 }
+
+// lastReplyMaxRunes caps the reply text sent with the task list (the card shows 2 lines).
+const lastReplyMaxRunes = 280
 
 func (s *Server) createTask(c *gin.Context) {
 	var req task.CreateRequest
@@ -182,6 +218,25 @@ func (s *Server) getTask(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
+// taskDiff lists what a task changed; with ?path= it returns that file's patch.
+func (s *Server) taskDiff(c *gin.Context) {
+	if path := c.Query("path"); path != "" {
+		d, err := s.d.Tasks.DiffFile(c.Param("id"), path)
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, d)
+		return
+	}
+	d, err := s.d.Tasks.Diff(c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, d)
+}
+
 func (s *Server) taskAction(c *gin.Context, fn func(id, actor string) (any, error)) {
 	t, err := fn(c.Param("id"), actor(c))
 	if err != nil {
@@ -197,11 +252,79 @@ func (s *Server) startTask(c *gin.Context) {
 func (s *Server) cancelTask(c *gin.Context) {
 	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Cancel(id, a) })
 }
+func (s *Server) completeTask(c *gin.Context) {
+	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Complete(id, a) })
+}
 func (s *Server) resumeTask(c *gin.Context) {
 	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Resume(id, a) })
 }
+
+// archiveTask accepts an optional body {remove_worktree, loss_hash}; without one, a
+// worktree whose removal would delete something is kept.
 func (s *Server) archiveTask(c *gin.Context) {
-	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Archive(id, a) })
+	var opt task.ArchiveOptions
+	if !optionalJSON(c, &opt) {
+		return
+	}
+	res, err := s.d.Tasks.Archive(c.Param("id"), actor(c), opt)
+	if err != nil {
+		worktreeFail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+func (s *Server) taskWorktree(c *gin.Context) {
+	p, err := s.d.Tasks.WorktreePreview(c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, p)
+}
+
+func (s *Server) removeTaskWorktree(c *gin.Context) {
+	var req struct {
+		LossHash string `json:"loss_hash"`
+	}
+	if !optionalJSON(c, &req) {
+		return
+	}
+	res, err := s.d.Tasks.RemoveWorktree(c.Param("id"), actor(c), req.LossHash)
+	if err != nil {
+		worktreeFail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+// worktreeFail answers a refused removal with 409 and the current preview, so the client
+// can show the user what changed.
+func worktreeFail(c *gin.Context, err error) {
+	var pe *task.PreviewError
+	if errors.As(err, &pe) {
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": err.Error(), "preview": pe.Preview})
+		return
+	}
+	fail(c, err)
+}
+
+// optionalJSON decodes a JSON body into v when there is one (an empty body keeps v's zero
+// value); it answers 400 and reports false for a malformed body.
+func optionalJSON(c *gin.Context, v any) bool {
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, 64<<10))
+	if err != nil {
+		fail(c, err)
+		return false
+	}
+	if strings.TrimSpace(string(body)) == "" {
+		return true
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		fail(c, errors.New("invalid JSON body: "+err.Error()))
+		return false
+	}
+	return true
 }
 
 func (s *Server) listSessions(c *gin.Context) {
@@ -235,9 +358,17 @@ func (s *Server) sessionOutput(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"output": out, "live": live, "captured_at": time.Now().UTC()})
 }
 
-func (s *Server) sessionInput(c *gin.Context) {
+// webInputAllowed answers 403 and returns false when clients may not type into sessions.
+func (s *Server) webInputAllowed(c *gin.Context) bool {
 	if !s.d.Config.Terminal.WebInputEnabled {
 		c.JSON(http.StatusForbidden, gin.H{"error": "terminal input from clients is disabled (terminal.web_input_enabled); use SSH"})
+		return false
+	}
+	return true
+}
+
+func (s *Server) sessionInput(c *gin.Context) {
+	if !s.webInputAllowed(c) {
 		return
 	}
 	var req struct {
@@ -249,6 +380,30 @@ func (s *Server) sessionInput(c *gin.Context) {
 		return
 	}
 	if err := s.d.Tasks.SendInput(c.Param("id"), req.Text, req.Keys, actor(c)); err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"sent": true})
+}
+
+// replyTask types a one-line answer into a task that is waiting for input (Inbox quick reply).
+func (s *Server) replyTask(c *gin.Context) {
+	if !s.webInputAllowed(c) {
+		return
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, err)
+		return
+	}
+	t, err := s.d.Tasks.Reply(c.Param("id"), req.Text, actor(c))
+	if errors.Is(err, task.ErrNotWaiting) {
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": err.Error(), "status": t.Status})
+		return
+	}
+	if err != nil {
 		fail(c, err)
 		return
 	}
@@ -308,7 +463,7 @@ func (s *Server) readNotification(c *gin.Context) {
 }
 
 func (s *Server) readAll(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"marked": s.d.Inbox.MarkAllRead()})
+	c.JSON(http.StatusOK, gin.H{"marked": s.d.Inbox.MarkAllRead(c.Query("task_id"))})
 }
 
 func (s *Server) listApprovals(c *gin.Context) {

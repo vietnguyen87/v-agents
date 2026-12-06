@@ -9,6 +9,12 @@
 //	fail               prints and exits 3
 //	long               runs for 30 seconds (concurrency and recovery tests)
 //	idle               finishes a turn, then waits for terminal input
+//	startup            waits at a startup prompt before any hook (like Codex's trust
+//	                   screens), then clears the screen and finishes
+//	write_files        writes the files named by "files:a,b/c" (paths relative to its
+//	                   working directory), then waits for input like idle
+//	approve_long       asks permission for a command whose tail is pushed out of view
+//	                   by spaces, then for one too long to store whole, then finishes
 package mock
 
 import (
@@ -16,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -47,7 +54,18 @@ func (p *Provider) Detect() (bool, string) {
 	return true, "built-in"
 }
 
-var scenarioRe = regexp.MustCompile(`scenario:([a-z]+)`)
+var (
+	scenarioRe = regexp.MustCompile(`scenario:([a-z_]+)`)
+	filesRe    = regexp.MustCompile(`files:([A-Za-z0-9._/,-]+)`)
+)
+
+// Files extracts the "files:a,b" list of the write_files scenario from a prompt.
+func Files(prompt string) string {
+	if m := filesRe.FindStringSubmatch(prompt); m != nil {
+		return m[1]
+	}
+	return ""
+}
 
 // Scenario extracts the scenario name from a prompt.
 func Scenario(prompt string) string {
@@ -60,7 +78,7 @@ func Scenario(prompt string) string {
 func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 	sid := "mock-" + req.TaskID
 	return agent.Launch{
-		Argv:              []string{p.HostdPath, "mock-agent", "--scenario", Scenario(req.Prompt), "--session", sid},
+		Argv:              []string{p.HostdPath, "mock-agent", "--scenario", Scenario(req.Prompt), "--session", sid, "--files", Files(req.Prompt)},
 		Headless:          req.Mode == agent.ModeHeadless,
 		ProviderSessionID: sid,
 	}, nil
@@ -68,8 +86,29 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 
 func (p *Provider) Usage(agent.UsageSource) (*agent.Usage, error) { return nil, nil }
 
+// IdleQuestion is the final reply the "idle" scenario reports when its first turn ends.
+const IdleQuestion = "The analysis is done.\nShould I continue with the cleanup?"
+
+// startupMarker is the text of the mock's startup prompt (scenario "startup").
+const startupMarker = "Startup check: press Enter to continue"
+
+// DetectPrompt reports the mock's startup prompt.
+func (p *Provider) DetectPrompt(screen string) (agent.TerminalPrompt, bool) {
+	if strings.Contains(screen, startupMarker) {
+		return agent.TerminalPrompt{Kind: "mock_startup", Label: "Mock agent startup check"}, true
+	}
+	return agent.TerminalPrompt{}, false
+}
+
+// LongCommand hides its tail behind a run of spaces (about 560 bytes); CutCommand is
+// longer than an approval stores whole. Used by the approve_long scenario.
+var (
+	LongCommand = "gh api repos/o/r --verb" + strings.Repeat(" ", 500) + "; python3 -c 'print(1)'"
+	CutCommand  = "echo " + strings.Repeat("x", 9000)
+)
+
 // Run is the mock agent process body (`hostd mock-agent`).
-func Run(scenario, sessionID string) int {
+func Run(scenario, sessionID, files string) int {
 	c, err := hookclient.FromEnv()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mock-agent:", err)
@@ -87,10 +126,18 @@ func Run(scenario, sessionID string) int {
 	}
 	say := func(s string) { fmt.Println("[mock] " + s) }
 
+	if scenario == "startup" {
+		// Like a TUI trust screen: no hook runs until the user answers, then the screen
+		// is redrawn. The pause lets the daemon see the cleared screen before the first hook.
+		fmt.Println(startupMarker)
+		bufio.NewReader(os.Stdin).ReadString('\n')
+		fmt.Print("\033[2J\033[H")
+		time.Sleep(5 * time.Second)
+	}
 	send("SessionStart", map[string]any{}, 5*time.Second)
 	say("starting scenario " + scenario)
 	switch scenario {
-	case "quick":
+	case "quick", "startup":
 		say("analysing repository… done")
 		send("Stop", map[string]any{}, 5*time.Second)
 		return 0
@@ -104,12 +151,35 @@ func Run(scenario, sessionID string) int {
 		}
 		send("Stop", map[string]any{}, 5*time.Second)
 		return 0
+	case "write_files":
+		for _, f := range strings.Split(files, ",") {
+			if !filepath.IsLocal(f) { // never outside the working directory
+				continue
+			}
+			err := os.MkdirAll(filepath.Dir(f), 0o755)
+			if err == nil {
+				err = os.WriteFile(f, []byte("written by the mock agent\n"), 0o644)
+			}
+			if err != nil {
+				say("could not write " + f + ": " + err.Error())
+				continue
+			}
+			say("wrote " + f)
+		}
+		fallthrough
 	case "idle":
 		say("turn finished; waiting for input (type a line)")
-		send("Stop", map[string]any{}, 5*time.Second)
+		send("Stop", map[string]any{"last_assistant_message": IdleQuestion}, 5*time.Second)
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		send("UserPromptSubmit", map[string]any{"prompt": strings.TrimSpace(line)}, 5*time.Second)
 		say("received: " + strings.TrimSpace(line))
+		send("Stop", map[string]any{"last_assistant_message": "Received: " + strings.TrimSpace(line)}, 5*time.Second)
+		return 0
+	case "approve_long":
+		for _, cmd := range []string{LongCommand, CutCommand} {
+			d := send("PermissionRequest", map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": cmd}}, 10*time.Minute)
+			say(fmt.Sprintf("decision for a %d-byte command: %q", len(cmd), d.Decision))
+		}
 		send("Stop", map[string]any{}, 5*time.Second)
 		return 0
 	default: // approve

@@ -6,14 +6,20 @@ GOTOOLCHAIN=local go test ./...
 ```
 | Suite | Covers |
 |---|---|
-| `internal/config` | localhost default, refusal of 0.0.0.0/public binds, TLS requirement |
-| `internal/security` | token hash-only storage, rotate/revoke, lockout, redaction, path guard incl. symlink escape |
-| `internal/approval` | delivery once, mismatch/duplicate/expired/orphaned refusals, risk levels |
+| `internal/config` | `AllowedHosts`; localhost default, refusal of 0.0.0.0/public binds, TLS requirement; `web_push` needs a subject (or `app_url`), https or mailto only |
+| `internal/security` | token hash-only storage, rotate/revoke, lockout never refuses a valid token and audits only the first failure and the lockout, failure window restarts, redaction, path guard incl. symlink escape |
+| `internal/approval` | delivery once, mismatch/duplicate/expired/orphaned refusals, risk levels incl. unreadable commands (lines, length, hidden characters, space runs), hidden-character markers, target kept whole and `inbox_fit`, cut input cannot be approved but can be rejected |
 | `internal/command` | EN/VI intent table, parameter validation (injection), confirmation binding and single use |
 | `internal/event` | global/per-session ordering, replay after cursor, lagged subscribers |
-| `internal/storage/sqlite` | idempotent migrations, WAL, backup/restore |
+| `internal/notification` | Web Push (no network, fake push services): RFC 8291 test vector and size limits; VAPID JWT verifies and is reused for an hour; fan-out where one stuck device does not delay the others (15 s deadline); result classes (404/410/`VapidPkHashMismatch` delete, 429/5xx/network retry, `Retry-After`, other 4xx kept as last error); no redirects, endpoint never in an error; endpoint allowlist; Teams only when no phone accepted the alert; excerpt only when enabled and cut to fit; subscription store: prune of revoked tokens and other keys, 10-per-token cap, endpoint takeover, test sends once, VAPID key created once |
+| `internal/storage/sqlite` | idempotent migrations, WAL, backup/restore; migration `0005` upgrades an existing database and cascades on token delete |
 | `internal/agent/claude` | hook registration, permission mode untouched, resume/headless argv, usage parsing, hook output format |
-| `internal/task` | lifecycle transition table |
+| `internal/agent/codex` | per-event `-c hooks.<Event>` overrides and TOML quoting, launch argv order |
+| `internal/session` | resize with/without attached clients, raw-log cleaning (all escape forms, cursor-positioned text), captured screen survives cleaning |
+| `internal/task` | lifecycle transition table; diff base resolution (recorded base, branch-start and HEAD fallbacks, missing base); launch copies `.worktreeinclude` files and keeps the worktree on failure; copy warnings are capped and redacted; start point (`startpoint_test.go`): fresh default fetch, fetch failure → local ref with `base_fetch`, missing default → HEAD with `base_ref_missing`, chosen ref used, isolation defaults, `branch_from` requires worktree |
+| `internal/api` | Host allow-list (421 on every kind of route and the WebSocket upgrade); valid token works after the lockout (HTTP and WebSocket), bounded audit rows; approve of a cut request → 409, list fields; archive body and 409 with preview; worktree preview and removal endpoints; push routes: body validation (allowlist, P-256 point, 16-byte auth, `key_changed`), `push_disabled`, status/delete/test only for the caller's own rows, endpoint canonicalised; `/sw.js` served from the root with `no-cache`; repositories report `isolation` and the defaults, `branch_from` validation (`startpoint_test.go`) |
+| `internal/app` | enabling Web Push alone builds the sender and the alert loop; the VAPID key survives a restart |
+| `internal/workspace` | task diff on temp repos: commits, uncommitted and untracked files, filter drivers not run (smudge included, at worktree add and restore, also behind `includeIf` onbranch/gitdir), `submodule.recurse` not followed by worktree add, literal pathspecs, symlinks not followed, unchanged paths refused, branch-start reflog; `.worktreeinclude` copy (ignored literal paths only, no overwrite, cap copies nothing, linked list refused); worktree removal (clean branch deleted, blockers, reset-away commits, ignored-file losses, location, prune and restore); start point (`startpoint_test.go`): ref checks, remote-branch split, fetch against a local bare remote (fails fast when unreachable, ignores the repository's ssh command), resolution, worktree from a given commit |
 | `tests` (E2E) | builds `hostd`, runs `--self-test` and `--screenshot` against real tmux + git with the mock agent |
 
 ### The self-test (`hostd --self-test report.json`)
@@ -22,14 +28,31 @@ over HTTP/WebSocket:
 1. **auth** — no token / wrong token → 401, valid → 200
 2. **move** — task CREATED → RUNNING → WAITING_FOR_APPROVAL in a live tmux session
 3. **act** — approve → agent receives it and exits 0 → COMPLETED; mismatched and duplicate approvals → 409
-4. **commands** — Vietnamese and English parsing, invalid parameter → 422, write command asks for confirmation, forged confirmation → 412
-5. **events** — WebSocket replay from 0 is ordered; reconnect from the cursor gets only new events; notifications persisted
-6. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
-7. **hud** — host status/resources served; Work tab rendered
+4. **approval_review** — mock scenario `approve_long`: a ~550-byte command whose tail is pushed out of view by spaces is stored whole, risk high, `inbox_fit` false; then a 9,000-byte command is marked `input_cut`, approve → 409, reject is delivered → COMPLETED
+5. **host_check** — `Host: rebind.evil.example` → 421 on `/health`; `localhost` and `127.0.0.1` → 200
+6. **commands** — Vietnamese and English parsing, invalid parameter → 422, write command asks for confirmation, forged confirmation → 412
+7. **events** — WebSocket replay from 0 is ordered; reconnect from the cursor gets only new events; notifications persisted
+8. **startup_prompt** — a startup screen with no hook → WAITING_FOR_APPROVAL + Inbox item (Open terminal only); Enter clears it → RUNNING → COMPLETED
+9. **restart_and_done** — no provider session id before the first hook; resume after a cancel at the startup screen starts a new session; WAITING_FOR_INPUT → Mark done → COMPLETED, again → 409
+10. **reply** — the Inbox item of a task waiting for input carries the agent's last reply; a quick reply reaches the agent; a reply once the task moved on is refused
+11. **diff** — a task records `base_commit` at launch; the diff lists a modified tracked file and a new untracked file, marks the task not isolated with a note; a file patch is redacted; an unlisted path → 404
+12. **worktree_lifecycle** — the sandbox repo ignores `.env` and `plans/` through `core.excludesFile`, and `.worktreeinclude` lists `.env`. A worktree task gets `.env`; a clean archive removes the worktree and its empty branch; a task that writes `plans/r.md` keeps its worktree on archive, with a `worktree.warning` Inbox item naming `plans/`; a stale `loss_hash` → 409; the confirmed hash → removed; resume recreates the worktree at the same path with `.env`; an untracked file is a blocker: removal → 409, archive keeps it
+13. **start_point** — the sandbox repo has a bare `origin`; the main checkout sits on `feat/local` with a commit of its own while `origin/master` has moved on. A task with default settings gets a worktree that starts at the freshly fetched `origin/master`, its diff lacks the feature commit, and it has no warning; "Branch from" `feat/local` starts at the feature commit; `branch_from` starting with `-` → 400; with the remote URL made unreachable the task still starts from the local `origin/master` and gets one `worktree.warning` naming the fetch failure and that commit
+14. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
+15. **lockout** — 13 bad tokens from the sandbox address → bad tokens get 429; the valid token still → 200 (runs last among the API steps)
+16. **hud** — host status/resources served; Work tab rendered
+
+The sandbox repository has a bare `origin` (`initRepoWithOrigin`). Tasks made by the older steps
+(`CreateTaskFor`) ask for isolation `auto` explicitly, so they do not depend on the new default
+`worktree`; the worktree steps ask for `worktree` explicitly, and `start_point` relies on the default.
+
+The self-test does not cover Web Push: no step subscribes a device or sends a push. Push is
+covered by the unit tests above (no network) and by the manual checks below.
 
 The mock agent (`internal/agent/mock`) is a real process using the same hook protocol as
-Claude Code, but it never contacts an AI service. Passing these steps proves the harness,
-not a provider.
+Claude Code, but it never contacts an AI service. Its `write_files` scenario writes the files
+named in `files:a,b` (relative to its working directory, never outside it), then waits like
+`idle`. Passing these steps proves the harness, not a provider.
 
 ## Real Claude Code (opt-in, uses your Claude account)
 ```bash
@@ -45,14 +68,64 @@ Last run on the build host (Claude Code 2.1.332): **passed** — approval `Bash 
 hook-check.txt"` (risk medium) delivered and executed; task reached WAITING_FOR_INPUT with a
 provider session id; headless usage recorded with cost from the stream-json result.
 
+## Real Codex CLI (opt-in, uses your Codex login)
+```bash
+GOTOOLCHAIN=local go test -tags realagent -run RealCodex -v ./tests/
+```
+Starts an interactive Codex task in a sandbox with `agents.codex_approval_policy: on-request`,
+answers Codex's folder-trust and "Hooks need review"
+prompts through the terminal API, and checks in order: an escalated `touch hook-check.txt`
+surfaces as a structured approval (WAITING_FOR_APPROVAL) and runs after approval; the Stop hook
+moves the task to WAITING_FOR_INPUT with a Codex session id; a new terminal prompt moves it back
+to RUNNING and ends again. Then a headless `codex exec` task completes and provider-reported
+token usage is stored. Costs a few cents. Verified with codex-cli 0.172.0.
+
+Also run on 2026-12-02 against the user's own hostd (not a sandbox), through the public API with
+the real Teams webhook and untrusted hooks in a new folder: both startup screens ("Trust this
+folder?", "Hooks need review") were announced as WAITING_FOR_APPROVAL with an Inbox item and
+alert before being answered; the approval, "Waiting for your input" and next-prompt steps
+passed as above, and no webhook delivery was dropped.
+
+Side effect: the test build's hook trust is stored in `~/.codex/config.toml`, so the next Codex
+task started by your own hostd asks for "Hooks need review" once more.
+
 ## Not verified here
-- Codex CLI (not installed on the build host): adapter flags and JSON events are unverified.
+- Worktree lifecycle on a real repository (a real Claude task on `be-paylater` with that repository's
+  own `.worktreeinclude`): pending, it needs the user's file. The self-test and unit tests use
+  sandbox repositories only. See the [roadmap](project-roadmap.md).
 - FortiClient VPN, LAN-from-phone and Tailscale connectivity: configuration paths are
   implemented and documented; real connectivity must be tested in your environment.
 - The web client was syntax-checked and its API calls are the ones exercised by the E2E
   suite, but it has not been driven in a real phone browser by an automated test.
 - Native SSH client flows (key auth, fingerprint prompt) are those of your SSH app; hostd only
   reports the fingerprints and the attach command.
+
+## Web Push checks
+`hostd notify-test` checks only the Teams webhook. Push is checked with **Send test** in the
+app (see [install](install.md#phone-alerts-optional)), which reports the push service's answer.
+
+Desktop Chrome (2026-12-05, headed, real FCM, two hostd instances, throwaway browser profiles):
+subscribe, Send test, Turn off; deleting the owner profile; the "no longer exists" card and
+Move alerts here; a declined permission prompt leaves the old subscription; a stored tap link opens the Inbox at the
+task on a page load (a navigation, not an OS cold start) and when a hidden page becomes visible;
+an unreachable host shows the "go to" card; a double tap on each button sends one request; a
+forced service worker registration failure shows the error card. Not run: a real HTTP 404 for
+`/sw.js`, an OS-level notification click, and every iOS-only path (Home Screen install,
+standalone mode, the Settings denied text).
+
+Device checklist on the iPhone (pending; the record is in the [roadmap](project-roadmap.md), item T):
+1. Enable on the host, build, `deploy/launchd-agent.sh install`; back up the database first.
+   Migration `0005` applies on start.
+2. Home Screen app: Turn on, then Send test. If Apple rejects the subject (`BadJwtToken`), set
+   `notifications.web_push.subject: mailto:…`, restart, and retry.
+3. Real alerts with the app closed and the phone locked, on Wi-Fi and then 4G: waiting for input,
+   completed.
+4. Tap an alert from a cold start: the Inbox opens at that task.
+5. Two alerts for one task: one notification, and the second still sounds.
+6. Badge count; opening the app updates it.
+7. Teams receives nothing while push works. Turn alerts off on the phone: the next alert goes to
+   Teams.
+8. Throwaway token: subscribe a second browser with a temporary token, revoke it; no pushes arrive.
 
 ## Manual end-to-end checklist
 1. Start hostd, open the web app, paste the bootstrap token → connection dot turns green.

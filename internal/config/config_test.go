@@ -34,6 +34,29 @@ func TestRemoteExposureRules(t *testing.T) {
 		{"webhook over http", "notifications: {webhook_url: 'http://example.com/hook'}", "https"},
 		{"webhook not a url", "notifications: {webhook_url: 'teams'}", "https"},
 		{"webhook over https", "notifications: {webhook_url: 'https://example.com/hook?sig=1'}", ""},
+		{"app url over https", "notifications: {app_url: 'https://v-agents.tail1.ts.net/'}", ""},
+		{"app url with port", "notifications: {app_url: 'https://v-agents.tail1.ts.net:8443'}", ""},
+		{"app url over http", "notifications: {app_url: 'http://v-agents.tail1.ts.net'}", "app_url"},
+		{"app url with path", "notifications: {app_url: 'https://host/app'}", "app_url"},
+		{"app url with fragment", "notifications: {app_url: 'https://host/#tab=inbox'}", "app_url"},
+		{"app url with query", "notifications: {app_url: 'https://host?x=1'}", "app_url"},
+		{"app url with credentials", "notifications: {app_url: 'https://u:p@host'}", "app_url"},
+		{"push without subject", "notifications: {web_push: {enabled: true}}", "web_push.enabled"},
+		{"push subject from app url", "notifications: {app_url: 'https://host.ts.net', web_push: {enabled: true}}", ""},
+		{"push mailto subject", "notifications: {web_push: {enabled: true, subject: 'mailto:me@example.com'}}", ""},
+		{"push http subject", "notifications: {web_push: {enabled: true, subject: 'http://host'}}", "web_push.subject"},
+		{"push bad mailto", "notifications: {web_push: {subject: 'mailto:nobody'}}", "web_push.subject"},
+		{"codex approval policy", "agents: {codex_approval_policy: on-request}", ""},
+		{"codex approval policy removed in codex", "agents: {codex_approval_policy: untrusted}", "codex_approval_policy"},
+		{"base ref branch", "workspace: {default_base_ref: origin/main}", ""},
+		{"base ref off", "workspace: {default_base_ref: ''}", ""},
+		{"base ref option", "workspace: {default_base_ref: '--upload-pack=x'}", "default_base_ref"},
+		{"base ref with space", "workspace: {default_base_ref: 'a b'}", "default_base_ref"},
+		{"base ref remote HEAD", "workspace: {default_base_ref: origin/HEAD}", "default_base_ref"},
+		{"isolation none", "workspace: {default_isolation: none}", ""},
+		{"isolation unknown", "workspace: {default_isolation: always}", "default_isolation"},
+		{"repo isolation", "workspace: {repositories: {be-tix: {isolation: auto}}}", ""},
+		{"repo isolation unknown", "workspace: {repositories: {be-tix: {isolation: sometimes}}}", "repositories.be-tix.isolation"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -47,5 +70,48 @@ func TestRemoteExposureRules(t *testing.T) {
 				t.Fatalf("error = %v, want containing %q", err, c.wantErr)
 			}
 		})
+	}
+}
+
+func TestAppURLTrailingSlashTrimmed(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	os.WriteFile(p, []byte("notifications: {app_url: 'https://v-agents.tail1.ts.net/', include_excerpt: true}"), 0o600)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Notifications.AppURL != "https://v-agents.tail1.ts.net" || !cfg.Notifications.IncludeExcerpt {
+		t.Fatalf("notifications = %+v", cfg.Notifications)
+	}
+	if d := Default(); d.Notifications.IncludeExcerpt || d.Notifications.AppURL != "" {
+		t.Fatal("app_url and include_excerpt must be off by default")
+	}
+	if cfg.Notifications.WebPush.Subject != "https://v-agents.tail1.ts.net" {
+		t.Fatalf("push subject = %q, want the app url", cfg.Notifications.WebPush.Subject)
+	}
+	if d := Default(); d.Notifications.WebPush.Enabled || d.Notifications.WebPush.IncludeExcerpt {
+		t.Fatal("web push and its excerpt must be off by default")
+	}
+}
+
+func TestWorkspaceStartPointDefaults(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Workspace.DefaultBaseRef != "origin/master" || cfg.Workspace.DefaultIsolation != "worktree" {
+		t.Fatalf("defaults: base ref %q, isolation %q", cfg.Workspace.DefaultBaseRef, cfg.Workspace.DefaultIsolation)
+	}
+}
+
+func TestAllowedHosts(t *testing.T) {
+	c := Config{}
+	c.Server.BindAddress = "100.101.102.103"
+	c.Server.AllowedOrigins = []string{"https://Dev.Example:8443", "not a url"}
+	c.Notifications.AppURL = "https://v-agents.tail1.ts.net"
+	got := strings.Join(c.AllowedHosts(), ",")
+	want := "localhost,127.0.0.1,::1,100.101.102.103,v-agents.tail1.ts.net,dev.example"
+	if got != want {
+		t.Fatalf("AllowedHosts = %s, want %s", got, want)
 	}
 }

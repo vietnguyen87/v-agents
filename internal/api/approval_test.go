@@ -1,0 +1,59 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/security"
+	"personal-ai-workspace/internal/storage/sqlite"
+)
+
+// A request stored cut is refused for approval with 409 and a clear message, and can still
+// be rejected; the list carries the fields the web app needs to show it.
+func TestApprovalAPIRefusesCutInput(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvals := approval.NewManager(db, time.Minute)
+	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(db, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
+	r := gin.New()
+	r.GET("/approvals", s.listApprovals)
+	r.POST("/approvals/:id/approve", s.approve)
+	r.POST("/approvals/:id/reject", s.reject)
+	call := func(method, path, body string) (int, string) {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return w.Code, w.Body.String()
+	}
+
+	rec, _, _ := approvals.Create(approval.Request{TaskID: "t1", Provider: "claude", Action: "Bash",
+		ToolInput: map[string]any{"command": strings.Repeat("x", 9000)}})
+	code, body := call(http.MethodGet, "/approvals", "")
+	var list struct {
+		Approvals []map[string]any `json:"approvals"`
+	}
+	json.Unmarshal([]byte(body), &list)
+	if code != http.StatusOK || len(list.Approvals) != 1 || list.Approvals[0]["input_cut"] != true ||
+		list.Approvals[0]["inbox_fit"] != false || list.Approvals[0]["target_shown"] == nil {
+		t.Fatalf("list: %d %.300s", code, body)
+	}
+	if code, body := call(http.MethodPost, "/approvals/"+rec.ID+"/approve", `{"task_id":"t1"}`); code != http.StatusConflict ||
+		!strings.Contains(body, "too long to review on the phone") {
+		t.Fatalf("approve cut input: %d %s", code, body)
+	}
+	if code, body := call(http.MethodPost, "/approvals/"+rec.ID+"/reject", `{"task_id":"t1"}`); code != http.StatusOK {
+		t.Fatalf("reject cut input: %d %s", code, body)
+	}
+}

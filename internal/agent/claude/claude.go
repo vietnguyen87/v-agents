@@ -46,6 +46,15 @@ func (p *Provider) Capabilities() agent.Capabilities {
 
 func (p *Provider) Detect() (bool, string) { return agent.DetectBinary(p.Path) }
 
+// DetectPrompt reports Claude's workspace-trust screen (first run in a new folder, such as
+// a fresh worktree). It appears before hooks load, so no hook can report it.
+func (p *Provider) DetectPrompt(screen string) (agent.TerminalPrompt, bool) {
+	if strings.Contains(strings.ToLower(screen), "yes, i trust this folder") {
+		return agent.TerminalPrompt{Kind: "claude_folder_trust", Label: "Claude Code asks whether to trust this folder"}, true
+	}
+	return agent.TerminalPrompt{}, false
+}
+
 type hookEntry struct {
 	Type    string `json:"type"`
 	Command string `json:"command"`
@@ -102,7 +111,11 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 		argv = append(argv, "--", req.Prompt)
 	}
 	return agent.Launch{
-		Argv:              argv,
+		Argv: argv,
+		// Claude's fullscreen renderer draws on the alternate screen, where tmux keeps no
+		// scrollback, so the web Terminal could only show the last screenful. The classic
+		// renderer writes into normal history, which capture-pane can return.
+		Env:               map[string]string{"CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1"},
 		Headless:          req.Mode == agent.ModeHeadless,
 		Files:             map[string][]byte{"claude-settings.json": settings},
 		ProviderSessionID: sessionID,

@@ -54,6 +54,9 @@ type Task struct {
 	WorkingDir        string     `json:"working_dir"`
 	Branch            string     `json:"branch"`
 	WorktreePath      string     `json:"worktree_path"`
+	WorktreeRemovedAt *time.Time `json:"worktree_removed_at"` // worktree removed by hostd; Resume recreates it
+	BaseCommit        string     `json:"base_commit"`         // working tree HEAD at first launch; base of the task's diff
+	BaseRef           string     `json:"base_ref"`            // requested start point of a new worktree; "" = configured default
 	Provider          string     `json:"provider"`
 	Category          string     `json:"category"`
 	Mode              string     `json:"mode"`
@@ -123,6 +126,7 @@ type Notification struct {
 	SessionID  string     `json:"session_id"`
 	ApprovalID string     `json:"approval_id"`
 	Message    string     `json:"message"`
+	Detail     string     `json:"detail"` // agent's last reply (redacted, capped) for waiting-for-input entries
 	Actions    string     `json:"actions"`
 	ReadAt     *time.Time `json:"read_at"`
 	CreatedAt  time.Time  `json:"created_at"`
@@ -149,11 +153,16 @@ type ApprovalRequest struct {
 	Reason       string         `json:"reason"`
 	RiskLevel    string         `json:"risk_level"`
 	ToolInput    string         `json:"tool_input"`
+	InputCut     bool           `json:"input_cut"` // target stored cut: not reviewable on the phone
 	Status       ApprovalStatus `json:"status"`
 	DecisionNote string         `json:"decision_note"`
 	DecidedAt    *time.Time     `json:"decided_at"`
 	CreatedAt    time.Time      `json:"created_at"`
 	ExpiresAt    time.Time      `json:"expires_at"`
+	// Derived, not stored (set by the approval manager): Target with invisible characters
+	// shown as markers, and whether the whole request fits a one-line Inbox quick approve.
+	TargetShown string `gorm:"-" json:"target_shown"`
+	InboxFit    bool   `gorm:"-" json:"inbox_fit"`
 }
 
 func (ApprovalRequest) TableName() string { return "approval_requests" }
@@ -197,6 +206,21 @@ type AgentUsage struct {
 }
 
 func (AgentUsage) TableName() string { return "agent_usage" }
+
+// PushSubscription is one device's Web Push subscription. Endpoint is a capability
+// URL: it is never returned to clients or logged.
+type PushSubscription struct {
+	ID            string     `gorm:"primaryKey" json:"-"`
+	TokenID       string     `json:"-"`
+	Endpoint      string     `json:"-"`
+	P256dh        string     `json:"-"`
+	Auth          string     `json:"-"`
+	KeyHash       string     `json:"key_hash"`
+	CreatedAt     time.Time  `json:"created_at"`
+	LastSuccessAt *time.Time `json:"last_success_at"`
+	LastError     string     `json:"last_error"`
+	LastErrorAt   *time.Time `json:"last_error_at"`
+}
 
 type ApplicationSetting struct {
 	Key       string    `gorm:"primaryKey" json:"key"`

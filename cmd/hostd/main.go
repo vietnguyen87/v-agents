@@ -1,4 +1,4 @@
-// Command hostd is the local host daemon of the Personal AI Agent Control Center.
+// Command hostd is the local host daemon of V-Agents, the personal AI agent control center.
 //
 //	hostd [serve] [--config FILE]        run the daemon (default)
 //	hostd token create|list|revoke|rotate manage client tokens
@@ -87,8 +87,9 @@ func run(args []string) int {
 		fs := flag.NewFlagSet("mock-agent", flag.ExitOnError)
 		scenario := fs.String("scenario", "approve", "scenario")
 		sid := fs.String("session", "mock", "session id")
+		files := fs.String("files", "", "files the write_files scenario writes (comma-separated)")
 		fs.Parse(args)
-		return mock.Run(*scenario, *sid)
+		return mock.Run(*scenario, *sid, *files)
 	case "version":
 		fmt.Println("hostd", version)
 		return 0
@@ -192,7 +193,7 @@ func notifyTest(args []string) int {
 		fmt.Fprintln(os.Stderr, "hostd: notifications.webhook_url is not set in the configuration file")
 		return 2
 	}
-	if err := notification.SendTest(context.Background(), cfg.Notifications.WebhookURL); err != nil {
+	if err := notification.SendTest(context.Background(), cfg.Notifications.WebhookURL, cfg.Notifications.AppURL); err != nil {
 		fmt.Fprintln(os.Stderr, "hostd: test notification failed:", err)
 		return 1
 	}
@@ -357,8 +358,8 @@ func hook(args []string) int {
 		}
 		return 0
 	}
-	if *event == "PermissionRequest" && *provider == "claude" {
-		if out := hookclient.ClaudePermissionOutput(d); out != nil {
+	if *event == "PermissionRequest" && (*provider == "claude" || *provider == "codex") {
+		if out := hookclient.PermissionOutput(d); out != nil {
 			os.Stdout.Write(out)
 		}
 	}

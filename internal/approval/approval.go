@@ -6,6 +6,7 @@
 package approval
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -26,7 +29,15 @@ var (
 	ErrExpired    = errors.New("approval request has expired; answer the prompt in the terminal")
 	ErrMismatch   = errors.New("approval response does not match the pending request")
 	ErrNotWaiting = errors.New("the agent is no longer waiting for this approval; answer the prompt in the terminal")
+	// ErrNotReviewable refuses an approval whose target (the command, path or URL the phone
+	// shows) was stored cut: the phone never showed all of it. Rejecting it is still allowed.
+	ErrNotReviewable = errors.New("too long to review on the phone: reject it here, or answer the agent's prompt in the terminal")
 )
+
+// maxStored is how much of a request's tool input and of its target is kept. A longer
+// target is stored cut and marked InputCut. A longer tool input alone (e.g. the content of
+// a Write, which the phone does not show anyway) is cut without the mark.
+const maxStored = 8000
 
 // Decision delivered to the waiting provider hook.
 type Decision struct {
@@ -65,18 +76,25 @@ func (m *Manager) Create(r Request) (storage.ApprovalRequest, <-chan Decision, e
 	if r.TaskID == "" || r.Action == "" {
 		return storage.ApprovalRequest{}, nil, errors.New("approval request needs a task and an action")
 	}
-	input, _ := json.Marshal(r.ToolInput)
+	// No HTML escaping: "&&" would grow sixfold and count against the limit.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(r.ToolInput)
+	input := strings.TrimSuffix(buf.String(), "\n")
+	target := Target(r.ToolInput)
 	now := time.Now().UTC()
 	rec := storage.ApprovalRequest{
 		ID: uuid.NewString(), TaskID: r.TaskID, SessionID: r.SessionID, Provider: r.Provider,
-		Action: truncate(r.Action, 100), Target: truncate(Target(r.ToolInput), 500),
+		Action: truncate(r.Action, 100), Target: truncate(target, maxStored),
 		Reason: truncate(r.Reason, 500), RiskLevel: Risk(r.Action, r.ToolInput),
-		ToolInput: truncate(string(input), 8000), Status: storage.ApprovalPending,
-		CreatedAt: now, ExpiresAt: now.Add(m.timeout),
+		ToolInput: truncate(input, maxStored), InputCut: len(target) > maxStored,
+		Status: storage.ApprovalPending, CreatedAt: now, ExpiresAt: now.Add(m.timeout),
 	}
 	if err := m.db.Create(&rec).Error; err != nil {
 		return rec, nil, err
 	}
+	decorate(&rec)
 	ch := make(chan Decision, 1)
 	m.mu.Lock()
 	m.waiters[rec.ID] = ch
@@ -123,6 +141,9 @@ func (m *Manager) Decide(resp Response) (storage.ApprovalRequest, error) {
 		m.Expire(rec.ID, "expired before a decision")
 		return rec, ErrExpired
 	}
+	if resp.Approve && rec.InputCut {
+		return rec, ErrNotReviewable
+	}
 	m.mu.Lock()
 	ch, waiting := m.waiters[rec.ID]
 	m.mu.Unlock()
@@ -148,6 +169,7 @@ func (m *Manager) Decide(resp Response) (storage.ApprovalRequest, error) {
 	m.mu.Unlock()
 	ch <- Decision{Allow: resp.Approve, Message: resp.Note}
 	rec.Status, rec.DecidedAt, rec.DecisionNote = status, &now, resp.Note
+	decorate(&rec)
 	return rec, nil
 }
 
@@ -188,7 +210,18 @@ func (m *Manager) List(status, taskID string, limit int) ([]storage.ApprovalRequ
 		tx = tx.Where("task_id = ?", taskID)
 	}
 	var out []storage.ApprovalRequest
-	return out, tx.Order("created_at DESC").Limit(limit).Find(&out).Error
+	err := tx.Order("created_at DESC").Limit(limit).Find(&out).Error
+	for i := range out {
+		decorate(&out[i])
+	}
+	return out, err
+}
+
+// decorate fills the derived fields clients use to show a request.
+func decorate(rec *storage.ApprovalRequest) {
+	rec.TargetShown = Visible(rec.Target)
+	rec.InboxFit = !rec.InputCut && !strings.ContainsAny(rec.Target, "\n\r") &&
+		utf8.RuneCountInString(rec.Target) <= inboxWidth && !Invisible(rec.Target)
 }
 
 // PendingForTask reports whether a task has an open structured approval.
@@ -200,14 +233,21 @@ func (m *Manager) PendingForTask(taskID string) bool {
 
 var highRisk = regexp.MustCompile(`(?i)(\brm\s+-[a-z]*[rf]|\bsudo\b|\bgit\s+push\b|--force\b|\bgit\s+reset\s+--hard|\bdrop\s+(table|database)\b|\bkubectl\b|\bterraform\s+(apply|destroy)|\bchmod\s+-R|\bmkfs|\bdd\s+if=|curl[^|]*\|\s*(ba)?sh|\bssh\b|\bscp\b|\.env\b|credentials|secret|id_rsa|\bmerge\b)`)
 
-// Risk classifies a requested action as low, medium or high.
+// inboxWidth is the longest target the Inbox shows whole on one line.
+const inboxWidth = 120
+
+// Risk classifies a requested action as low, medium or high. Besides known dangerous
+// commands, anything hard to read in full on a phone is high: several lines, more than
+// 200 characters, characters that render as nothing or reorder text, or a long run of
+// spaces that can push the rest of a command out of view.
 func Risk(action string, input map[string]any) string {
-	text := action + " " + Target(input)
-	if highRisk.MatchString(text) {
+	target := Target(input)
+	if highRisk.MatchString(action+" "+target) || strings.ContainsAny(target, "\n\r") ||
+		utf8.RuneCountInString(target) > 200 || Invisible(target) || strings.Contains(target, "        ") {
 		return "high"
 	}
 	switch strings.ToLower(action) {
-	case "bash", "shell", "exec", "write", "edit", "multiedit", "notebookedit", "webfetch":
+	case "bash", "shell", "exec", "write", "edit", "multiedit", "notebookedit", "webfetch", "apply_patch": // apply_patch: Codex file edits
 		return "medium"
 	}
 	return "low"
@@ -234,11 +274,58 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// Describe renders a one-line summary for notifications.
+// Describe renders a one-line summary for notifications: invisible characters as markers,
+// line breaks as ⏎, cut at inboxWidth characters.
 func Describe(rec storage.ApprovalRequest) string {
-	t := rec.Target
-	if len(t) > 120 {
-		t = t[:120] + "…"
+	t := []rune(strings.ReplaceAll(Visible(rec.Target), "\n", "⏎"))
+	s := string(t)
+	if len(t) > inboxWidth {
+		s = string(t[:inboxWidth]) + "…"
 	}
-	return fmt.Sprintf("%s wants to run %s: %s (risk %s)", rec.Provider, rec.Action, t, rec.RiskLevel)
+	return fmt.Sprintf("%s wants to run %s: %s (risk %s)", rec.Provider, rec.Action, s, rec.RiskLevel)
+}
+
+// hidden reports characters a reader cannot see as what they are: everything that is not
+// graphic (control characters except newline, format characters such as bidi overrides,
+// isolates, zero-width space and joiners, word joiner, BOM and tags, private-use and
+// unassigned code points, line and paragraph separators), spaces other than the plain
+// space, default-ignorable fillers that render blank, variation selectors, the braille
+// blank and bytes that are not UTF-8.
+func hidden(r rune) bool {
+	switch {
+	case r == '\n' || r == ' ':
+		return false
+	case r == utf8.RuneError, r == 0x2800, !unicode.IsGraphic(r), unicode.Is(unicode.Zs, r),
+		unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r), unicode.Is(unicode.Variation_Selector, r):
+		return true
+	}
+	return false
+}
+
+// Invisible reports whether s holds a character that does not show as itself.
+func Invisible(s string) bool {
+	return strings.IndexFunc(s, hidden) >= 0
+}
+
+// Visible returns s with every hidden character replaced by a marker (⟨TAB⟩, ⟨CR⟩,
+// ⟨U+202E⟩); newlines and spaces are kept. A literal ⟨ is written as ⟨U+27E8⟩, so text in
+// the command cannot pose as a marker.
+func Visible(s string) string {
+	if !Invisible(s) && !strings.ContainsRune(s, '⟨') {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\t':
+			b.WriteString("⟨TAB⟩")
+		case r == '\r':
+			b.WriteString("⟨CR⟩")
+		case hidden(r) || r == '⟨':
+			fmt.Fprintf(&b, "⟨U+%04X⟩", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
