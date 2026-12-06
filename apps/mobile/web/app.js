@@ -106,6 +106,7 @@ const tabHistory = [];
 function showTab(tab, { back = false } = {}) {
   if (!back && tab !== S.tab) { tabHistory.push(S.tab); if (tabHistory.length > 20) tabHistory.shift(); }
   S.tab = tab;
+  if (!back) $$('.view.noanim').forEach((v) => v.classList.remove('noanim'));
   if (tab !== 'inbox') S.focusTask = null;
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${tab}`));
   $$('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
@@ -1342,29 +1343,91 @@ $('#profileBtn').addEventListener('click', profilesSheet);
 $('#sheetClose').addEventListener('click', closeSheet);
 $('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') closeSheet(); });
 
-// Back swipe: a rightward swipe that starts at the left edge closes the open sheet, else
-// returns to the previous tab. The Home Screen app has no browser back gesture of its own.
-function goBack() {
-  if (!$('#sheet').classList.contains('hidden')) { closeSheet(); return true; }
-  const prev = tabHistory.pop();
-  if (prev) { showTab(prev, { back: true }); return true; }
-  return false;
-}
+// Back swipe: a rightward drag that starts at the left edge follows the finger, like the
+// iOS back gesture: the open sheet slides away over a fading backdrop, else the current tab
+// slides away over the previous one. Released past 35% of the width (or flicked), it
+// finishes; otherwise it springs back. The Home Screen app has no back gesture of its own.
 const EDGE = 32; // px from the left edge where a back swipe may start
 let swipe = null;
+function swipeTarget() {
+  if (!$('#sheet').classList.contains('hidden')) return { kind: 'sheet', el: $('#sheet .sheet-body') };
+  const prev = tabHistory[tabHistory.length - 1];
+  if (!prev) return null;
+  return { kind: 'tab', prev, el: $(`#view-${S.tab}`), under: $(`#view-${prev}`) };
+}
+function swipeDraw(dx) {
+  const p = Math.min(dx / window.innerWidth, 1);
+  swipe.el.style.transform = `translateX(${dx}px)`;
+  if (swipe.kind === 'sheet') $('#sheet').style.backgroundColor = `rgba(0,0,0,${(0.55 * (1 - p)).toFixed(3)})`;
+  else {
+    swipe.under.style.transform = `translateX(${((p - 1) * 30).toFixed(2)}%)`;
+    swipe.under.style.opacity = (0.5 + 0.5 * p).toFixed(3); // dim underneath, brighter as it comes in
+  }
+}
+function swipeBegin() {
+  swipe.locked = true;
+  document.body.classList.add('swiping');
+  if (swipe.kind === 'tab') {
+    const pad = parseFloat(getComputedStyle($('main')).paddingTop) || 0;
+    swipe.under.style.top = `${window.scrollY + pad}px`; // its top shows at the top of the screen
+    swipe.under.classList.add('peek');
+    swipe.el.classList.add('dragged');
+  }
+}
+function swipeEnd(commit) {
+  const s = swipe; swipe = null;
+  document.body.classList.remove('swiping');
+  document.body.classList.add('swipe-settle');
+  s.el.style.transform = `translateX(${commit ? window.innerWidth : 0}px)`;
+  if (s.kind === 'sheet') $('#sheet').style.backgroundColor = commit ? 'rgba(0,0,0,0)' : '';
+  else { s.under.style.transform = commit ? 'translateX(0)' : 'translateX(-30%)'; s.under.style.opacity = commit ? '1' : '0.5'; }
+  setTimeout(() => { // a timer, not transitionend: reduced motion turns transitions off
+    document.body.classList.remove('swipe-settle');
+    s.el.style.transform = '';
+    if (s.kind === 'sheet') {
+      if (commit) closeSheet();
+      $('#sheet').style.backgroundColor = '';
+      return;
+    }
+    s.el.classList.remove('dragged');
+    s.under.classList.remove('peek');
+    s.under.style.transform = ''; s.under.style.top = ''; s.under.style.opacity = '';
+    if (commit) {
+      tabHistory.pop();
+      s.under.classList.add('noanim'); // already on screen: no fade-in
+      showTab(s.prev, { back: true });
+      window.scrollTo(0, 0);
+    }
+  }, 230);
+}
 document.addEventListener('touchstart', (e) => {
+  if (swipe || e.touches.length !== 1 || e.touches[0].clientX > EDGE || document.body.classList.contains('swipe-settle')) return;
+  const target = swipeTarget();
+  if (!target) return;
   const t = e.touches[0];
-  swipe = e.touches.length === 1 && t.clientX <= EDGE ? { x: t.clientX, y: t.clientY, at: Date.now() } : null;
+  swipe = { ...target, x: t.clientX, y: t.clientY, dx: 0, locked: false, lastX: t.clientX, lastAt: Date.now(), v: 0 };
 }, { passive: true });
-document.addEventListener('touchend', (e) => {
+document.addEventListener('touchmove', (e) => {
   if (!swipe) return;
-  const t = e.changedTouches[0];
-  const dx = t.clientX - swipe.x, dy = Math.abs(t.clientY - swipe.y);
-  const quick = Date.now() - swipe.at < 800;
-  swipe = null;
-  if (quick && dx > 70 && dy < dx / 2) goBack();
+  const t = e.touches[0];
+  const dx = Math.max(0, t.clientX - swipe.x), dy = Math.abs(t.clientY - swipe.y);
+  if (!swipe.locked) {
+    if (dy > 10 && dy > dx) { swipe = null; return; } // a vertical scroll, not a back swipe
+    if (dx < 8) return;
+    swipeBegin();
+  }
+  e.preventDefault(); // the page must not scroll while it follows the finger
+  const now = Date.now();
+  swipe.v = (t.clientX - swipe.lastX) / Math.max(now - swipe.lastAt, 1); // px per ms
+  swipe.lastX = t.clientX; swipe.lastAt = now; swipe.dx = dx;
+  swipeDraw(dx);
+}, { passive: false });
+document.addEventListener('touchend', () => {
+  if (!swipe) return;
+  if (!swipe.locked) { swipe = null; return; }
+  swipeEnd(swipe.dx > window.innerWidth * 0.35 || (swipe.v > 0.5 && swipe.dx > 40));
 }, { passive: true });
-document.addEventListener('touchcancel', () => { swipe = null; }, { passive: true });
+document.addEventListener('touchcancel', () => { if (swipe && swipe.locked) swipeEnd(false); else swipe = null; }, { passive: true });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && (!S.ws || S.ws.readyState > 1)) { S.wsBackoff = 1000; connectEvents(); }
   if (!document.hidden && S.tab === 'terminal' && S.session) startTerm();

@@ -32,6 +32,17 @@ button { touch-action: manipulation; }
 main { padding: calc(var(--topbar) + env(safe-area-inset-top) + 10px) 12px calc(var(--tabbar) + env(safe-area-inset-bottom) + 12px); max-width: 900px; margin: 0 auto; }
 .view { display: none; }
 .view.active { display: block; animation: fade-in .18s ease-out; }
+/* Back swipe: the dragged view covers the previous one, which peeks from underneath. */
+main { position: relative; }
+.view.dragged { position: relative; z-index: 2; background: var(--bg); min-height: 100vh;
+  box-shadow: -8px 0 24px rgba(0,0,0,.45); will-change: transform; }
+.view.peek { display: block; position: absolute; left: 12px; right: 12px; z-index: 1; animation: none;
+  transform: translateX(-30%); opacity: .5; will-change: transform, opacity; }
+.view.noanim { animation: none; }
+body.swiping { overflow-x: hidden; }
+body.swiping .sheet-body { will-change: transform; }
+body.swipe-settle .view.dragged, body.swipe-settle .view.peek, body.swipe-settle .sheet-body,
+body.swipe-settle .sheet { transition: transform .22s cubic-bezier(.2, .8, .2, 1), opacity .22s ease-out, background-color .22s ease-out; }
 
 .toolbar { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 10px; flex-wrap: wrap; }
 .seg { display: inline-flex; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 3px; }
