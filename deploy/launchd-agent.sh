@@ -30,7 +30,20 @@ agent_path() {
 
 xml_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' <<<"$1"; }
 
-stop_agent() { launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; }
+# bootout returns as soon as launchd has sent SIGTERM; the label stays loaded until hostd has
+# finished shutting down (up to 5 s), and a bootstrap in that window fails with
+# "Bootstrap failed: 5: Input/output error". Wait until launchd no longer knows the label.
+# 25 s covers launchd's own 20 s limit before it kills the process.
+stop_agent() {
+  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  local i
+  for i in $(seq 1 50); do
+    launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || return 0
+    sleep 0.5
+  done
+  echo "$LABEL did not stop within 25 s; see launchctl print $DOMAIN/$LABEL" >&2
+  return 1
+}
 
 install() {
   [ -x "$SRC" ] || { echo "build first: go build -o bin/hostd ./cmd/hostd" >&2; exit 1; }
