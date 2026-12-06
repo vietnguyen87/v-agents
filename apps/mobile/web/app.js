@@ -376,16 +376,29 @@ function syncBranchFrom() {
   $('#taskForm [name=branch_from]').disabled = $('#taskForm [name=isolation]').value !== 'worktree';
 }
 
+// Starting a task can wait for its worktree's start point to be fetched (up to 30 s when
+// the remote is unreachable) and for the worktree to be checked out, so launch requests get
+// more time than the default.
+const LAUNCH_TIMEOUT = 45;
+
 async function submitTask(form) {
   const f = new FormData(form);
   const body = Object.fromEntries(f.entries());
   body.start = f.get('start') === 'on';
+  // One request at a time: a second tap while the first is still fetching makes a duplicate task.
+  const btn = form.querySelector('button.primary');
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = body.start && body.isolation === 'worktree' ? 'Creating… (preparing the worktree)' : 'Creating…';
   try {
-    const t = await api('/api/v1/tasks', { method: 'POST', body });
+    const t = await api('/api/v1/tasks', { method: 'POST', body, timeout: LAUNCH_TIMEOUT });
     closeSheet(); toast(`Task ${short(t.id)} ${t.status.toLowerCase()}`);
     S.taskFilter = 'active'; $$('#taskFilter button').forEach((b) => b.classList.toggle('on', b.dataset.f === 'active'));
     loadTasks();
-  } catch (e) { toast(e.message, 'error'); }
+  } catch (e) {
+    toast(e.message, 'error');
+    btn.disabled = false; btn.textContent = label;
+  }
 }
 
 function addRepoForm() {
@@ -1081,8 +1094,12 @@ document.addEventListener('click', async (e) => {
     case 'start': case 'cancel': case 'complete': case 'resume':
       if (d.act === 'cancel' && !confirm('Cancel this task and stop its agent?')) return;
       if (d.act === 'complete' && !confirm(CONFIRM_COMPLETE)) return;
-      try { await api(`/api/v1/tasks/${d.id}/${d.act}`, { method: 'POST' }); toast(`Task ${d.act} requested`); openTask(d.id); loadTasks(); }
-      catch (err) { toast(err.message, 'error'); }
+      btn.disabled = true;
+      try {
+        const launch = d.act === 'start' || d.act === 'resume'; // may create a worktree first
+        await api(`/api/v1/tasks/${d.id}/${d.act}`, { method: 'POST', timeout: launch ? LAUNCH_TIMEOUT : undefined });
+        toast(`Task ${d.act} requested`); openTask(d.id); loadTasks();
+      } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
       break;
     case 'wtsheet': worktreeSheet(d.id, d.mode); break;
     case 'wtarchive': worktreeAction(d.id, 'archive', d.remove === '1' ? { remove_worktree: true, loss_hash: d.hash } : d.keep ? { keep_worktree: true } : {}, 'archive'); break;
