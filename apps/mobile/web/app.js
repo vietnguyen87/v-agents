@@ -183,6 +183,7 @@ async function openTask(id) {
       <dt>Category</dt><dd>${esc(t.category)}</dd>
       <dt>Directory</dt><dd class="mono">${esc(t.working_dir)}</dd>
       <dt>Branch</dt><dd>${esc(t.branch || '—')}${t.worktree_path ? (t.worktree_removed_at ? ' (worktree removed)' : ' (isolated worktree)') : ''}</dd>
+      ${t.worktree_path && t.base_commit ? `<dt>Started from</dt><dd>${t.base_ref ? esc(t.base_ref) + ' · ' : ''}<span class="mono">${esc(t.base_commit.slice(0, 10))}</span></dd>` : ''}
       <dt>Session</dt><dd class="mono">${esc(t.session_id ? short(t.session_id) : '—')} ${d.session ? (live ? '· live' : d.session.exists ? '· agent exited' : '· ended') : ''}</dd>
       <dt>Provider session</dt><dd class="mono">${esc(t.provider_session_id || '—')}</dd>
       <dt>Created</dt><dd>${new Date(t.created_at).toLocaleString()}</dd>
@@ -331,6 +332,8 @@ async function newTaskForm() {
     const [p, r] = await Promise.all([api('/api/v1/providers'), api('/api/v1/repositories')]);
     S.providers = p; S.repos = r.repositories || [];
     S.roots = r.allowed_roots || [];
+    S.defaultIsolation = r.default_isolation || 'auto';
+    S.defaultBaseRef = r.default_base_ref || '';
   } catch (e) { toast(e.message, 'error'); return; }
   const cats = ['coding', 'code_review', 'testing', 'debugging', 'research', 'design', 'documentation', 'operations'];
   openSheet('New task', `
@@ -347,12 +350,30 @@ async function newTaskForm() {
       </div>
       <div class="field"><label>Working directory (inside an allowed root)</label><input name="working_dir" placeholder="${esc(S.roots[0] || '/path/to/repo')}"></div>
       <div class="field"><label>Isolation</label><select name="isolation"><option value="auto">auto — git worktree when the repo is busy</option><option value="worktree">always a new git worktree</option><option value="none">none</option></select></div>
+      <div class="field"><label>Branch from (new worktree only)</label><input name="branch_from" maxlength="200" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(S.defaultBaseRef || 'main checkout HEAD')}"></div>
       <label class="check"><input type="checkbox" name="start" checked> Start immediately</label>
       <div class="actions"><button class="btn primary">Create task</button><button type="button" class="btn" data-act="addrepo">Register repository…</button></div>
       <div class="meta">Allowed roots: ${S.roots.length ? S.roots.map(esc).join(', ') : 'none configured (set workspace.allowed_repository_paths)'}</div>
     </form>`);
   const first = S.providers.find((x) => x.available);
   if (first) $('#taskForm [name=provider]').value = first.provider;
+  const iso = $('#taskForm [name=isolation]');
+  syncIsolation();
+  $('#taskForm [name=repository_id]').addEventListener('change', () => { if (!iso.dataset.touched) syncIsolation(); });
+  iso.addEventListener('change', () => { iso.dataset.touched = '1'; syncBranchFrom(); });
+}
+
+// Preselect the chosen repository's isolation (its config override or the default) until
+// the user picks one. With a plain directory, auto: it may not be a git repository, and
+// the server refuses an explicit worktree there.
+function syncIsolation() {
+  const repo = S.repos.find((x) => x.id === $('#taskForm [name=repository_id]').value);
+  $('#taskForm [name=isolation]').value = repo ? (repo.isolation || S.defaultIsolation) : 'auto';
+  syncBranchFrom();
+}
+// "Branch from" only applies to a new worktree; a disabled field is not sent.
+function syncBranchFrom() {
+  $('#taskForm [name=branch_from]').disabled = $('#taskForm [name=isolation]').value !== 'worktree';
 }
 
 async function submitTask(form) {
