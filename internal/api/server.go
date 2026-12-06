@@ -61,7 +61,8 @@ type Deps struct {
 }
 
 type Server struct {
-	d Deps
+	d     Deps
+	hosts map[string]bool // allowed Host header names, from config.AllowedHosts
 }
 
 const (
@@ -72,9 +73,13 @@ const (
 // NewRouter builds the HTTP handler.
 func NewRouter(d Deps) http.Handler {
 	gin.SetMode(gin.ReleaseMode)
-	s := &Server{d: d}
+	s := &Server{d: d, hosts: map[string]bool{}}
+	for _, h := range d.Config.AllowedHosts() {
+		s.hosts[h] = true
+	}
 	r := gin.New()
-	r.Use(gin.Recovery(), s.securityHeaders, s.cors, s.accessLog)
+	// hostAllowed comes before every route, the static files included.
+	r.Use(gin.Recovery(), s.securityHeaders, s.hostAllowed, s.cors, s.accessLog)
 	r.MaxMultipartMemory = 1 << 20
 
 	r.GET("/health", s.health)
@@ -156,6 +161,33 @@ func NewRouter(d Deps) http.Handler {
 	return r
 }
 
+// hostAllowed refuses a Host header that names no address of this daemon (421). A page on
+// another site that rebinds its DNS name to 127.0.0.1 still sends its own name, so it
+// cannot use the browser to reach the API, the WebSocket or the hooks. The port is ignored.
+func (s *Server) hostAllowed(c *gin.Context) {
+	if s.hosts[hostName(c.Request.Host)] {
+		c.Next()
+		return
+	}
+	if s.d.Log != nil {
+		h := c.Request.Host
+		if len(h) > 100 {
+			h = h[:100] + "…"
+		}
+		s.d.Log.Debug("refused request for an unknown host", "host", security.Redact(h), "path", c.Request.URL.Path)
+	}
+	c.AbortWithStatusJSON(http.StatusMisdirectedRequest, gin.H{"error": "unknown host: open the app at its configured address", "code": "host_not_allowed"})
+}
+
+// hostName returns the lower-case host of a Host header, without port or brackets.
+func hostName(hostport string) string {
+	h, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		h = hostport
+	}
+	return strings.TrimSuffix(strings.ToLower(strings.Trim(h, "[]")), ".")
+}
+
 func (s *Server) securityHeaders(c *gin.Context) {
 	h := c.Writer.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -224,16 +256,24 @@ func (s *Server) auth(c *gin.Context) {
 	client, err := s.d.Tokens.Verify(token, remoteIP(c.Request))
 	if err != nil {
 		code := http.StatusUnauthorized
-		if !errors.Is(err, security.ErrUnauthorized) {
+		if errors.Is(err, security.ErrLockedOut) {
 			code = http.StatusTooManyRequests
 		}
-		s.d.Audit.Record(remoteIP(c.Request), "auth.failed", c.Request.URL.Path, err.Error())
+		s.auditAuthFailure(c.Request, err)
 		c.AbortWithStatusJSON(code, gin.H{"error": err.Error(), "code": "auth_failed"})
 		return
 	}
 	c.Set(ctxClient, client.Name+"#"+client.ID[:8])
 	c.Set(ctxTokenID, client.ID)
 	c.Next()
+}
+
+// auditAuthFailure records a refused token when the token store marks it worth a row.
+func (s *Server) auditAuthFailure(r *http.Request, err error) {
+	var ae *security.AuthError
+	if errors.As(err, &ae) && ae.Action != "" {
+		s.d.Audit.Record(remoteIP(r), ae.Action, r.URL.Path, ae.Detail)
+	}
 }
 
 // proxyHeaders mark a request relayed by a local reverse proxy such as `tailscale serve`:

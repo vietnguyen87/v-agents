@@ -103,3 +103,15 @@ func TestWorkspaceStartPointDefaults(t *testing.T) {
 		t.Fatalf("defaults: base ref %q, isolation %q", cfg.Workspace.DefaultBaseRef, cfg.Workspace.DefaultIsolation)
 	}
 }
+
+func TestAllowedHosts(t *testing.T) {
+	c := Config{}
+	c.Server.BindAddress = "100.101.102.103"
+	c.Server.AllowedOrigins = []string{"https://Dev.Example:8443", "not a url"}
+	c.Notifications.AppURL = "https://v-agents.tail1.ts.net"
+	got := strings.Join(c.AllowedHosts(), ",")
+	want := "localhost,127.0.0.1,::1,100.101.102.103,v-agents.tail1.ts.net,dev.example"
+	if got != want {
+		t.Fatalf("AllowedHosts = %s, want %s", got, want)
+	}
+}

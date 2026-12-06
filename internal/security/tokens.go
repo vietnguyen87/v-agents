@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +23,23 @@ import (
 // TokenPrefix marks client tokens so they are easy to recognise and redact.
 const TokenPrefix = "pat_"
 
-var ErrUnauthorized = errors.New("unauthorized")
+var (
+	ErrUnauthorized = errors.New("unauthorized")
+	// ErrLockedOut refuses a bad token from an address with too many recent failures.
+	ErrLockedOut = errors.New("too many failed attempts; try again later")
+)
+
+// AuthError is a refused token. Err is ErrUnauthorized or ErrLockedOut. Action is set only
+// on the failures worth an audit row (the first of a window, and the one that starts a
+// lockout); the rest are only counted, so a flood of bad tokens writes a bounded number
+// of rows.
+type AuthError struct {
+	Err            error
+	Action, Detail string
+}
+
+func (e *AuthError) Error() string { return e.Err.Error() }
+func (e *AuthError) Unwrap() error { return e.Err }
 
 // NewSecret returns a random URL-safe secret with the given prefix (256 bits of entropy).
 func NewSecret(prefix string) string {
@@ -54,9 +71,11 @@ type TokenStore struct {
 	lockout  time.Duration
 }
 
+// failure counts bad tokens from one address within a window of one lockout period.
 type failure struct {
 	count int
-	until time.Time
+	since time.Time // start of the counting window
+	until time.Time // locked until
 }
 
 func NewTokenStore(db *gorm.DB, maxFailedAttempts int, lockout time.Duration) *TokenStore {
@@ -114,23 +133,20 @@ func (s *TokenStore) Rotate(id string) (storage.ClientToken, string, error) {
 	return rec, secret, s.Revoke(id)
 }
 
-// Verify checks a presented token. remote identifies the caller for lockout
-// accounting; repeated failures from the same remote are temporarily refused.
+// Verify checks a presented token. A valid, unrevoked token is always accepted: callers
+// behind a local reverse proxy (tailscale serve) share the loopback peer address with
+// every local process, so locking out an address must never lock out the phone. remote
+// identifies the caller for counting bad tokens; while an address is locked out, its bad
+// tokens get ErrLockedOut (malformed ones without a database lookup).
 func (s *TokenStore) Verify(secret, remote string) (storage.ClientToken, error) {
-	if s.lockedOut(remote) {
-		return storage.ClientToken{}, errors.New("too many failed attempts; try again later")
-	}
-	if !strings.HasPrefix(secret, TokenPrefix) {
-		s.fail(remote)
-		return storage.ClientToken{}, ErrUnauthorized
+	wellFormed := strings.HasPrefix(secret, TokenPrefix) && len(secret) <= 128
+	if !wellFormed && s.lockedOut(remote) {
+		return storage.ClientToken{}, &AuthError{Err: ErrLockedOut}
 	}
 	var rec storage.ClientToken
-	err := s.db.First(&rec, "token_hash = ? AND revoked_at IS NULL", HashSecret(secret)).Error
-	if err != nil {
-		s.fail(remote)
-		return rec, ErrUnauthorized
+	if !wellFormed || s.db.First(&rec, "token_hash = ? AND revoked_at IS NULL", HashSecret(secret)).Error != nil {
+		return storage.ClientToken{}, s.fail(remote)
 	}
-	s.clear(remote)
 	now := time.Now().UTC()
 	if rec.LastUsedAt == nil || now.Sub(*rec.LastUsedAt) > time.Minute {
 		s.db.Model(&rec).Update("last_used_at", now)
@@ -145,23 +161,33 @@ func (s *TokenStore) lockedOut(remote string) bool {
 	return f != nil && time.Now().Before(f.until)
 }
 
-func (s *TokenStore) fail(remote string) {
+// fail counts a bad token and says whether it is worth an audit row.
+func (s *TokenStore) fail(remote string) *AuthError {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now()
 	f := s.failures[remote]
 	if f == nil {
 		f = &failure{}
 		s.failures[remote] = f
 	}
-	f.count++
-	if s.maxFail > 0 && f.count >= s.maxFail {
-		f.until = time.Now().Add(s.lockout)
-		f.count = 0
+	if now.Before(f.until) {
+		return &AuthError{Err: ErrLockedOut}
 	}
-}
-
-func (s *TokenStore) clear(remote string) {
-	s.mu.Lock()
-	delete(s.failures, remote)
-	s.mu.Unlock()
+	if f.count > 0 && now.Sub(f.since) > s.lockout {
+		f.count = 0 // the previous window ended without a lockout
+	}
+	if f.count == 0 {
+		f.since = now
+	}
+	f.count++
+	switch {
+	case s.maxFail > 0 && f.count >= s.maxFail:
+		f.until, f.count = now.Add(s.lockout), 0
+		return &AuthError{Err: ErrUnauthorized, Action: "auth.locked_out",
+			Detail: fmt.Sprintf("%d bad tokens; further bad tokens refused for %s (valid tokens still work)", s.maxFail, s.lockout)}
+	case f.count == 1:
+		return &AuthError{Err: ErrUnauthorized, Action: "auth.failed", Detail: "bad token (later ones in this window are counted, not recorded)"}
+	}
+	return &AuthError{Err: ErrUnauthorized}
 }

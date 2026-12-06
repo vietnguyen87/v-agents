@@ -61,7 +61,7 @@ func (s *Server) stream(c *gin.Context) {
 	}
 	client, err := s.d.Tokens.Verify(hello.Token, remoteIP(c.Request))
 	if err != nil {
-		s.d.Audit.Record(remoteIP(c.Request), "auth.failed", "/api/v1/events/stream", err.Error())
+		s.auditAuthFailure(c.Request, err)
 		conn.WriteJSON(wsOut{Type: "error", Error: "authentication failed"})
 		return
 	}

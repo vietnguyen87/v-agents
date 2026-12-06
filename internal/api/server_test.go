@@ -48,7 +48,9 @@ func TestWebFilesAreRevalidated(t *testing.T) {
 	h := NewRouter(Deps{WebFS: web})
 	for _, p := range []string{"/app.js", "/"} {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		req.Host = "127.0.0.1:8080"
+		h.ServeHTTP(w, req)
 		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-cache" {
 			t.Errorf("GET %s: %d, Cache-Control %q", p, w.Code, w.Header().Get("Cache-Control"))
 		}
@@ -60,7 +62,9 @@ func TestWebFilesAreRevalidated(t *testing.T) {
 func TestServiceWorkerIsServedFromTheRoot(t *testing.T) {
 	h := NewRouter(Deps{WebFS: mobile.FS()})
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
+	req := httptest.NewRequest(http.MethodGet, "/sw.js", nil)
+	req.Host = "127.0.0.1:8080"
+	h.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Type"), "javascript") ||
 		w.Header().Get("Cache-Control") != "no-cache" || !strings.Contains(w.Body.String(), "showNotification") {
 		t.Fatalf("GET /sw.js: %d %q %q", w.Code, w.Header().Get("Content-Type"), w.Header().Get("Cache-Control"))

@@ -270,6 +270,23 @@ func (c Config) Addr() string {
 // TLSEnabled reports whether both certificate files are configured.
 func (c Config) TLSEnabled() bool { return c.Server.TLS.CertFile != "" && c.Server.TLS.KeyFile != "" }
 
+// AllowedHosts lists the host names (lower case, no port) a request's Host header may
+// carry: the loopback names, the bind address, and the hosts of notifications.app_url and
+// server.allowed_origins. Anything else is refused, so a web page on another site cannot
+// reach the daemon through DNS rebinding.
+func (c Config) AllowedHosts() []string {
+	hosts := []string{"localhost", "127.0.0.1", "::1"}
+	if h := strings.Trim(strings.ToLower(c.Server.BindAddress), "[]"); h != "" {
+		hosts = append(hosts, h)
+	}
+	for _, raw := range append([]string{c.Notifications.AppURL}, c.Server.AllowedOrigins...) {
+		if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Hostname() != "" {
+			hosts = append(hosts, strings.ToLower(u.Hostname()))
+		}
+	}
+	return hosts
+}
+
 // IsLoopbackBind reports whether the listener only accepts local connections.
 func (c Config) IsLoopbackBind() bool {
 	h := c.Server.BindAddress
