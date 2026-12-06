@@ -1,6 +1,6 @@
 # Project roadmap
 
-Last updated: 2026-12-05. Status of what exists and a prioritised backlog to pick up later.
+Last updated: 2026-12-06. Status of what exists and a prioritised backlog to pick up later.
 Acceptance status against the spec lives in [product-requirements.md](product-requirements.md);
 this file is the working backlog.
 
@@ -24,8 +24,9 @@ Items are grouped by the order to do them in (reviewed 2026-12-02). Numbers 1–
 original backlog ids, letters A–G were added in that review and H during the phone checks;
 I–M were added on 2026-12-03 after comparing with Orca (see
 [Reference: Orca review](#reference-orca-review-2026-12-03)); N–S were added on 2026-12-05
-after a second Orca review ([follow-up](#follow-up-2026-12-05)). All ids stay stable when items
-move. Items 1, 3, 5, 7, B, D, E, H, I, K and C are done; items 10 and 11 are closed.
+after a second Orca review ([follow-up](#follow-up-2026-12-05)); V and W were added on 2026-12-06
+after reviewing Pygg Sync ([Reference: Pygg Sync review](#reference-pygg-sync-review-2026-12-06)).
+All ids stay stable when items move. Items 1, 3, 5, 7, B, D, E, H, I, K and C are done; items 10 and 11 are closed.
 
 ### Stage 1 — this week
 
@@ -144,6 +145,46 @@ of the agent's latest response); D, E and I are built and tested together.
  (`POST /api/v1/notifications/read-all?task_id=`), and start items are stored already read.
  Existing items were not backfilled. Checked on the iPhone: opening a Codex task from Work
  took the count from 6 to 4 (its two items read together).
+
+- **#V Agent questions as buttons (added 2026-12-06).** When Claude asks the user to choose
+ (`AskUserQuestion`), the interactive session shows a menu that today can only be answered
+ with the arrow keys and Enter in the Terminal tab, the same kind of screen where a wrong
+ Enter caused item H. Send the question and its options to the Inbox (and the alert) and
+ answer with one tap. Pygg Sync does this ("questions as cards") but its docs do not say
+ how, so start with a time-boxed spike: can the `PermissionRequest` hook's output carry the
+ chosen answer (an updated input)? If no hook can answer it, fall back to sending the
+ option's key presses to the tmux session, only while the same question is still on screen.
+ Claude only; Codex has no equivalent in the hooks hostd uses.
+  - Evidence (hostd database, 2026-11-29 to 2026-12-06, 22 tasks): both `AskUserQuestion`
+  requests ever recorded **expired unanswered** (2 of 2, one task, 2026-12-03), so the task
+  waited until the user reached the Mac. In the same period 7 folder/hook trust screens were
+  answered with Terminal keys, and the audit log has 68 `terminal.input` against 9
+  `task.reply`.
+  - Half of the spike is already answered by that data: the question reaches hostd today as a
+  `PermissionRequest` with `action = AskUserQuestion` and the questions and options in
+  `tool_input`; only the answering side is unknown.
+- **#W "Always allow" for the rest of a task (added 2026-12-06; parked until usage shows the
+ need, user decision 2026-12-06).** Each
+ approval today is one decision, so a task that runs `npm test` ten times asks ten times.
+ Add "Always allow in this task" to approvals whose command can be matched safely; the rule
+ lives in memory and ends with the task. Copy the matcher rules from Pygg Sync's
+ `native/agent/src/rules.rs`: the command's first word plus its subcommand (`git status`,
+ `npm test`); `npm run` / `cargo run` must name the script too; never for compound or
+ redirected commands, cut or masked commands, deletes, ownership or privilege changes,
+ inline interpreters (`python -c`, `node -e`), installs or `git config`; file edits only
+ inside the task's worktree and never for agent settings, hooks, keys, `.git` or secrets.
+  - Why parked (hostd database, 2026-11-29 to 2026-12-06): 3 shell approvals in 8 days, three
+  different commands, none repeated, so the rule would have saved 0 taps. One was
+  `git -C …` (high risk, never covered by a rule) and one started with an environment
+  assignment (`GOCACHE=… go test`), which the matcher would likely refuse. Approvals are rare
+  because the user's Claude runs in auto mode (see #3). It would still add an exception to
+  the decision that every approval reaches the phone.
+  - Revisit when a week has **at least 5 shell approvals and one command repeated at least 3
+  times**. Check (read-only):
+  `sqlite3 -readonly ~/.personal-ai-workspace/data/workspace.db "SELECT substr(target, 1, instr(target || ' ', ' ') - 1) AS cmd, count(*) AS n FROM approval_requests WHERE action = 'Bash' AND created_at >= datetime('now','-7 days') GROUP BY cmd ORDER BY n DESC;"`
+  (first word only, a superset of the matcher's prefix).
+  - A project-wide rule kept on disk (Pygg Sync MACs that file so an agent cannot add a rule
+  by writing it) stays out of scope until the per-task rule has been used.
 
 ### Stage 3 — worktree lifecycle
 
@@ -269,6 +310,12 @@ of the agent's latest response); D, E and I are built and tested together.
   by re-checking the screen; close it here.
   - Starting value for N: 5 minutes, the default heartbeat in Orca's orchestration; make it
   configurable.
+  - Rate-limit reset time (added 2026-12-06): Claude ends a limited turn with text like
+  `Claude AI usage limit reached|<epoch>`; Pygg Sync parses the epoch, puts the task back at
+  the head of its queue and resumes the queue at that time. Here: show the reset time in the
+  alert, and hold QUEUED tasks until it passes instead of starting them into the limit.
+  Sending "continue" to the limited task at the reset time stays manual (a hint, not a fact).
+  Lowest priority inside A: no limit was hit up to 2026-12-06 (see the evidence under L).
 - **#L Plan limits and reset times (added 2026-12-03).** On a Claude Max or ChatGPT plan the
  limit, not the cost, is what stops work. Show % used and time to reset (5-hour and weekly
  windows) for Claude and Codex in the Resources tab, and the reset time in item A's
@@ -276,6 +323,27 @@ of the agent's latest response); D, E and I are built and tested together.
  local agent state", so the data likely exists on the Mac, but the source is not named:
  time-box a spike to find it for each agent. If there is no reliable source, keep only the
  reset time parsed from the rate-limit screen in item A.
+  - Evidence of need (2026-12-06): **no limit hit recorded** on this Mac: 0 in hostd's events
+  and notifications (22 tasks since 2026-11-29), 0 of the 9 API error messages in Claude
+  transcripts (`~/.claude/projects`, about 30 days kept), 0 in Codex sessions
+  (`~/.codex/sessions`). So L is planned together with N, after A, not before J. Revisit
+  sooner if a limit stops a task.
+  - Sources found in Pygg Sync (2026-12-06), to confirm against the installed CLIs in the spike:
+    - Claude: the status line command receives `rate_limits.five_hour` and
+    `rate_limits.seven_day` (Pro/Max) in its documented JSON input. hostd already writes a
+    per-task `claude-settings.json` passed with `--settings` (`internal/agent/claude/claude.go`),
+    so a `statusLine` entry pointing at a hostd subcommand can forward the numbers like the
+    hooks do. It runs only in interactive sessions, and it replaces the user's own status line
+    inside hostd tasks unless the hostd command also runs the original one (Pygg Sync wraps it).
+    - Claude, alternative: `GET https://api.anthropic.com/api/oauth/usage` with the Claude Code
+    sign-in token, read only, never refreshed (refreshing would rotate it under Claude Code).
+    Pygg Sync reads the token from `~/.claude/.credentials.json`; on macOS Claude Code keeps it
+    in the Keychain, so check where it is before choosing this route. Undocumented endpoint.
+    - Codex: start `codex app-server` and call the JSON-RPC method `account/rateLimits/read`
+    after `initialize` (no login, prompt or thread). Returns used percent, window and reset
+    time per limit.
+    - Keep the last reading with its age (Pygg Sync shows a reading for up to 6 hours), because
+    Codex is only read again after it is used.
 - **#N Choose model and effort per task (added 2026-12-05).** Every task runs the agent's
  default model today; nothing in `internal/agent`, `internal/task` or the web app sets a
  model or reasoning effort. Add both as optional fields when creating a task and pass them
@@ -323,6 +391,12 @@ of the agent's latest response); D, E and I are built and tested together.
  Hooks are registered at launch, so a likely approach is to list the provider's recent
  sessions and "resume into hostd" by provider session id. Do a small time-boxed spike
  before writing a plan.
+  - Pygg Sync (2026-12-06) shows both halves work: it installs observe-only hooks in the
+  user's global `~/.claude/settings.json` (install and uninstall touch only its own entries,
+  and the hook always exits 0), and continues a session started on the PC with
+  `claude -p --resume <session id>` in that session's folder, only when the folder is
+  allowed. Here the global hook would have to be fail-open in every case (hostd stopped,
+  binary moved) because it runs in sessions hostd did not start.
 - **#8** Native Flutter app: OS keychain for the token (the web app keeps it in local storage) and a
  built-in SSH terminal. Low priority; item F is the cheaper answer to the token concern.
 - **#9** GitLab commands (pending_merge_requests, check_mr, review_mr, approve_mr, merge_mr) and the
@@ -385,9 +459,21 @@ with "No such file or directory" (seen in Codex logs on 2026-12-01).
 
 ## Suggested order
 
-Web Push (T, done 2026-12-05) → Q (done 2026-12-05) → U (done 2026-12-05) → R → J → N + L → A → rest of
-G → 4 → F → spike for 2. Do S, O, P, M and 9 only when the need shows up (O, M and 9 need
-GitLab or Jira in the app).
+Web Push (T, done 2026-12-05) → Q (done 2026-12-05) → U (done 2026-12-05) → R (done 2026-12-05)
+→ spike for V → J → A → rest of G → 4 → F → N + L → spike for 2. Do W, S, O, P, M and 9 only
+when the need shows up (W has a measurable trigger; O, M and 9 need GitLab or Jira in the app).
+
+Changes on 2026-12-06 (Pygg Sync review, re-ranked on measured data, agreed with the user):
+how each item was judged — is the pain real (count in hostd's database 2026-11-29 to
+2026-12-06 and in agent transcripts), what one occurrence costs (task stuck vs one extra
+tap), security change, technical certainty, effort (estimated, not measured).
+
+- V first: 2 of 2 agent questions expired unanswered (task stuck), and the question already
+reaches hostd, so the spike is small.
+- W parked: 3 approvals in 8 days, none repeated, 0 taps saved; trigger written under W.
+- N + L moved after F: no limit hit recorded; L's data sources are known, so it is ready
+when needed.
+- J keeps its place on judgment only: viewing diffs is not logged, so there is no count.
 
 Changes on 2026-12-05 (second Orca review): structured hand-off (Q) first because it is a few
 lines and makes every phone alert more useful; choosing the starting point (R) next because
@@ -461,3 +547,43 @@ reason to skip bots.
 **Note for parallel tasks:** item K copies the same `.env` into every worktree, so parallel
 tasks share databases, Redis, Kafka consumer groups and ports. Nothing in the app isolates
 them; separate these per task when running integration tests in parallel.
+
+## Reference: Pygg Sync review (2026-12-06)
+
+[Pygg Sync](https://github.com/nambean/Pygg-Sync) (MIT, Rust PC agent and hooks, Tauri desktop
+app, Flutter phone app, self-hosted Node relay with end-to-end encryption) follows and controls
+coding agents on a PC from a phone. Read from its README, `docs/architecture.md`,
+`docs/agents.md`, ADRs 0002–0004 and the modules `quota`, `claude_usage`, `statusline`, `rules`,
+`queue`, `conversation` and `projects` on 2026-12-06; not installed or run. The repository was
+created on 2026-11-27, has one main author, unsigned binaries, and is Windows-first (macOS and
+iOS are build-it-yourself).
+
+**Different approach.** Pygg Sync observes agents wherever they run (16 agents, terminal or
+IDE) through global hooks and controls only runs it starts itself, headless with `claude -p`
+(ADR 0004); it never types into an interactive session. This app owns the session instead:
+tasks in tmux and worktrees, an 8-state lifecycle, a real terminal, diffs and the hand-off.
+For one Mac with Claude and Codex, reached over Tailscale with Teams as fallback, owning the
+session stays the better fit.
+
+**Taken:** questions as buttons (V); "always allow" with strict matching, scoped to one task
+(W, parked: 0 repeated approvals measured); the usage-limit data sources for L; the rate-limit reset time for A;
+evidence that global observe-only hooks plus `--resume` work for 2.
+
+**Not taken, and why:**
+
+- Relay and end-to-end encryption: Tailscale already encrypts end to end (WireGuard) without
+a server outside the tailnet. ADR 0004 also records that remote-control prompts and replies
+crossed the relay unencrypted when it was written; the current code seals replies, not
+checked further.
+- Away mode (approvals reach the phone only after 60 s without keyboard or mouse input): tasks
+started by hostd always send approvals to the phone, so there is nothing to switch.
+- Remote desktop (Windows, NVIDIA GPU), home-screen widget (a Home Screen web app on iOS cannot
+show one), in-app SSH and SFTP (a browser cannot open raw SSH), several PCs and phones, 16
+agents: no observed pain point, and each extra agent is an adapter to maintain.
+- Fail-open hooks (ADR 0002): already the case here; `hostd hook` returns 0 on every error
+(`cmd/hostd/main.go`). Pygg Sync caps hook I/O at 350 ms; hostd waits up to 5 s for
+non-approval events, which only matters if hostd hangs while still accepting connections.
+
+**Smaller ideas, not added:** a chat view of the last 30 transcript messages (the Inbox already
+shows the last reply and the Terminal tab the rest); the latest test/build result per project,
+read from hook events (useful on the task card later, not needed now).
