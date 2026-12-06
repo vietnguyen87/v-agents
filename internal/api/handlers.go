@@ -163,8 +163,27 @@ func (s *Server) listTasks(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"tasks": ts})
+	resp := gin.H{"tasks": ts}
+	// The agent's last reply per task lets the Work cards show it without another request.
+	// A failure here must not fail the list: the cards then show no reply.
+	if s.d.Inbox != nil {
+		ids := make([]string, len(ts))
+		for i, t := range ts {
+			ids[i] = t.ID
+		}
+		if replies, err := s.d.Inbox.LastReplies(ids, lastReplyMaxRunes); err != nil {
+			if s.d.Log != nil {
+				s.d.Log.Warn("last replies for the task list", "err", err)
+			}
+		} else {
+			resp["last_replies"] = replies
+		}
+	}
+	c.JSON(http.StatusOK, resp)
 }
+
+// lastReplyMaxRunes caps the reply text sent with the task list (the card shows 2 lines).
+const lastReplyMaxRunes = 280
 
 func (s *Server) createTask(c *gin.Context) {
 	var req task.CreateRequest

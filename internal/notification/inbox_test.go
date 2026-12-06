@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,5 +93,52 @@ func TestInboxMarkDoneAction(t *testing.T) {
 		if got := inboxActionIDs(t, typ, "task-1"); slices.Contains(got, "complete") {
 			t.Errorf("%s offers complete: %v", typ, got)
 		}
+	}
+}
+
+// TestLastReplies checks that each task gets its newest stored reply, that worktree
+// warnings (same detail column) and empty replies never count, and that long replies are
+// cut by runes.
+func TestLastReplies(t *testing.T) {
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := NewInbox(db)
+	seq := int64(0)
+	add := func(typ, task, payload string) {
+		seq++
+		ev := storage.Event{Seq: seq, ID: fmt.Sprintf("ev-%d", seq), Type: typ, Source: "test", Severity: "info",
+			TaskID: task, Message: "m", Payload: payload, CreatedAt: time.Now().UTC()}
+		if err := in.Hook(db, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	long := strings.Repeat("é", 300)
+	add(event.AgentWaitingInput, "a", `{"last_message":"first"}`)
+	add(event.AgentWaitingInput, "b", `{"last_message":"`+long+`"}`)
+	add(event.AgentWaitingInput, "a", `{"last_message":"newest"}`)
+	add(event.AgentWaitingInput, "a", `{}`) // newer but empty: the stored reply stays
+	add(event.WorktreeWarning, "c", `{"detail":"worktree kept"}`)
+	add(event.AgentWaitingInput, "d", `{"last_message":"not listed"}`)
+
+	got, err := in.LastReplies([]string{"a", "b", "c"}, 280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["a"] != "newest" {
+		t.Errorf("a = %q, want newest", got["a"])
+	}
+	if want := strings.Repeat("é", 280) + "…"; got["b"] != want {
+		t.Errorf("b has %d runes, want 280 + …", len([]rune(got["b"])))
+	}
+	if _, ok := got["c"]; ok {
+		t.Errorf("worktree warning returned as a reply: %q", got["c"])
+	}
+	if _, ok := got["d"]; ok || len(got) != 2 {
+		t.Errorf("unexpected entries: %v", got)
+	}
+	if empty, err := in.LastReplies(nil, 280); err != nil || len(empty) != 0 {
+		t.Errorf("empty id list = %v, %v; want empty map", empty, err)
 	}
 }

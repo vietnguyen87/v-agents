@@ -121,6 +121,32 @@ func (n *Inbox) List(f Filter) ([]storage.Notification, error) {
 	return out, tx.Order("event_seq DESC").Limit(f.Limit).Find(&out).Error
 }
 
+// LastReplies returns, per task id, the agent's newest stored reply: the detail of the
+// task's latest agent.waiting_for_input notification, cut to maxRunes runes with "…" when cut.
+// Tasks without a stored reply are absent. One query for the whole id list.
+func (n *Inbox) LastReplies(taskIDs []string, maxRunes int) (map[string]string, error) {
+	out := map[string]string{}
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	var rows []struct{ TaskID, Detail string }
+	err := n.db.Raw(`SELECT n.task_id, n.detail FROM notifications n
+		JOIN (SELECT task_id, MAX(event_seq) AS seq FROM notifications
+		      WHERE type = ? AND detail <> '' AND task_id IN ? GROUP BY task_id) last
+		  ON n.task_id = last.task_id AND n.event_seq = last.seq
+		WHERE n.type = ?`, event.AgentWaitingInput, taskIDs, event.AgentWaitingInput).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		if rs := []rune(r.Detail); maxRunes > 0 && len(rs) > maxRunes {
+			r.Detail = string(rs[:maxRunes]) + "…"
+		}
+		out[r.TaskID] = r.Detail
+	}
+	return out, nil
+}
+
 // UnreadCount returns the number of unread notifications.
 func (n *Inbox) UnreadCount() int64 {
 	var c int64
