@@ -126,23 +126,47 @@ power:
 }
 
 func (s *Sandbox) initRepo() error {
-	if err := os.MkdirAll(s.Repo, 0o700); err != nil {
+	return initRepoWithOrigin(s.Repo, filepath.Join(s.Dir, "remotes", "demo-service.git"))
+}
+
+// initRepoWithOrigin makes repo with one commit on master, pushed to a fresh bare
+// repository at origin, like a clone of a real project: tasks that start a worktree from
+// origin/master then find it.
+func initRepoWithOrigin(repo, origin string) error {
+	if err := os.MkdirAll(repo, 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(s.Repo, "README.md"), []byte("# demo-service\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# "+filepath.Base(repo)+"\n"), 0o600); err != nil {
+		return err
+	}
+	if _, err := gitIn(filepath.Dir(origin), "init", "-q", "--bare", "-b", "master", origin); err != nil {
 		return err
 	}
 	for _, args := range [][]string{
-		{"init", "-q"},
+		{"init", "-q", "-b", "master"},
 		{"add", "README.md"},
-		{"-c", "user.name=selftest", "-c", "user.email=selftest@localhost", "commit", "-q", "-m", "init"},
+		{"commit", "-q", "-m", "init"},
+		{"remote", "add", "origin", origin},
+		{"push", "-q", "-u", "origin", "master"},
 	} {
-		cmd := exec.Command("git", append([]string{"-C", s.Repo}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("git %v: %v %s", args, err, out)
+		if _, err := gitIn(repo, args...); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// gitIn runs git in dir with a fixed identity and returns its trimmed output.
+func gitIn(dir string, args ...string) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=selftest", "-c", "user.email=selftest@localhost"}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git %v: %v %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 func (s *Sandbox) start() error {
@@ -253,11 +277,14 @@ func (s *Sandbox) CreateTask(title, category, mode, scenario string) (storage.Ta
 }
 
 // CreateTaskFor creates and starts a task for any registered provider in the sandbox repo.
+// It asks for isolation "auto" (the first task works in the main checkout, a concurrent
+// one gets a worktree), which these steps were written to check; the configured default
+// isolation is checked by the start_point step.
 func (s *Sandbox) CreateTaskFor(provider, title, description, category, mode string) (storage.Task, error) {
 	var t storage.Task
 	_, err := s.API("POST", "/api/v1/tasks", map[string]any{
 		"title": title, "description": description, "provider": provider, "category": category,
-		"mode": mode, "working_dir": s.Repo, "start": true,
+		"mode": mode, "working_dir": s.Repo, "isolation": "auto", "start": true,
 	}, &t)
 	return t, err
 }

@@ -76,6 +76,8 @@ func Run(path, exe, version string, web fs.FS) error {
 	add("diff", err, d)
 	d, err = stepWorktreeLifecycle(sb)
 	add("worktree_lifecycle", err, d)
+	d, err = stepStartPoint(sb)
+	add("start_point", err, d)
 	d, err = stepConcurrencyRecovery(sb)
 	add("concurrency_recovery", err, d)
 	d, err = stepHUD(sb)
