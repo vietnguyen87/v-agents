@@ -399,7 +399,7 @@ of the agent's latest response); D, E and I are built and tested together.
  (`~/.codex/sessions/…/rollout-*.jsonl`); `codex.Provider.Usage` ignores it today. Parse the
  rollout's token events and validate the path is under `~/.codex` (as Claude does for
  `~/.claude`). Mostly informational on a ChatGPT plan; matters when paying per token.
-- **Security hardening S1/S3/S5 (2026-12-06): implemented, deploy pending.** From
+- **Security hardening S1/S3/S5 (2026-12-06): done, deployed and checked on the iPhone.** From
  `plans/reports/security-assessment-261206-1108-hostd-security-report.md`; plan
  `plans/261206-1138-security-hardening-approval-host-smudge/`. S1: the phone shows the whole
  command (spacing kept, hidden characters as markers), a request stored cut cannot be approved
@@ -407,8 +407,10 @@ of the agent's latest response); D, E and I are built and tested together.
  for unreadable commands. S5: `Host` allow-list (421, DNS rebinding); a valid token is never
  locked out; bounded auth audit rows. S3: smudge filters are blanked too (user chose to drop the
  2026-12-03 exception). Covered by unit tests and the `approval_review`, `host_check` and
- `lockout` self-test steps; still to check after deploy: the phone through the ts.net URL.
- Next round: S6–S9 and govulncheck; S2 is the user's be-tix settings.
+ `lockout` self-test steps. Phone check 2026-12-06 through the ts.net URL: the app connects (no
+ 421, no lockout) and a high-risk `rm -rf …` approval showed whole and was rejected from the
+ phone. Not seen on the device: Review in place of quick Approve for a long command (self-test
+ only). Next round: S6–S9 and govulncheck; S2 is the user's be-tix settings.
 - **#F Protect the token without a native app.** Per-device tokens with expiry or sliding
  expiry, plus "sign out other devices". Covers most of the reason for item 8.
 
