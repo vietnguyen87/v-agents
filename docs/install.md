@@ -130,8 +130,9 @@ be reachable: on a corporate network (for example a company GitLab) turn the VPN
   the agent makes every fetch fail, and each task then starts from the local copy with a warning.
 - A repository without `origin/master` starts from the main checkout's HEAD, with a
   `base_ref_missing` warning.
-- In the new-task form, **Branch from** (worktree only) starts a task elsewhere: a local branch, an
-  `origin/…` branch or a commit.
+- In the new-task form, **Branch from** (under *Advanced options*, worktree only) starts a task
+  elsewhere: a local branch, an `origin/…` branch or a commit. The form shows title, instructions
+  and repository up front and remembers the previous task's agent, category, mode and repository.
 
 ```yaml
 workspace:

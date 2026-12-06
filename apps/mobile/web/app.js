@@ -6,6 +6,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const short = (id) => (id || '').slice(0, 8);
+const baseName = (p) => (p || '').replace(/\/+$/, '').split('/').pop();
 const ago = (t) => {
   if (!t) return '—';
   const s = Math.max(0, (Date.now() - new Date(t).getTime()) / 1000);
@@ -114,19 +115,29 @@ function showTab(tab) {
 }
 
 // ---------------------------------------------------------------- sheet
-function openSheet(title, html) {
+// sheetGen changes whenever the sheet is opened or closed, so a slow load can tell that
+// the user has moved on and must not draw over what is shown now. key names what the
+// sheet shows (e.g. "task:<id>"), so a refresh of the same thing skips the placeholder.
+let sheetGen = 0;
+function openSheet(title, html, key = '') {
+  sheetGen++;
+  $('#sheet').dataset.key = key;
   $('#sheetTitle').textContent = title;
   $('#sheetContent').innerHTML = html;
   $('#sheet').classList.remove('hidden');
   applyWidths($('#sheetContent')); applyLefts($('#sheetContent'));
 }
-const closeSheet = () => $('#sheet').classList.add('hidden');
+const closeSheet = () => { sheetGen++; $('#sheet').dataset.key = ''; $('#sheet').classList.add('hidden'); };
+const sheetShows = (key) => !$('#sheet').classList.contains('hidden') && $('#sheet').dataset.key === key;
+const SKELETON = '<div class="skel w40"></div><div class="skel w70"></div><div class="skel tall"></div><div class="skel"></div><div class="skel w70"></div>';
 
 // ---------------------------------------------------------------- work
 async function loadTasks() {
   try {
     const q = S.taskFilter === 'active' ? '?active=1' : S.taskFilter === 'archived' ? '?archived=1' : '';
-    const data = await api('/api/v1/tasks' + q);
+    // Registered repository names label the cards; fetched once (the new-task form refreshes them).
+    const reposReq = S.reposLoaded ? null : api('/api/v1/repositories').then((r) => { S.repos = r.repositories || []; S.reposLoaded = true; }).catch(() => {});
+    const [data] = await Promise.all([api('/api/v1/tasks' + q), reposReq]);
     S.tasks = (data.tasks || []).filter((t) => S.taskFilter !== 'archived' || t.archived);
     renderTasks();
   } catch (e) { renderError('#taskList', e); }
@@ -135,23 +146,45 @@ function renderError(sel, e) {
   const authHint = e.kind === 'auth' ? '<p>Open the connection profile and paste a client token.</p>' : '';
   $(sel).innerHTML = `<div class="empty">${esc(e.message)}${authHint}<p><button class="btn" data-act="profiles">Connection profiles</button></p></div>`;
 }
+// Short status words for people; the raw state stays in the class for its colour.
+const STATUS_LABEL = { CREATED: 'Not started', QUEUED: 'Queued', RUNNING: 'Running', WAITING_FOR_INPUT: 'Needs reply',
+  WAITING_FOR_APPROVAL: 'Needs approval', COMPLETED: 'Done', FAILED: 'Failed', CANCELLED: 'Cancelled' };
+const statusPill = (s) => `<span class="status st-${esc(s)}" title="${esc(s)}">${esc(STATUS_LABEL[s] || s.replace(/_/g, ' ').toLowerCase())}</span>`;
 function renderTasks() {
   if (!S.tasks.length) {
     $('#taskList').innerHTML = `<div class="empty">No ${S.taskFilter === 'all' ? '' : S.taskFilter} tasks.<br>Create one with “+ Task”.</div>`;
     return;
   }
-  $('#taskList').innerHTML = S.tasks.map((t) => `
+  // A card says what, where and when: the registered repository name, else the folder name
+  // (full path on hover), the agent and the last activity, plus why it is in its state.
+  // Paths, branch, mode and ID live in the task sheet.
+  $('#taskList').innerHTML = S.tasks.map((t) => {
+    const path = t.repo_path || t.working_dir;
+    const repo = S.repos.find((x) => x.id === t.repository_id);
+    return `
     <div class="card task" data-task="${esc(t.id)}">
-      <div class="row1"><div class="title">${esc(t.title)}</div><span class="status st-${esc(t.status)}">${esc(t.status.replace(/_/g, ' '))}</span></div>
-      <div class="meta">${esc(t.provider)} · ${esc(t.category.replace('_', ' '))} · ${esc(t.mode)} · #${short(t.id)}</div>
-      <div class="meta">${esc(t.worktree_path || t.working_dir)}${t.branch ? ' · ⎇ ' + esc(t.branch) : ''}</div>
-      <div class="meta">${t.status_reason ? esc(t.status_reason) + ' · ' : ''}active ${ago(t.last_activity_at)}</div>
-    </div>`).join('');
+      <div class="row1"><div class="title">${esc(t.title)}</div>${statusPill(t.status)}</div>
+      <div class="meta"><span title="${esc(path)}">${esc((repo && repo.name) || baseName(path) || '—')}</span> · ${esc(t.provider)} · ${ago(t.last_activity_at)}</div>
+      ${t.status_reason ? `<div class="meta reason" title="${esc(t.status_reason)}">${esc(t.status_reason)}</div>` : ''}
+    </div>`;
+  }).join('');
 }
 
 async function openTask(id) {
+  // Show the sheet at once (placeholder lines) and fill it when the data arrives; a
+  // refresh of the task already shown keeps its content until then.
+  const key = `task:${id}`;
+  if (!sheetShows(key)) {
+    const known = S.tasks.find((x) => x.id === id);
+    openSheet(known ? known.title : 'Task', SKELETON, key);
+  }
+  const gen = sheetGen;
   let d;
-  try { d = await api(`/api/v1/tasks/${id}`); } catch (e) { toast(e.message, 'error'); return; }
+  try { d = await api(`/api/v1/tasks/${id}`); } catch (e) {
+    if (gen === sheetGen) $('#sheetContent').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    else toast(e.message, 'error');
+    return;
+  }
   // Opening a task counts as reading all of its Inbox items.
   api(`/api/v1/notifications/read-all?task_id=${encodeURIComponent(id)}`, { method: 'POST' }).then(refreshUnread).catch(() => {});
   const t = d.task;
@@ -161,11 +194,12 @@ async function openTask(id) {
   if (t.session_id) {
     try { output = (await api(`/api/v1/sessions/${t.session_id}/output?lines=60`)).output; } catch { output = ''; }
   }
+  if (gen !== sheetGen) return; // closed, or another sheet opened, while loading
   const usage = (d.usage || []).map((u) => `${u.input_tokens} in / ${u.output_tokens} out tokens${u.cost_usd != null ? ` · $${u.cost_usd.toFixed(4)}` : ''} <span class="meta">(${esc(u.source)})</span>`).join('<br>') || '<span class="meta">Not reported by the provider</span>';
   const ended = ['COMPLETED', 'FAILED', 'CANCELLED'].includes(t.status);
   const liveWt = t.worktree_path && !t.worktree_removed_at;
   openSheet(t.title, `
-    <span class="status st-${esc(t.status)}">${esc(t.status.replace(/_/g, ' '))}</span>
+    ${statusPill(t.status)}
     ${t.status_reason ? `<div class="meta">${esc(t.status_reason)}</div>` : ''}
     <div class="actions">
       ${t.status === 'CREATED' ? `<button class="btn primary" data-act="start" data-id="${t.id}">Start</button>` : ''}
@@ -197,7 +231,7 @@ async function openTask(id) {
     ${output ? `<h3>Latest output</h3><div class="output">${ansiToHtml(output.trimEnd().split('\n').slice(-40).join('\n'))}</div>` : ''}
     <h3>Timeline</h3>
     <div class="timeline">${(d.events || []).slice(-30).reverse().map((e) => `<div>${new Date(e.created_at).toLocaleTimeString()} · ${esc(e.message || e.type)}</div>`).join('') || '—'}</div>
-  `);
+  `, key);
   if (t.working_dir) loadChanges(t.id);
 }
 
@@ -347,30 +381,48 @@ async function newTaskForm() {
     S.defaultBaseRef = r.default_base_ref || '';
   } catch (e) { toast(e.message, 'error'); return; }
   const cats = ['coding', 'code_review', 'testing', 'debugging', 'research', 'design', 'documentation', 'operations'];
+  // Title, instructions and repository up front; the rest sits under "Advanced options",
+  // preset from the previous task. Without a repository a directory is needed, so the
+  // advanced part opens whenever "use a directory" is selected.
+  const last = store.get('taskDefaults', {});
   openSheet('New task', `
     <form id="taskForm">
       <div class="field"><label>Title</label><input name="title" required maxlength="200" placeholder="Fix flaky login test"></div>
-      <div class="field"><label>Description / instructions</label><textarea name="description" placeholder="What should the agent do?"></textarea></div>
-      <div class="row">
-        <div class="field"><label>Agent</label><select name="provider">${S.providers.map((x) => `<option value="${esc(x.provider)}" ${x.available ? '' : 'disabled'}>${esc(x.display_name)}${x.available ? '' : ' (not installed)'}</option>`).join('')}</select></div>
-        <div class="field"><label>Category</label><select name="category">${cats.map((c) => `<option value="${c}">${c.replace('_', ' ')}</option>`).join('')}</select></div>
-      </div>
-      <div class="row">
-        <div class="field"><label>Repository</label><select name="repository_id"><option value="">— use a directory —</option>${S.repos.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>Instructions</label><textarea name="description" placeholder="What should the agent do?"></textarea></div>
+      <div class="field"><label>Repository</label><select name="repository_id">${S.repos.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}<option value="">— use a directory —</option></select></div>
+      <details class="adv"><summary>Advanced options</summary>
+        <div class="row">
+          <div class="field"><label>Agent</label><select name="provider">${S.providers.map((x) => `<option value="${esc(x.provider)}" ${x.available ? '' : 'disabled'}>${esc(x.display_name)}${x.available ? '' : ' (not installed)'}</option>`).join('')}</select></div>
+          <div class="field"><label>Category</label><select name="category">${cats.map((c) => `<option value="${c}">${c.replace('_', ' ')}</option>`).join('')}</select></div>
+        </div>
         <div class="field"><label>Mode</label><select name="mode"><option value="interactive">interactive (terminal)</option><option value="headless">headless (structured)</option></select></div>
-      </div>
-      <div class="field"><label>Working directory (inside an allowed root)</label><input name="working_dir" placeholder="${esc(S.roots[0] || '/path/to/repo')}"></div>
-      <div class="field"><label>Isolation</label><select name="isolation"><option value="auto">auto — git worktree when the repo is busy</option><option value="worktree">always a new git worktree</option><option value="none">none</option></select></div>
-      <div class="field"><label>Branch from (new worktree only)</label><input name="branch_from" maxlength="200" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(S.defaultBaseRef || 'main checkout HEAD')}"></div>
+        <div class="field"><label>Working directory (when no repository is chosen)</label><input name="working_dir" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(S.roots[0] || '/path/to/repo')}"></div>
+        <div class="field"><label>Isolation</label><select name="isolation"><option value="auto">auto — git worktree when the repo is busy</option><option value="worktree">always a new git worktree</option><option value="none">none</option></select></div>
+        <div class="field"><label>Branch from (new worktree only)</label><input name="branch_from" maxlength="200" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(S.defaultBaseRef || 'main checkout HEAD')}"></div>
+        <div class="meta">Allowed roots: ${S.roots.length ? S.roots.map(esc).join(', ') : 'none configured (set workspace.allowed_repository_paths)'}</div>
+      </details>
       <label class="check"><input type="checkbox" name="start" checked> Start immediately</label>
       <div class="actions"><button class="btn primary">Create task</button><button type="button" class="btn" data-act="addrepo">Register repository…</button></div>
-      <div class="meta">Allowed roots: ${S.roots.length ? S.roots.map(esc).join(', ') : 'none configured (set workspace.allowed_repository_paths)'}</div>
     </form>`);
-  const first = S.providers.find((x) => x.available);
-  if (first) $('#taskForm [name=provider]').value = first.provider;
-  const iso = $('#taskForm [name=isolation]');
+  const form = $('#taskForm');
+  // Restore a remembered choice only while it is still offered (and, for agents, installed).
+  const pick = (name, value) => {
+    const opt = value != null && [...form.elements[name].options].find((o) => o.value === value && !o.disabled);
+    if (opt) form.elements[name].value = value;
+    return !!opt;
+  };
+  if (!pick('provider', last.provider)) {
+    const first = S.providers.find((x) => x.available);
+    if (first) form.elements.provider.value = first.provider;
+  }
+  pick('category', last.category); pick('mode', last.mode); pick('repository_id', last.repository_id);
+  if (!form.elements.repository_id.value) $('.adv', form).open = true;
+  const iso = form.elements.isolation;
   syncIsolation();
-  $('#taskForm [name=repository_id]').addEventListener('change', () => { if (!iso.dataset.touched) syncIsolation(); });
+  form.elements.repository_id.addEventListener('change', (e) => {
+    if (!iso.dataset.touched) syncIsolation();
+    if (!e.target.value) { $('.adv', form).open = true; form.elements.working_dir.focus(); }
+  });
   iso.addEventListener('change', () => { iso.dataset.touched = '1'; syncBranchFrom(); });
 }
 
@@ -403,6 +455,8 @@ async function submitTask(form) {
   btn.textContent = body.start && body.isolation === 'worktree' ? 'Creating… (preparing the worktree)' : 'Creating…';
   try {
     const t = await api('/api/v1/tasks', { method: 'POST', body, timeout: LAUNCH_TIMEOUT });
+    // Remembered for the next form; a storage failure must not report the created task as failed.
+    try { store.set('taskDefaults', { provider: body.provider, category: body.category, mode: body.mode, repository_id: body.repository_id }); } catch { /* not remembered */ }
     closeSheet(); toast(`Task ${short(t.id)} ${t.status.toLowerCase()}`);
     S.taskFilter = 'active'; $$('#taskFilter button').forEach((b) => b.classList.toggle('on', b.dataset.f === 'active'));
     loadTasks();
