@@ -492,11 +492,14 @@ answers "does anything need me" without opening anything:
   - Known trade-off: the open sheet redraws once per agent turn, which closes an expanded file
   diff.
   - Follow-up 2026-12-06 (seen on the iPhone): answered approvals still read "Needs approval"
-  with an amber or red bar in the Approvals tab. Now only a pending request, or the newest
-  startup screen of a task still waiting for approval, counts as open. Answered items read
-  Approved / Rejected / Expired / Cancelled (startup screens: "No longer waiting"), get a grey
-  bar and leave the Approvals and Problems filters. Web app only, no API change. Checked in a
-  sandbox at 390 px with all four cases.
+  with an amber or red bar in the Approvals tab, and old questions kept "Needs reply". The
+  notifications API now attaches each item's current state (`open`, `outcome`, `inbox_fit`,
+  `task`; one batch query each for approvals, tasks and the newest items), so the Inbox loads
+  with one request instead of joining approvals and tasks itself. Answered items read Approved /
+  Rejected / Expired / Answered / Replied / Task done / Task cancelled / Task failed, get a grey
+  bar and leave the Approvals and Problems filters
+  ([plan](../plans/261206-2210-inbox-item-state/plan.md)). Pagination left out: 30-day
+  retention, about 16 items a day, about 47 KB per load; revisit above about 200 KB.
 
 ### Closed (won't do)
 

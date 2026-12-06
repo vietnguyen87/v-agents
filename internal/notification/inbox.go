@@ -147,6 +147,39 @@ func (n *Inbox) LastReplies(taskIDs []string, maxRunes int) (map[string]string, 
 	return out, nil
 }
 
+// Latest holds the event_seq of a task's newest prompt items: the newest waiting-for-input
+// item and the newest approval item (structured request or startup screen).
+type Latest struct{ Reply, Permission int64 }
+
+// LatestSeqs returns, per listed task, the seq of its newest prompt items. It looks at all
+// stored items, so a filtered or cut list still knows which of its items is the newest.
+func (n *Inbox) LatestSeqs(taskIDs []string) (map[string]Latest, error) {
+	out := map[string]Latest{}
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		TaskID, Type string
+		Seq          int64
+	}
+	err := n.db.Raw(`SELECT task_id, type, MAX(event_seq) AS seq FROM notifications
+		WHERE task_id IN ? AND type IN ? GROUP BY task_id, type`,
+		taskIDs, []string{event.AgentWaitingInput, event.AgentPermission, event.AgentApproval}).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		l := out[r.TaskID]
+		if r.Type == event.AgentWaitingInput {
+			l.Reply = r.Seq
+		} else {
+			l.Permission = max(l.Permission, r.Seq)
+		}
+		out[r.TaskID] = l
+	}
+	return out, nil
+}
+
 // UnreadCount returns the number of unread notifications.
 func (n *Inbox) UnreadCount() int64 {
 	var c int64

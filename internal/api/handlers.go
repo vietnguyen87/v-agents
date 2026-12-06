@@ -450,7 +450,41 @@ func (s *Server) listNotifications(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"notifications": ns, "unread": s.d.Inbox.UnreadCount()})
+	items, err := s.inboxState(ns)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"notifications": items, "unread": s.d.Inbox.UnreadCount()})
+}
+
+// inboxState loads the current state of the listed items' approvals and tasks (one batch
+// query each) and attaches it.
+func (s *Server) inboxState(ns []storage.Notification) ([]inboxItem, error) {
+	var approvalIDs, taskIDs []string
+	seenTask := map[string]bool{}
+	for _, n := range ns {
+		if n.ApprovalID != "" {
+			approvalIDs = append(approvalIDs, n.ApprovalID)
+		}
+		if n.TaskID != "" && !seenTask[n.TaskID] {
+			seenTask[n.TaskID] = true
+			taskIDs = append(taskIDs, n.TaskID)
+		}
+	}
+	approvals, err := s.d.Approvals.ByIDs(approvalIDs)
+	if err != nil {
+		return nil, err
+	}
+	tasks, err := s.d.Tasks.ByIDs(taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	latest, err := s.d.Inbox.LatestSeqs(taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	return inboxItems(ns, approvals, tasks, latest), nil
 }
 
 func (s *Server) readNotification(c *gin.Context) {

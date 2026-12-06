@@ -217,6 +217,24 @@ func (m *Manager) List(status, taskID string, limit int) ([]storage.ApprovalRequ
 	return out, err
 }
 
+// ByIDs returns the listed requests of any status, decorated and keyed by id. Unknown ids
+// are absent.
+func (m *Manager) ByIDs(ids []string) (map[string]storage.ApprovalRequest, error) {
+	out := map[string]storage.ApprovalRequest{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rs []storage.ApprovalRequest
+	if err := m.db.Where("id IN ?", ids).Find(&rs).Error; err != nil {
+		return nil, err
+	}
+	for i := range rs {
+		decorate(&rs[i])
+		out[rs[i].ID] = rs[i]
+	}
+	return out, nil
+}
+
 // decorate fills the derived fields clients use to show a request.
 func decorate(rec *storage.ApprovalRequest) {
 	rec.TargetShown = Visible(rec.Target)
