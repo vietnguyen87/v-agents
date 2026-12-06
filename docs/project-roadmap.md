@@ -165,6 +165,17 @@ of the agent's latest response); D, E and I are built and tested together.
   - Half of the spike is already answered by that data: the question reaches hostd today as a
   `PermissionRequest` with `action = AskUserQuestion` and the questions and options in
   `tool_input`; only the answering side is unknown.
+  - Spike done (2026-12-06, Claude Code 2.1.334, mock API, no account used): **yes, the hook
+  can answer.** Return `allow` with `updatedInput = {questions, answers}`; `answers` maps each
+  question's text to the chosen label, multi-select labels are joined with ", ", and free text
+  is accepted. No tmux fallback is needed. Found along the way: Claude's menu shows in the
+  terminal while the hook waits and a terminal answer wins; the hook is not stopped then, so
+  the approval stays pending until timeout unless `PostToolUse` closes it; plain `allow` (the
+  phone's Approve today) is ignored, yet hostd records it as delivered; a missing answer is
+  dropped silently. Plan: answer endpoint + question card on the phone, plain Approve refused
+  for questions, both phone and terminal answers end `answered` (user decision 2026-12-06),
+  ~1–1.5 days. Details:
+  [spike report](../plans/reports/spike-261206-2227-agent-questions-as-buttons-report.md).
 - **#W "Always allow" for the rest of a task (added 2026-12-06; parked until usage shows the
  need, user decision 2026-12-06).** Each
  approval today is one decision, so a task that runs `npm test` ten times asks ten times.
@@ -518,7 +529,7 @@ with "No such file or directory" (seen in Codex logs on 2026-12-01).
 ## Suggested order
 
 Web Push (T, done 2026-12-05) → Q (done 2026-12-05) → U (done 2026-12-05) → R (done 2026-12-05)
-→ spike for V → J → A → rest of G → 4 → F → N + L → spike for 2. Do W, S, O, P, M and 9 only
+→ V (spike done 2026-12-06) → J → A → rest of G → 4 → F → N + L → spike for 2. Do W, S, O, P, M and 9 only
 when the need shows up (W has a measurable trigger; O, M and 9 need GitLab or Jira in the app).
 X is small, depends on nothing and its questions are answered, so it can fill any free slot.
 
