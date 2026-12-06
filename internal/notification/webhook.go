@@ -179,7 +179,7 @@ func NewWebhook(endpoint string) *Webhook {
 // the Inbox, so the link can be tried from the phone too.
 func SendTest(ctx context.Context, endpoint, appURL string) error {
 	w := &Webhook{url: endpoint, client: &http.Client{Timeout: 10 * time.Second}}
-	return w.Send(ctx, Push{Title: "Agent Control Center", Text: "Test notification: the webhook works", Severity: event.SevInfo,
+	return w.Send(ctx, Push{Title: "V-Agents", Text: "Test notification: the webhook works", Severity: event.SevInfo,
 		EventType: "test", URL: InboxLink(appURL, "")})
 }
 

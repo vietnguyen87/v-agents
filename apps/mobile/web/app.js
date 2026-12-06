@@ -1,4 +1,4 @@
-// Agent Control Center — phone-first web client for hostd.
+// V-Agents — phone-first web client for hostd.
 // Talks only to the documented REST + WebSocket API. No third-party scripts.
 'use strict';
 

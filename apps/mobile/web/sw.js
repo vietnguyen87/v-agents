@@ -3,7 +3,7 @@
 // every push event shows a notification, with generic text if the payload is unreadable.
 'use strict';
 
-const DEFAULT_TITLE = 'Agent Control Center';
+const DEFAULT_TITLE = 'V-Agents';
 const DEFAULT_BODY = 'An agent needs your attention';
 const PENDING = '/__pending-link';
 const TASK_LINK = /^\/#tab=inbox&task=[0-9a-f-]{36}$/;

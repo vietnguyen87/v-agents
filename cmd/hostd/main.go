@@ -1,4 +1,4 @@
-// Command hostd is the local host daemon of the Personal AI Agent Control Center.
+// Command hostd is the local host daemon of V-Agents, the personal AI agent control center.
 //
 //	hostd [serve] [--config FILE]        run the daemon (default)
 //	hostd token create|list|revoke|rotate manage client tokens

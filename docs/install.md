@@ -59,7 +59,7 @@ Alerts reach the phone while the app is closed, through Web Push. On iPhone this
    Without `app_url`, `web_push.subject` must be set, or hostd refuses to start. Browsers offer
    push only over https, so open the app through an https address (for example `tailscale serve`).
 2. On the phone, open the app's address in Safari, tap **Share → Add to Home Screen**, then open
-   **Agents** from the Home Screen.
+   **V-Agents** from the Home Screen.
 3. In the app, tap the connection chip to open **Connection profiles**, scroll to
    **Alerts on this phone**, tap **Turn on** and allow notifications.
 4. Tap **Send test**, then go to the Home Screen or lock the phone: iOS shows no notification
@@ -80,7 +80,7 @@ How it works:
 | Symptom | Fix |
 |---|---|
 | "Add this app to your Home Screen" | Open the app from its Home Screen icon. iOS delivers push only there. |
-| "Notifications are blocked for this app" | iOS Settings → Notifications → Agents → Allow Notifications, then tap **Turn on** again. |
+| "Notifications are blocked for this app" | iOS Settings → Notifications → V-Agents (Agents if the app was added before the rename) → Allow Notifications, then tap **Turn on** again. |
 | Send test shows `BadJwtToken` | Apple rejected the subject. Set `notifications.web_push.subject: mailto:you@example.com`, restart hostd, then tap **Send test** again. |
 | Send test shows another refusal or a timeout | The Mac must reach `*.push.apple.com` on port 443 (and `fcm.googleapis.com` for Chrome). A firewall or VPN policy may block it: ask IT. Until then alerts go to the Teams webhook, if set. |
 | "Alerts need to be turned on again: the host's key changed." | The host's VAPID key is not the one this phone subscribed with, for example after restoring a different database. Tap **Turn on**. |

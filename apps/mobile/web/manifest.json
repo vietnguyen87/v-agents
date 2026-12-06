@@ -1,6 +1,6 @@
 {
-  "name": "Agent Control Center",
-  "short_name": "Agents",
+  "name": "V-Agents",
+  "short_name": "V-Agents",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0f1420",
