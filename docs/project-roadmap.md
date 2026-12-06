@@ -240,8 +240,10 @@ of the agent's latest response); D, E and I are built and tested together.
   [phase-02](../plans/261205-1959-structured-handoff/phase-02-real-check.md)): share of
   waiting-for-input notifications with `State:`, per provider; Codex `Next`; long material
   pasted into replies; how often the diff or terminal was still opened just to see the state.
-- ~~**#R Choose the starting point of a task (added 2026-12-05).**~~ **Done 2026-12-05; the
- real phone check on be-tix is pending.** A new worktree starts from `origin/master`
+- ~~**#R Choose the starting point of a task (added 2026-12-05).**~~ **Done 2026-12-05;
+ checked on the iPhone with be-tix 2026-12-06** (main checkout on a feature branch: the default
+ task started from fetched `origin/master` without its 3 commits; "Branch from" the feature branch
+ started at its head; VPN off gave the `base_fetch` warning and the task ran). A new worktree starts from `origin/master`
  (`workspace.default_base_ref`), fetched first; if the fetch fails it uses the local ref and the
  Inbox says so (`base_fetch`). "Branch from" (`branch_from`) takes a branch, an `origin/…` ref or a
  commit. Default isolation is `worktree`, with a per-repository override (`workspace.repositories`).
