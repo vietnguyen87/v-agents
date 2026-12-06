@@ -25,7 +25,8 @@ original backlog ids, letters A–G were added in that review and H during the p
 I–M were added on 2026-12-03 after comparing with Orca (see
 [Reference: Orca review](#reference-orca-review-2026-12-03)); N–S were added on 2026-12-05
 after a second Orca review ([follow-up](#follow-up-2026-12-05)); V and W were added on 2026-12-06
-after reviewing Pygg Sync ([Reference: Pygg Sync review](#reference-pygg-sync-review-2026-12-06)).
+after reviewing Pygg Sync ([Reference: Pygg Sync review](#reference-pygg-sync-review-2026-12-06));
+X was added on 2026-12-06 after checking why Done tasks keep their worktrees.
 All ids stay stable when items move. Items 1, 3, 5, 7, B, D, E, H, I, K and C are done; items 10 and 11 are closed.
 
 ### Stage 1 — this week
@@ -223,6 +224,30 @@ of the agent's latest response); D, E and I are built and tested together.
   - **Lock note (accepted 2026-12-03):** worktree creation, restore and the include copy run
   while the task manager's lock is held. Measure on `be-paylater`; revisit if status updates
   stall.
+- **#X Auto-archive Done tasks after N days (added 2026-12-06, proposed by the user).** Mark
+ done keeps the worktree on purpose: the Changes view reads it and Resume continues in it.
+ Removal waits for Archive, which nobody remembers once a task is off the Active list.
+ hostd would archive a COMPLETED, not-yet-archived task once it has had no activity for N days.
+ It would use the archive rules from item C with an empty body, so nothing is ever deleted
+ without a confirmation.
+  - Measured 2026-12-06 in the live database: 7 Done tasks still hold a worktree (70 MB under
+  `~/.personal-ai-workspace/worktrees`, the oldest from 2026-12-05). All 4 archived tasks that
+  had a worktree had it removed, so cleanup works; only the trigger is manual.
+  - Rules to keep:
+    - Archive only when the removal preview has no blockers and no losses. Otherwise leave the
+    task as it is. Archiving would keep the worktree and add one Inbox warning per task, which
+    is noise for a background job.
+    - Never touch a task that is running, waiting for the user, or has a pending approval.
+    - Resume already clears `archived` and recreates a removed worktree, so an auto-archived
+    task can still be continued.
+    - Record each auto-archive in the audit log as `system`.
+  - Shape: a config value such as `tasks.auto_archive_after_days` (0 = off), checked by the
+  existing monitor loop at most once an hour. Effort is small: one query plus a call to
+  `Manager.Archive`.
+  - Open questions:
+    - The default N: 7 days, or off until the user turns it on.
+    - Whether FAILED and CANCELLED tasks are included.
+    - Whether the phone shows "archived automatically" on the task.
 
 ### Stage 4 — choose where a task starts and review it from the phone
 
@@ -462,6 +487,8 @@ with "No such file or directory" (seen in Codex logs on 2026-12-01).
 Web Push (T, done 2026-12-05) → Q (done 2026-12-05) → U (done 2026-12-05) → R (done 2026-12-05)
 → spike for V → J → A → rest of G → 4 → F → N + L → spike for 2. Do W, S, O, P, M and 9 only
 when the need shows up (W has a measurable trigger; O, M and 9 need GitLab or Jira in the app).
+X is small and depends on nothing, so it can fill any free slot once its open questions are
+answered.
 
 Changes on 2026-12-06 (Pygg Sync review, re-ranked on measured data, agreed with the user):
 how each item was judged — is the pain real (count in hostd's database 2026-11-29 to
