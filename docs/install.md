@@ -118,6 +118,30 @@ AGENTS.md
   Teams webhook (see [Phone alerts](#phone-alerts-optional)). The audit log records
   `worktree.include copied=N bytes=B skipped=S`.
 
+## Where a worktree task starts
+By default a task in its own worktree starts from `origin/master`, fetched first, not from whatever
+the main checkout (your IDE) has checked out. The fetch goes to the remote over SSH, so the remote must
+be reachable: on a corporate network (for example a company GitLab) turn the VPN on first.
+- If the fetch fails, the task still starts, from the local `origin/master`. The Inbox gets a
+  `worktree.warning` ("could not fetch origin/master; started from the local copy") with the reason and
+  the commit used. No phone or webhook alert is sent for it.
+- ssh runs in batch mode and never prompts. Its key must be loaded in the ssh agent (`ssh-add`);
+  hostd under launchd gets `SSH_AUTH_SOCK` from the login session. A key with a passphrase that is not in
+  the agent makes every fetch fail, and each task then starts from the local copy with a warning.
+- A repository without `origin/master` starts from the main checkout's HEAD, with a
+  `base_ref_missing` warning.
+- In the new-task form, **Branch from** (worktree only) starts a task elsewhere: a local branch, an
+  `origin/…` branch or a commit.
+
+```yaml
+workspace:
+  default_base_ref: ""          # off: a new worktree starts from the main checkout's HEAD, no fetch
+  default_isolation: worktree   # auto | worktree | none
+  repositories:
+    <registered-name>:
+      isolation: auto           # this repository keeps the first task in the main checkout
+```
+
 ## Codex CLI (optional)
 - Log in to `codex` as usual. hostd registers its hooks for each Codex launch, so no Codex
   config edits are needed; your own `notify` setting keeps working.

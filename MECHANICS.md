@@ -31,7 +31,8 @@ number). There was no reference video to measure against.
 | Terminal view refresh | 1 s while the Terminal tab is open | estimated |
 | Output lines fetched | 1 000 (terminal), 60 (task sheet) | estimated |
 | Max text per input | 8 192 characters | estimated |
-| Worktree isolation | auto: new worktree when another active task uses the same repo | spec §7.1 |
+| Worktree isolation | default worktree (`workspace.default_isolation`, per-repo override); auto: new worktree when another active task uses the same repo | spec §7.1, user 2026-12-05 |
+| Worktree start point | `origin/master`, fetched first (30 s cap, 10 s connect timeout); local ref + Inbox warning if the fetch fails | user 2026-12-05 |
 | Task title / description limits | 200 / 20 000 characters | estimated |
 | Categories | coding, code review, testing, debugging, research, design, documentation, operations | spec §7.1 |
 

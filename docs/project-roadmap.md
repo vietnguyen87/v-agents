@@ -240,20 +240,11 @@ of the agent's latest response); D, E and I are built and tested together.
   [phase-02](../plans/261205-1959-structured-handoff/phase-02-real-check.md)): share of
   waiting-for-input notifications with `State:`, per provider; Codex `Next`; long material
   pasted into replies; how often the diff or terminal was still opened just to see the state.
-- **#R Choose the starting point of a task (added 2026-12-05).** `CreateWorktree` always
- branches from the main checkout's `HEAD` (`git worktree add -b agent/<id> <path> HEAD`). When
- that checkout is on a feature branch (the user's IDE checkout), a hotfix task starts from the
- feature and its MR carries unrelated commits, which is hard to spot on a phone. Orca uses a
- per-repo base ref (usually `origin/main`) and a per-worktree "Branch from" picker.
-  - Add a per-repository default base ref in config (e.g. `origin/main`, fetched before the
-  worktree is created) and an optional "Branch from" field when creating a task (branch name
-  or commit). The resolved commit becomes the task's `base_commit`, so the diff (B) and
-  Resume (C) keep working unchanged.
-  - Decide when planning: what to do when the fetch fails (refuse with a clear error, or use
-  the local ref and say so).
-  - Related: with isolation `auto`, the first task of a repo runs in the main checkout itself.
-  Tasks can already pick `worktree`; consider a per-repository default isolation for repos
-  the user also edits in the IDE.
+- ~~**#R Choose the starting point of a task (added 2026-12-05).**~~ **Done 2026-12-05; the
+ real phone check on be-tix is pending.** A new worktree starts from `origin/master`
+ (`workspace.default_base_ref`), fetched first; if the fetch fails it uses the local ref and the
+ Inbox says so (`base_fetch`). "Branch from" (`branch_from`) takes a branch, an `origin/…` ref or a
+ commit. Default isolation is `worktree`, with a per-repository override (`workspace.repositories`).
 - **#J Annotate the diff and send it to the agent (added 2026-12-03).** Extends item B: add a
  note to a changed line or file in the task's Changes section, then send all notes as one
  prompt (`path:line — note`) through `SendInput` to the task's session. Orca has this on

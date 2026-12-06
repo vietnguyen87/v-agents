@@ -46,6 +46,16 @@ account can do anything you can. Treat tokens like SSH keys.
   exception, see Worktree lifecycle below. Signature display is off, so
   the repository's `gpg.program` never runs, and missing objects of a partial clone are not
   fetched (`GIT_NO_LAZY_FETCH`). Each git call has a 20 s timeout and a 64 MB output cap.
+- The fetch that refreshes a worktree's start point (`workspace.FetchRef`) reads the same
+  shared repository config an agent can write, so it overrides every setting that would run a
+  program: ssh is `ssh -o BatchMode=yes -o ConnectTimeout=10` whatever `core.sshCommand` says,
+  upload-pack is the stock `git-upload-pack` (not `remote.<name>.uploadpack`), only ssh, https
+  and local transports are allowed (`GIT_ALLOW_PROTOCOL`, which overrides even a repository's own
+  `protocol.<name>.allow`, so `git://` with `core.gitProxy`, `ext::` and other remote helpers cannot run),
+  `credential.helper` and `core.askPass` are blanked, and hooks, submodule fetches and automatic
+  maintenance are off. Consequence: an HTTPS remote that needs a password cannot be fetched;
+  the task starts from the local ref with a `base_fetch` warning. Tests in
+  `internal/workspace/startpoint_test.go` plant each of these settings and check nothing runs.
 - Untracked files are read through `os.Root`. A symlink is shown as its target text and is
   never followed, and a path replaced by a link between check and open is refused
   (`O_NOFOLLOW`; `O_NONBLOCK` so a FIFO cannot hang the request).

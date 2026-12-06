@@ -21,15 +21,15 @@ Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream n
 |---|---|---|
 | GET | `/api/v1/providers` | capabilities + availability for claude, codex (and mock if enabled) |
 | GET | `/api/v1/providers/{id}/capabilities` | |
-| GET | `/api/v1/repositories` | plus `allowed_roots` |
+| GET | `/api/v1/repositories` | plus `allowed_roots`, `default_isolation`, `default_base_ref`. Each repository has `isolation`: what a task in it gets when it does not choose (its `workspace.repositories` override, else `default_isolation`) |
 | POST | `/api/v1/repositories` | `{path, name?}` — must be a git repo inside an allowed root |
 
 ## Tasks
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/v1/tasks?active=1&archived=1&status=` | |
-| POST | `/api/v1/tasks` | `{title, description, provider, category, mode: interactive|headless, repository_id | working_dir, isolation: auto|worktree|none, start}` |
-| GET | `/api/v1/tasks/{id}` | task, live session, approvals, notifications, usage, events. The task's `base_commit` is the start of its diff: the working-tree HEAD at first launch (empty tree when the repo has no commits); resume keeps it; empty for tasks recorded before it existed |
+| POST | `/api/v1/tasks` | `{title, description, provider, category, mode: interactive|headless, repository_id | working_dir, isolation: auto|worktree|none, branch_from, start}`. `isolation` is optional: omitted, it is the repository's `workspace.repositories` override, else `workspace.default_isolation` (`worktree` by default; outside a git repository a `worktree` default becomes `auto`). `branch_from` is where a new worktree starts: a local branch, a remote-tracking ref (`origin/…`) or a commit. At most 200 characters, no spaces, no leading `-`. It needs `worktree` isolation (else `400`) and must resolve in the local repository when the task is created (else `400`); a remote-tracking ref is fetched at launch. Omitted, the start is `workspace.default_base_ref`. Returns `201` with the task, whose `base_ref` is the requested `branch_from` (`""` = default) |
+| GET | `/api/v1/tasks/{id}` | task, live session, approvals, notifications, usage, events. The task's `base_commit` is the start of its diff: the commit its worktree started at, or the working-tree HEAD at first launch when no worktree was made (empty tree when the repo has no commits); resume keeps it; empty for tasks recorded before it existed. `base_ref` is the start point requested with `branch_from` (see [Start point](#start-point)) |
 | GET | `/api/v1/tasks/{id}/diff` | what the task changed since its base: `{base, base_source: task_start|branch_start|head, isolated, files[{path, old_path, status, additions, deletions, binary, truncated}], truncated, note}`. Covers commits after base, uncommitted tracked changes and non-ignored untracked files; max 500 files. `status`: added, modified, deleted, renamed, copied, type_changed, untracked. `base_source` `branch_start` and `head` are the fallbacks for older tasks (see note). `410` working dir gone, `409` not a git repo |
 | GET | `/api/v1/tasks/{id}/diff?path=P` | `{path, patch, binary, truncated}` for one changed file; `404` when P is not in the file list (including non-local paths). Patch is redacted and cut at 256 KB on a line boundary; binary files have no patch |
 | POST | `/api/v1/tasks/{id}/start` | CREATED → RUNNING (or QUEUED when slots are full) |
@@ -70,6 +70,27 @@ Archive body: `{"remove_worktree": true, "loss_hash": "<loss_hash from GET …/w
   phones or the webhook. A worktree kept with `keep_worktree: true` adds no item.
 - `POST /worktree/remove` and archive are refused with `409` while another start, resume, archive or
   removal is changing the same task's worktree (`worktree is being changed`); retry shortly.
+
+### Start point
+A new worktree starts at a commit chosen when the task launches: `branch_from` if given, else
+`workspace.default_base_ref` (`origin/master`). The commit becomes the task's `base_commit`.
+
+| Case at launch | Result |
+|---|---|
+| Start point is a remote-tracking ref | fetched first: non-interactive, ssh in batch mode, 30 s at most; `<remote>/HEAD` is refused (name the branch) |
+| The fetch fails (no VPN, timeout, auth) | starts from the local ref; `worktree.warning` `base_fetch` |
+| Default ref missing in the repository | starts from the main checkout's HEAD; `worktree.warning` `base_ref_missing` |
+| `branch_from` no longer resolves | launch fails: task `FAILED`, reason `launch failed: …` |
+
+`worktree.warning` items are Inbox entries only; they send no phone or webhook alert, except
+`include_copy`. `detail` is redacted, at most 50 lines.
+
+| `worktree.warning` `kind` | Meaning |
+|---|---|
+| `include_copy` | some `.worktreeinclude` files were not copied into the new worktree (also sent as an alert) |
+| `base_fetch` | the start point could not be fetched; the local copy was used. `detail` gives the reason, the commit used and when the local ref last moved |
+| `base_ref_missing` | the default start point does not exist here; the worktree started from HEAD. `detail` says so |
+| `worktree_kept` | an archived task's worktree was kept (see [Worktree removal](#worktree-removal)) |
 
 ## Sessions (managed terminals)
 | Method | Path | Notes |

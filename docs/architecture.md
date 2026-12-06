@@ -49,11 +49,13 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 ## Agent execution
 
 1. `task.Manager.launchLocked` picks the working directory (creating a worktree when the
-   repository is busy, see [Worktree lifecycle](#worktree-lifecycle)), asks the provider for its
+   task's isolation is `worktree`, or `auto` and another active task uses the repository; see
+   [Worktree lifecycle](#worktree-lifecycle)), asks the provider for its
    command line, writes a private launch
    spec (argv, env with a per-task hook token) and starts
    `tmux new-session -d … -- hostd run-agent --spec FILE`. Arguments are passed as argv,
-   never through a shell. On the first launch it also records the working tree's HEAD as
+   never through a shell. On the first launch it also records the commit the work starts at
+   (the new worktree's HEAD, or the main checkout's HEAD when no worktree was made) as
    `base_commit`, the start of the task's diff.
 2. `run-agent` deletes the spec, runs the agent attached to the pane's PTY and records the
    exit code (`remain-on-exit` keeps the last screen). The pane's raw bytes are also
@@ -83,12 +85,34 @@ agents running; reconnecting replays missed events from the client's cursor.
 ## Worktree lifecycle
 
 **Launch** (a task that needs isolation, first launch):
-1. `workspace.CreateWorktree` runs `git worktree add -b agent/<id8> <worktree_root>/<repo>-<id8> HEAD`.
-2. `worktree_path`, `branch` and `working_dir` are saved at once, before the agent starts, so a
+1. **Start point** (`task.Manager.startPoint`): the task's `base_ref` (its "Branch from"), else
+   `workspace.default_base_ref` (`origin/master`). A remote-tracking ref is fetched first
+   (`workspace.FetchRef`) with the explicit refspec `+refs/heads/<b>:refs/remotes/<remote>/<b>` (so a
+   narrow `remote.<name>.fetch` cannot leave it stale) and resolved by that full name (a local branch
+   called `origin/master` cannot stand in for it); `<remote>/HEAD` is refused. No terminal prompt,
+   `ssh -o BatchMode=yes -o ConnectTimeout=10` in place of any repository `core.sshCommand`, the stock
+   upload-pack, only ssh/https/local transports (`GIT_ALLOW_PROTOCOL`), no credential helper or askpass, `--no-tags`, no
+   submodules or auto maintenance, hooks disabled (`core.hooksPath` is `/dev/null`), at most 30 s
+   (see [security](security.md)). Then:
+   - fetch fails → the local ref is used, with a `worktree.warning` `base_fetch` (reason, commit used,
+     when the ref last moved). No retry;
+   - default ref missing in the repository → HEAD of the main checkout, with `base_ref_missing`;
+   - a "Branch from" that no longer resolves → the launch fails (task FAILED). Refused at creation if
+     it did not resolve then.
+
+   The fetch runs while the task manager's mutex is held (`launchLocked` under `Start` or `Resume`).
+   This is bounded (30 s, then the same 2-minute cap `worktree add` already had) but it delays other
+   task actions meanwhile: a known trade-off.
+2. `workspace.CreateWorktree` runs `git worktree add -b agent/<id8> <worktree_root>/<repo>-<id8> <start>`,
+   where `<start>` is the commit from step 1 (`HEAD` when there is none).
+3. `worktree_path`, `branch` and `working_dir` are saved at once, before the agent starts, so a
    later launch failure cannot lose track of the branch.
-3. `workspace.CopyIncluded` copies the main checkout's `.worktreeinclude` files (see
+4. `workspace.CopyIncluded` copies the main checkout's `.worktreeinclude` files (see
    [install](install.md#local-files-in-worktrees)). A problem becomes one `worktree.warning`;
    the launch goes on.
+
+The commit from step 1 becomes the task's `base_commit`, so the diff, archive and removal checks
+work the same whatever the start point. Resume reuses the worktree and its base.
 
 **Archive and removal** (`task.Manager.Archive`, `RemoveWorktree`):
 1. A still-open agent session of the task is closed and waited for (up to 5 s), so the agent
