@@ -62,6 +62,10 @@ func Run(path, exe, version string, web fs.FS) error {
 	add("move", err, d)
 	d, err = stepAct(sb, taskID)
 	add("act", err, d)
+	d, err = stepApprovalReview(sb)
+	add("approval_review", err, d)
+	d, err = stepHostCheck(sb)
+	add("host_check", err, d)
 	d, err = stepCommands(sb, taskID)
 	add("commands", err, d)
 	d, err = stepEvents(sb, taskID)
@@ -80,6 +84,8 @@ func Run(path, exe, version string, web fs.FS) error {
 	add("start_point", err, d)
 	d, err = stepConcurrencyRecovery(sb)
 	add("concurrency_recovery", err, d)
+	d, err = stepLockout(sb) // last API step: it leaves this address locked for bad tokens
+	add("lockout", err, d)
 	d, err = stepHUD(sb)
 	add("hud", err, d)
 

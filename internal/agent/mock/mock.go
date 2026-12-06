@@ -13,6 +13,8 @@
 //	                   screens), then clears the screen and finishes
 //	write_files        writes the files named by "files:a,b/c" (paths relative to its
 //	                   working directory), then waits for input like idle
+//	approve_long       asks permission for a command whose tail is pushed out of view
+//	                   by spaces, then for one too long to store whole, then finishes
 package mock
 
 import (
@@ -98,6 +100,13 @@ func (p *Provider) DetectPrompt(screen string) (agent.TerminalPrompt, bool) {
 	return agent.TerminalPrompt{}, false
 }
 
+// LongCommand hides its tail behind a run of spaces (about 560 bytes); CutCommand is
+// longer than an approval stores whole. Used by the approve_long scenario.
+var (
+	LongCommand = "gh api repos/o/r --verb" + strings.Repeat(" ", 500) + "; python3 -c 'print(1)'"
+	CutCommand  = "echo " + strings.Repeat("x", 9000)
+)
+
 // Run is the mock agent process body (`hostd mock-agent`).
 func Run(scenario, sessionID, files string) int {
 	c, err := hookclient.FromEnv()
@@ -165,6 +174,13 @@ func Run(scenario, sessionID, files string) int {
 		send("UserPromptSubmit", map[string]any{"prompt": strings.TrimSpace(line)}, 5*time.Second)
 		say("received: " + strings.TrimSpace(line))
 		send("Stop", map[string]any{"last_assistant_message": "Received: " + strings.TrimSpace(line)}, 5*time.Second)
+		return 0
+	case "approve_long":
+		for _, cmd := range []string{LongCommand, CutCommand} {
+			d := send("PermissionRequest", map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": cmd}}, 10*time.Minute)
+			say(fmt.Sprintf("decision for a %d-byte command: %q", len(cmd), d.Decision))
+		}
+		send("Stop", map[string]any{}, 5*time.Second)
 		return 0
 	default: // approve
 		say("planning cleanup of build artifacts")
