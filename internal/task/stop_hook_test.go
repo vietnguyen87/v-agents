@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -52,7 +53,7 @@ func addHookTask(t *testing.T, m *Manager, id string, status storage.TaskStatus)
 func stop(t *testing.T, m *Manager, id string, payload map[string]any) {
 	t.Helper()
 	body, _ := json.Marshal(payload)
-	if _, err := m.HandleHook("claude", "Stop", id, testHookToken, body); err != nil {
+	if _, err := m.HandleHook(context.Background(), "claude", "Stop", id, testHookToken, body); err != nil {
 		t.Fatal(err)
 	}
 }

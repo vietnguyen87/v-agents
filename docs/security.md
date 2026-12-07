@@ -109,6 +109,10 @@ account can do anything you can. Treat tokens like SSH keys.
 - Phone approvals use Claude's PermissionRequest hook. A decision is delivered only if the
   request is pending, unexpired, matches its task, and the hook is still waiting; otherwise it
   is refused and Claude's own terminal prompt remains. Approvals are never simulated.
+- Agent questions (`AskUserQuestion`) are answered, never approved: Approve alone is refused,
+  and an answer must cover every question by its exact text (≤ 2,000 characters each). The
+  questions sent back to Claude come from the live hook payload, not the stored copy. A
+  `questions` field never replaces a command, path or URL as the reviewed target.
 - The phone shows the whole target before it can be approved: the command for Bash, the file
   path for Write/Edit, the URL for WebFetch (other tools: their input as JSON). File contents
   and other arguments of Write/Edit are not shown. hostd stores the tool input and its target

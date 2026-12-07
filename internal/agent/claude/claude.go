@@ -3,8 +3,9 @@
 // (SessionStart, UserPromptSubmit, Notification, PermissionRequest, Stop, SessionEnd)
 // that report structured events to the daemon, and stream-json output in headless
 // mode. Claude Code's permission system stays in charge: a PermissionRequest hook
-// may answer allow/deny on the user's behalf, and when it gives no answer Claude
-// shows its normal prompt in the terminal.
+// may answer allow/deny on the user's behalf (and answer AskUserQuestion with an
+// updated input), while Claude shows its normal prompt in the terminal at the same
+// time. Whichever side answers first wins; a later hook answer is ignored.
 package claude
 
 import (
@@ -38,7 +39,7 @@ func (p *Provider) Capabilities() agent.Capabilities {
 		UsageCost:            true,
 		Notes: []string{
 			"Structured events come from Claude Code hooks registered per task with --settings.",
-			"Approvals use the PermissionRequest hook; with no phone answer before the timeout, Claude's own prompt appears in the terminal.",
+			"Approvals and questions use the PermissionRequest hook; Claude's own prompt stays answerable in the terminal meanwhile, and the first answer wins.",
 			"Token usage is read from the session transcript; cost is only reported by headless (stream-json) runs.",
 		},
 	}

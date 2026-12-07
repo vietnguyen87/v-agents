@@ -15,6 +15,8 @@
 //	                   working directory), then waits for input like idle
 //	approve_long       asks permission for a command whose tail is pushed out of view
 //	                   by spaces, then for one too long to store whole, then finishes
+//	question           asks Claude-style AskUserQuestion questions (Questions), prints the
+//	                   answers it receives, then finishes
 package mock
 
 import (
@@ -88,6 +90,17 @@ func (p *Provider) Usage(agent.UsageSource) (*agent.Usage, error) { return nil, 
 
 // IdleQuestion is the final reply the "idle" scenario reports when its first turn ends.
 const IdleQuestion = "The analysis is done.\nShould I continue with the cleanup?"
+
+// Questions is the AskUserQuestion input of the "question" scenario: one single-select and
+// one multi-select question, shaped like Claude Code's.
+func Questions() map[string]any {
+	return map[string]any{"questions": []any{
+		map[string]any{"question": "Which database should the task use?", "header": "Database", "multiSelect": false,
+			"options": []any{map[string]any{"label": "SQLite", "description": "Single file"}, map[string]any{"label": "Postgres", "description": "Server"}}},
+		map[string]any{"question": "Which checks should run?", "header": "Checks", "multiSelect": true,
+			"options": []any{map[string]any{"label": "Unit", "description": "go test"}, map[string]any{"label": "Lint", "description": "go vet"}}},
+	}}
+}
 
 // startupMarker is the text of the mock's startup prompt (scenario "startup").
 const startupMarker = "Startup check: press Enter to continue"
@@ -179,6 +192,18 @@ func Run(scenario, sessionID, files string) int {
 		for _, cmd := range []string{LongCommand, CutCommand} {
 			d := send("PermissionRequest", map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": cmd}}, 10*time.Minute)
 			say(fmt.Sprintf("decision for a %d-byte command: %q", len(cmd), d.Decision))
+		}
+		send("Stop", map[string]any{}, 5*time.Second)
+		return 0
+	case "question":
+		d := send("PermissionRequest", map[string]any{"tool_name": "AskUserQuestion", "tool_input": Questions()}, 10*time.Minute)
+		if d.Decision != "allow" || d.UpdatedInput == nil {
+			say(fmt.Sprintf("no answer received (decision %q)", d.Decision))
+		} else {
+			raw, _ := json.Marshal(d.UpdatedInput["answers"])
+			say("answers received: " + string(raw))
+			// Like Claude: the tool ran with the answers added to its input.
+			send("PostToolUse", map[string]any{"tool_name": "AskUserQuestion", "tool_input": d.UpdatedInput}, 5*time.Second)
 		}
 		send("Stop", map[string]any{}, 5*time.Second)
 		return 0

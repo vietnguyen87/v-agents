@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -529,6 +530,27 @@ func (s *Server) decide(c *gin.Context, approve bool) {
 	c.JSON(http.StatusOK, rec)
 }
 
+// answer delivers the user's answers to an agent question (Claude's AskUserQuestion),
+// keyed by question text.
+func (s *Server) answer(c *gin.Context) {
+	var req struct {
+		TaskID  string            `json:"task_id"`
+		Answers map[string]string `json:"answers"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, err)
+		return
+	}
+	rec, err := s.d.Approvals.Answer(c.Param("id"), req.TaskID, req.Answers)
+	if err != nil {
+		s.d.Audit.Record(actor(c), "approval.answer.refused", c.Param("id"), err.Error())
+		fail(c, err)
+		return
+	}
+	s.d.Audit.Record(actor(c), "approval.answer", rec.ID, approval.Describe(rec))
+	c.JSON(http.StatusOK, rec)
+}
+
 func (s *Server) approve(c *gin.Context) { s.decide(c, true) }
 func (s *Server) reject(c *gin.Context)  { s.decide(c, false) }
 
@@ -600,7 +622,10 @@ func (s *Server) hook(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	d, err := s.d.Tasks.HandleHook(c.Param("provider"), c.Param("event"), c.Query("task_id"), c.GetHeader("X-Hook-Token"), body)
+	d, err := s.d.Tasks.HandleHook(c.Request.Context(), c.Param("provider"), c.Param("event"), c.Query("task_id"), c.GetHeader("X-Hook-Token"), body)
+	if errors.Is(err, context.Canceled) {
+		return // the hook process went away while waiting; nobody reads a reply
+	}
 	if err != nil {
 		s.d.Log.Warn("hook rejected", "provider", c.Param("provider"), "event", c.Param("event"), "err", err)
 		fail(c, err)

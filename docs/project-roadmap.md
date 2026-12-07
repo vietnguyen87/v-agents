@@ -148,7 +148,7 @@ of the agent's latest response); D, E and I are built and tested together.
  Existing items were not backfilled. Checked on the iPhone: opening a Codex task from Work
  took the count from 6 to 4 (its two items read together).
 
-- **#V Agent questions as buttons (added 2026-12-06).** When Claude asks the user to choose
+- **#V Agent questions as buttons (added 2026-12-06).** **Built 2026-12-06; deploy and phone check pending.** When Claude asks the user to choose
  (`AskUserQuestion`), the interactive session shows a menu that today can only be answered
  with the arrow keys and Enter in the Terminal tab, the same kind of screen where a wrong
  Enter caused item H. Send the question and its options to the Inbox (and the alert) and
@@ -176,6 +176,13 @@ of the agent's latest response); D, E and I are built and tested together.
   for questions, both phone and terminal answers end `answered` (user decision 2026-12-06),
   ~1–1.5 days. Details:
   [spike report](../plans/reports/spike-261206-2227-agent-questions-as-buttons-report.md).
+  - Built (2026-12-06, [plan](../plans/261206-2255-agent-questions-as-buttons/plan.md)): a question
+  card inline in the Inbox and in the task sheet (select + Send, multi-select, own text),
+  `POST /api/v1/approvals/{id}/answer`, and plain Approve refused for questions. Any approval answered in
+  the agent's terminal prompt now closes as `answered` right away (`PostToolUse`, or the hook
+  going away after No/Esc) instead of staying open until the timeout. Checked with the self-test
+  step `question` and with real Claude Code 2.1.334 against a mock API in a sandbox hostd.
+  - Still to do: deploy to launchd and answer one real question on the phone.
 - **#W "Always allow" for the rest of a task (added 2026-12-06; parked until usage shows the
  need, user decision 2026-12-06).** Each
  approval today is one decision, so a task that runs `npm test` ten times asks ten times.
@@ -529,7 +536,7 @@ with "No such file or directory" (seen in Codex logs on 2026-12-01).
 ## Suggested order
 
 Web Push (T, done 2026-12-05) → Q (done 2026-12-05) → U (done 2026-12-05) → R (done 2026-12-05)
-→ V (spike done 2026-12-06) → J → A → rest of G → 4 → F → N + L → spike for 2. Do W, S, O, P, M and 9 only
+→ V (built 2026-12-06, deploy pending) → J → A → rest of G → 4 → F → N + L → spike for 2. Do W, S, O, P, M and 9 only
 when the need shows up (W has a measurable trigger; O, M and 9 need GitLab or Jira in the app).
 X is small, depends on nothing and its questions are answered, so it can fill any free slot.
 

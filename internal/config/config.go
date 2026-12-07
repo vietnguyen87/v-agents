@@ -371,6 +371,11 @@ func (c Config) Validate() error {
 	if c.Approvals.TimeoutSeconds < 5 {
 		return errors.New("approvals.timeout_seconds must be at least 5")
 	}
+	// The hook process (hostd hook) waits up to 2 hours for the daemon; a longer window would
+	// let it give up first, which the daemon reads as the agent having stopped waiting.
+	if c.Approvals.TimeoutSeconds > 7000 {
+		return errors.New("approvals.timeout_seconds must be at most 7000")
+	}
 	return nil
 }
 

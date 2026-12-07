@@ -57,6 +57,8 @@ func TestRemoteExposureRules(t *testing.T) {
 		{"isolation unknown", "workspace: {default_isolation: always}", "default_isolation"},
 		{"repo isolation", "workspace: {repositories: {be-tix: {isolation: auto}}}", ""},
 		{"repo isolation unknown", "workspace: {repositories: {be-tix: {isolation: sometimes}}}", "repositories.be-tix.isolation"},
+		{"approval window within the hook wait", "approvals: {timeout_seconds: 7000}", ""},
+		{"approval window longer than the hook wait", "approvals: {timeout_seconds: 7201}", "at most 7000"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

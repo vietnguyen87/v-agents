@@ -2,6 +2,7 @@ package api
 
 import (
 	"personal-ai-workspace/internal/agent"
+	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/storage"
@@ -18,6 +19,9 @@ type inboxItem struct {
 	// InboxFit: an open approval whose whole request fits the one-line quick Approve.
 	InboxFit bool     `json:"inbox_fit,omitempty"`
 	Task     *taskRef `json:"task,omitempty"`
+	// Questions of an open agent question (Claude's AskUserQuestion), answered in the Inbox.
+	// Absent when the stored input was cut: then it is answered in the terminal.
+	Questions []approval.Question `json:"questions,omitempty"`
 }
 
 // taskRef is the part of the item's task the Inbox shows: its state and where it runs.
@@ -61,6 +65,9 @@ func inboxItems(ns []storage.Notification, approvals map[string]storage.Approval
 				it.Outcome = outcomeClosed
 			case a.Status == storage.ApprovalPending:
 				it.Open, it.InboxFit = true, a.InboxFit
+				if a.Action == approval.AskUserQuestion && !a.InputCut {
+					it.Questions, _ = approval.Questions(a.ToolInput)
+				}
 			default:
 				it.Outcome = string(a.Status)
 			}

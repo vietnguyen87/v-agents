@@ -26,6 +26,9 @@ type Decision struct {
 	Decision   string `json:"decision"` // "allow", "deny", or "" (no answer: fall back to the terminal prompt)
 	Message    string `json:"message"`
 	ApprovalID string `json:"approval_id"`
+	// UpdatedInput replaces the tool's input on "allow". Claude's AskUserQuestion needs it:
+	// the original questions plus the chosen answers. Never set for other tools.
+	UpdatedInput map[string]any `json:"updated_input,omitempty"`
 }
 
 // Client posts hook payloads to the daemon.
@@ -83,6 +86,9 @@ func PermissionOutput(d Decision) []byte {
 	switch d.Decision {
 	case "allow":
 		decision = map[string]any{"behavior": "allow"}
+		if d.UpdatedInput != nil {
+			decision["updatedInput"] = d.UpdatedInput
+		}
 	case "deny":
 		msg := d.Message
 		if msg == "" {

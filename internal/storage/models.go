@@ -141,6 +141,9 @@ const (
 	ApprovalRejected  ApprovalStatus = "rejected"
 	ApprovalExpired   ApprovalStatus = "expired"
 	ApprovalCancelled ApprovalStatus = "cancelled"
+	// ApprovalAnswered: an agent question answered from the phone, or any request the user
+	// answered in the agent's own terminal prompt before the phone did.
+	ApprovalAnswered ApprovalStatus = "answered"
 )
 
 type ApprovalRequest struct {

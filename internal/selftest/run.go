@@ -64,6 +64,8 @@ func Run(path, exe, version string, web fs.FS) error {
 	add("act", err, d)
 	d, err = stepApprovalReview(sb)
 	add("approval_review", err, d)
+	d, err = stepQuestion(sb)
+	add("question", err, d)
 	d, err = stepHostCheck(sb)
 	add("host_check", err, d)
 	d, err = stepCommands(sb, taskID)

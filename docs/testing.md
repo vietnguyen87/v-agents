@@ -29,18 +29,19 @@ over HTTP/WebSocket:
 2. **move** — task CREATED → RUNNING → WAITING_FOR_APPROVAL in a live tmux session
 3. **act** — approve → agent receives it and exits 0 → COMPLETED; mismatched and duplicate approvals → 409
 4. **approval_review** — mock scenario `approve_long`: a ~550-byte command whose tail is pushed out of view by spaces is stored whole, risk high, `inbox_fit` false; then a 9,000-byte command is marked `input_cut`, approve → 409, reject is delivered → COMPLETED
-5. **host_check** — `Host: rebind.evil.example` → 421 on `/health`; `localhost` and `127.0.0.1` → 200
-6. **commands** — Vietnamese and English parsing, invalid parameter → 422, write command asks for confirmation, forged confirmation → 412
-7. **events** — WebSocket replay from 0 is ordered; reconnect from the cursor gets only new events; notifications persisted
-8. **startup_prompt** — a startup screen with no hook → WAITING_FOR_APPROVAL + Inbox item (Open terminal only); Enter clears it → RUNNING → COMPLETED
-9. **restart_and_done** — no provider session id before the first hook; resume after a cancel at the startup screen starts a new session; WAITING_FOR_INPUT → Mark done → COMPLETED, again → 409
-10. **reply** — the Inbox item of a task waiting for input carries the agent's last reply; a quick reply reaches the agent; a reply once the task moved on is refused
-11. **diff** — a task records `base_commit` at launch; the diff lists a modified tracked file and a new untracked file, marks the task not isolated with a note; a file patch is redacted; an unlisted path → 404
-12. **worktree_lifecycle** — the sandbox repo ignores `.env` and `plans/` through `core.excludesFile`, and `.worktreeinclude` lists `.env`. A worktree task gets `.env`; a clean archive removes the worktree and its empty branch; a task that writes `plans/r.md` keeps its worktree on archive, with a `worktree.warning` Inbox item naming `plans/`; a stale `loss_hash` → 409; the confirmed hash → removed; resume recreates the worktree at the same path with `.env`; an untracked file is a blocker: removal → 409, archive keeps it
-13. **start_point** — the sandbox repo has a bare `origin`; the main checkout sits on `feat/local` with a commit of its own while `origin/master` has moved on. A task with default settings gets a worktree that starts at the freshly fetched `origin/master`, its diff lacks the feature commit, and it has no warning; "Branch from" `feat/local` starts at the feature commit; `branch_from` starting with `-` → 400; with the remote URL made unreachable the task still starts from the local `origin/master` and gets one `worktree.warning` naming the fetch failure and that commit
-14. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
-15. **lockout** — 13 bad tokens from the sandbox address → bad tokens get 429; the valid token still → 200 (runs last among the API steps)
-16. **hud** — host status/resources served; Work tab rendered
+5. **question** — mock scenario `question` (Claude-style `AskUserQuestion`, one single- and one multi-select question): plain approve → 409, an answer missing a question → 400, a full answer reaches the agent as its updated input (multi-select joined with `, `) → COMPLETED, request `answered`
+6. **host_check** — `Host: rebind.evil.example` → 421 on `/health`; `localhost` and `127.0.0.1` → 200
+7. **commands** — Vietnamese and English parsing, invalid parameter → 422, write command asks for confirmation, forged confirmation → 412
+8. **events** — WebSocket replay from 0 is ordered; reconnect from the cursor gets only new events; notifications persisted
+9. **startup_prompt** — a startup screen with no hook → WAITING_FOR_APPROVAL + Inbox item (Open terminal only); Enter clears it → RUNNING → COMPLETED
+10. **restart_and_done** — no provider session id before the first hook; resume after a cancel at the startup screen starts a new session; WAITING_FOR_INPUT → Mark done → COMPLETED, again → 409
+11. **reply** — the Inbox item of a task waiting for input carries the agent's last reply; a quick reply reaches the agent; a reply once the task moved on is refused
+12. **diff** — a task records `base_commit` at launch; the diff lists a modified tracked file and a new untracked file, marks the task not isolated with a note; a file patch is redacted; an unlisted path → 404
+13. **worktree_lifecycle** — the sandbox repo ignores `.env` and `plans/` through `core.excludesFile`, and `.worktreeinclude` lists `.env`. A worktree task gets `.env`; a clean archive removes the worktree and its empty branch; a task that writes `plans/r.md` keeps its worktree on archive, with a `worktree.warning` Inbox item naming `plans/`; a stale `loss_hash` → 409; the confirmed hash → removed; resume recreates the worktree at the same path with `.env`; an untracked file is a blocker: removal → 409, archive keeps it
+14. **start_point** — the sandbox repo has a bare `origin`; the main checkout sits on `feat/local` with a commit of its own while `origin/master` has moved on. A task with default settings gets a worktree that starts at the freshly fetched `origin/master`, its diff lacks the feature commit, and it has no warning; "Branch from" `feat/local` starts at the feature commit; `branch_from` starting with `-` → 400; with the remote URL made unreachable the task still starts from the local `origin/master` and gets one `worktree.warning` naming the fetch failure and that commit
+15. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
+16. **lockout** — 13 bad tokens from the sandbox address → bad tokens get 429; the valid token still → 200 (runs last among the API steps)
+17. **hud** — host status/resources served; Work tab rendered
 
 The sandbox repository has a bare `origin` (`initRepoWithOrigin`). Tasks made by the older steps
 (`CreateTaskFor`) ask for isolation `auto` explicitly, so they do not depend on the new default

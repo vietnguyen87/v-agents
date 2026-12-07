@@ -143,3 +143,57 @@ func TestListNotificationsAttachesState(t *testing.T) {
 		t.Errorf("older question in an unread-only list: open=%v outcome=%q", it.Open, it.Outcome)
 	}
 }
+
+// TestInboxCarriesOpenQuestion checks that an open agent question comes with its questions,
+// so the Inbox can answer it in place, and that an answered one closes as "answered".
+func TestInboxCarriesOpenQuestion(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	approvals := approval.NewManager(db, time.Minute)
+	tasks := task.NewManager(db, event.NewBus(db, log), nil, nil, nil, approvals,
+		usage.NewTracker(db), security.NewAuditor(db, log), log, task.Options{})
+	now := time.Now().UTC()
+	db.Create(&storage.Task{ID: "q", Title: "q", Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
+		Status: storage.StatusWaitingForApproval, CreatedAt: now, UpdatedAt: now, LastActivityAt: now})
+	input := `{"questions":[{"question":"Which database?","header":"DB","options":[{"label":"SQLite","description":"file"}],"multiSelect":false}]}`
+	for _, a := range []storage.ApprovalRequest{
+		{ID: "open", Status: storage.ApprovalPending, ToolInput: input},
+		{ID: "cut", Status: storage.ApprovalPending, ToolInput: input[:40] + "…", InputCut: true},
+		{ID: "done", Status: storage.ApprovalAnswered, ToolInput: input},
+	} {
+		a.TaskID, a.Action, a.CreatedAt, a.ExpiresAt = "q", approval.AskUserQuestion, now, now.Add(time.Minute)
+		db.Create(&a)
+	}
+	for i, appr := range []string{"open", "cut", "done"} {
+		db.Create(&storage.Notification{ID: appr, EventSeq: int64(i + 1), EventID: appr, Type: event.AgentPermission,
+			Severity: "warning", TaskID: "q", ApprovalID: appr, Message: "q", Actions: "[]", CreatedAt: now})
+	}
+	s := &Server{d: Deps{Tasks: tasks, Approvals: approvals, Inbox: notification.NewInbox(db), Log: log}}
+	r := gin.New()
+	r.GET("/notifications", s.listNotifications)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/notifications", nil))
+	var resp struct {
+		Notifications []inboxItem `json:"notifications"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]inboxItem{}
+	for _, it := range resp.Notifications {
+		got[it.ApprovalID] = it
+	}
+	if qs := got["open"].Questions; len(qs) != 1 || qs[0].Question != "Which database?" || qs[0].Options[0].Label != "SQLite" {
+		t.Errorf("open question = %+v", qs)
+	}
+	if it := got["cut"]; !it.Open || it.Questions != nil {
+		t.Errorf("cut question: open=%v questions=%v, want open without questions", it.Open, it.Questions)
+	}
+	if it := got["done"]; it.Open || it.Outcome != "answered" || it.Questions != nil {
+		t.Errorf("answered question: open=%v outcome=%q questions=%v", it.Open, it.Outcome, it.Questions)
+	}
+}

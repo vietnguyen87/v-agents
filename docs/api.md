@@ -108,10 +108,15 @@ A new worktree starts at a commit chosen when the task launches: `branch_from` i
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/v1/events?since=SEQ&task_id=&session_id=&type=a,b` | ascending seq |
-| GET | `/api/v1/notifications?unread=1&type=&severity=&task_id=&since=` | newest first, plus `unread` count. `detail` is the agent's last reply for waiting-for-input items (redacted, at most 4,000 characters); `""` for other and older items. Each item also carries its current state: `open` (still needs the user: a pending approval, the newest approval item of a task waiting for approval, or the newest question of an interactive task waiting for input), `outcome` (only on such an item once it no longer needs the user: `approved`, `rejected`, `expired`, `cancelled`, `answered`, `replied`, `task_completed`, `task_cancelled`, `task_failed`, or `closed` when the request or task is gone), `inbox_fit` (open approvals whose whole request fits the one-line quick Approve) and `task` (`status`, `mode`, `repository_id`, `repo_path`, `working_dir`; absent when the task is gone) |
+| GET | `/api/v1/notifications?unread=1&type=&severity=&task_id=&since=` | newest first, plus `unread` count. `detail` is the agent's last reply for waiting-for-input items (redacted, at most 4,000 characters); `""` for other and older items. Each item also carries its current state: `open` (still needs the user: a pending approval, the newest approval item of a task waiting for approval, or the newest question of an interactive task waiting for input), `outcome` (only on such an item once it no longer needs the user: `approved`, `rejected`, `expired`, `cancelled`, `answered`, `replied`, `task_completed`, `task_cancelled`, `task_failed`, or `closed` when the request or task is gone), `inbox_fit` (open approvals whose whole request fits the one-line quick Approve), `questions` (open agent questions only: Claude's `AskUserQuestion` questions `[{question, header, options:[{label, description}], multiSelect}]`, answered in place; absent when the request was stored cut) and `task` (`status`, `mode`, `repository_id`, `repo_path`, `working_dir`; absent when the task is gone) |
 | POST | `/api/v1/notifications/{id}/read` · `/api/v1/notifications/read-all?task_id=` | read-all returns `{marked}`; with `task_id` only that task's items (the web app sends it when a task is opened). `agent.started` items are stored already read |
 | GET | `/api/v1/approvals?status=pending&task_id=` | newest first. Each approval: `target` (command, path or URL, up to 8,000 bytes), `target_shown` (the same with hidden characters as markers like `⟨TAB⟩`, `⟨U+202E⟩`), `tool_input` (JSON, up to 8,000 bytes), `input_cut` (target was longer than 8,000 bytes and stored cut), `inbox_fit` (whole target fits a one-line Inbox quick approve: one line, ≤ 120 characters, nothing hidden, not cut), `risk_level` |
-| POST | `/api/v1/approvals/{id}/approve` · `/reject` | body `{task_id, note?}`; task_id must match. Approve answers `409` when `input_cut` ("too long to review on the phone"); reject is allowed |
+| POST | `/api/v1/approvals/{id}/approve` · `/reject` | body `{task_id, note?}`; task_id must match. Approve answers `409` when `input_cut` ("too long to review on the phone") and for an agent question (`action` `AskUserQuestion`: answer it instead); reject is allowed |
+| POST | `/api/v1/approvals/{id}/answer` | agent questions only. Body `{task_id, answers: {"<question text>": "<answer>"}}`: exactly one non-empty answer (≤ 2,000 characters) per question, keyed by its exact text; an option label, labels joined with `", "` for multi-select, or the user's own text. Wrong or missing answers → `400`; cut input → `409`; expired → `410`. The request ends `answered` |
+
+Approval `status`: `pending`, `approved`, `rejected`, `expired`, `cancelled`, or `answered`: an agent question
+answered from the phone, or any request the user answered in the agent's own terminal prompt first
+(the next `PostToolUse` of the same tool and target, or the hook going away while it waited).
 
 ## Web Push (phone alerts)
 Every route needs a bearer token. The endpoint of a push subscription is a secret, so it travels
@@ -157,7 +162,8 @@ Subscribe body:
 ## Agent hooks (internal)
 `POST /api/v1/hooks/{provider}/{event}?task_id=` — loopback peers only, header
 `X-Hook-Token` must match the task. For `PermissionRequest` the call blocks until a
-decision or expiry and returns `{decision: "allow"|"deny"|"", message, approval_id}`.
+decision or expiry and returns `{decision: "allow"|"deny"|"", message, approval_id, updated_input?}`;
+`updated_input` (the questions plus the answers) comes only with an answered agent question.
 
 ## WebSocket
 `GET /api/v1/events/stream` (upgrade). JSON text frames:

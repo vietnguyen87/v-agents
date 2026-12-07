@@ -150,8 +150,20 @@ drivers blanked, `GIT_NO_LAZY_FETCH=1`, 64 MB output cap. Reads time out after 2
 approval window) → task WAITING_FOR_APPROVAL → `agent.permission_requested` event and an
 Inbox entry with Approve/Reject. A decision is accepted only if the request is pending,
 not expired, matches the task, and a hook is still waiting; it is then returned to Claude
-as `{"behavior":"allow"|"deny"}`. With no answer in time, the hook returns nothing and
-Claude shows its own prompt in the terminal; the Inbox entry then offers "Open terminal".
+as `{"behavior":"allow"|"deny"}`. Claude shows its own prompt in the terminal **while** the
+hook waits, and the first answer wins. With no answer in time, the hook returns nothing and
+the terminal prompt stays; the Inbox entry then offers "Open terminal".
+
+An agent question (Claude's `AskUserQuestion`) arrives the same way but is answered, not
+approved: the phone shows a question card (Inbox and task sheet), `POST …/answer` checks one
+answer per question, and the hook returns `allow` with `updatedInput {questions, answers}`
+(questions from the live hook payload). A plain Approve of a question is refused, since
+Claude ignores an `allow` without answers.
+
+An answer given in the terminal first closes the request as `answered`: a `PostToolUse` with
+the same tool and target releases the waiting hook with no output, and a hook that goes away
+while waiting (Claude kills it after No or Esc) closes it through the request context; an
+interactive task then waits for input.
 Codex uses the same PermissionRequest path in interactive sessions only; `codex exec` never asks
 for approval.
 
