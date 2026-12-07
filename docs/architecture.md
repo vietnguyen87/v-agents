@@ -221,6 +221,11 @@ are dropped from the stored text. A command not on this list is not recorded at 
 - Gate result: no rollout item can be matched to the hook that triggered the read (spike report
   `plans/261207-1609-observed-check-results/reports/spike-261207-1700-check-run-gate-report.md`). Codex rows
   never get a fingerprint, so their `stale` is always `null`.
+- Best effort: Codex does not write a `CommandExecution` item for every command it runs. On 2026-12-07,
+  3 of 27 single-command `exec` calls in local rollouts (05–07 Dec) had no item, so those commands do not
+  appear in Checks. The `exec` tool call and its output also carry the command and exit code, but reading
+  them would mean parsing a second internal format and de-duplicating against items written later, so it
+  is not done unless the gap proves to matter in practice.
 
 **Fingerprint** (`internal/workspace/fingerprint.go`)
 - A Claude run gets a fingerprint taken when its hook arrives, if the work tree is known. The Claude reader
@@ -351,5 +356,6 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
 - Codex hooks run only after the one-time "Hooks need review" trust (see
   [install.md](install.md#codex-cli-optional)); until then the startup-screen check above is
   what alerts you. Headless `codex exec` skips untrusted hooks silently.
-- Check results are what the agent reported. Only the built-in commands are recorded, and Codex results
-  never carry staleness (`stale` is `null`).
+- Check results are what the agent reported. Only the built-in commands are recorded. Codex results are
+  best effort: they never carry staleness (`stale` is `null`), and about one Codex command in nine has no
+  rollout item and is missing (see [Check results](#check-results)).
