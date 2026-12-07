@@ -105,6 +105,7 @@ func NewRouter(d Deps) http.Handler {
 	v1.POST("/tasks", s.createTask)
 	v1.GET("/tasks/:id", s.getTask)
 	v1.GET("/tasks/:id/diff", s.taskDiff)
+	v1.GET("/tasks/:id/checks", s.taskChecks)
 	v1.POST("/tasks/:id/start", s.startTask)
 	v1.POST("/tasks/:id/cancel", s.cancelTask)
 	v1.POST("/tasks/:id/complete", s.completeTask)
@@ -128,6 +129,7 @@ func NewRouter(d Deps) http.Handler {
 	v1.GET("/approvals", s.listApprovals)
 	v1.POST("/approvals/:id/approve", s.approve)
 	v1.POST("/approvals/:id/reject", s.reject)
+	v1.POST("/approvals/:id/answer", s.answer)
 
 	v1.GET("/commands", s.listCommands)
 	v1.POST("/commands/parse", s.parseCommand)
@@ -316,6 +318,7 @@ func fail(c *gin.Context, err error) {
 	case errors.Is(err, task.ErrNotFound), errors.Is(err, approval.ErrNotFound), errors.Is(err, workspace.ErrNotInChanges):
 		code = http.StatusNotFound
 	case errors.Is(err, task.ErrInvalidState), errors.Is(err, approval.ErrDuplicate), errors.Is(err, approval.ErrMismatch), errors.Is(err, approval.ErrNotWaiting), errors.Is(err, approval.ErrNotReviewable),
+		errors.Is(err, approval.ErrAnswerRequired),
 		errors.Is(err, session.ErrClientAttached):
 		code = http.StatusConflict
 	case errors.Is(err, approval.ErrExpired), errors.Is(err, task.ErrWorkdirGone):

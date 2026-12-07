@@ -99,6 +99,34 @@ type PromptDetector interface {
 	DetectPrompt(screen string) (TerminalPrompt, bool)
 }
 
+// CommandRun is one finished shell command the agent reported.
+type CommandRun struct {
+	Ref         string // provider id (Claude tool_use_id, Codex item id), for de-duplication
+	Raw         string // raw shell text; only classified, never stored
+	ExitCode    *int   // nil when unknown
+	Interrupted bool
+	Output      string // raw; the caller redacts and cuts it
+	Duration    time.Duration
+	FinishedAt  time.Time
+	Cwd         string // where it ran, when the provider reports it ("" = the task's directory)
+	// MatchesHook is true when the command finished just before the hook that reported it,
+	// so the work tree still shows the state it ran against.
+	MatchesHook bool
+}
+
+// HookCommandReader is implemented by providers whose hook payloads report shell commands
+// with their exit status (PostToolUse and PostToolUseFailure).
+type HookCommandReader interface {
+	HookCommandRun(hookEvent string, p map[string]any) (CommandRun, bool)
+}
+
+// TranscriptCommandReader is implemented by providers whose transcript records finished
+// shell commands. It reads from offset from (-1: unknown, read only the file's tail) and
+// returns the runs and the offset to continue from.
+type TranscriptCommandReader interface {
+	TranscriptCommandRuns(path string, from int64) ([]CommandRun, int64, error)
+}
+
 // Registry holds the configured providers.
 type Registry struct {
 	mu        sync.RWMutex

@@ -251,8 +251,9 @@ func (m *Manager) Recover() RecoveryReport {
 }
 
 // HandleHook processes one provider hook event. For permission requests it blocks
-// until the user decides, the request expires, or the task ends.
-func (m *Manager) HandleHook(provider, hookEvent, taskID, token string, body []byte) (hookclient.Decision, error) {
+// until the user decides, the request expires, the task ends, or ctx ends (the hook
+// process went away: the agent stopped waiting for it).
+func (m *Manager) HandleHook(ctx context.Context, provider, hookEvent, taskID, token string, body []byte) (hookclient.Decision, error) {
 	t, err := m.Get(taskID)
 	if err != nil {
 		return hookclient.Decision{}, err
@@ -282,18 +283,33 @@ func (m *Manager) HandleHook(provider, hookEvent, taskID, token string, body []b
 	switch hookEvent {
 	case "SessionStart":
 		// handled above (session id)
-	case "UserPromptSubmit", "PostToolUse":
+	case "PostToolUse":
+		m.closeAnsweredInTerminal(t, p)
+		m.setStatusIf(t.ID, storage.StatusRunning, "agent is working", storage.StatusWaitingForInput, storage.StatusWaitingForApproval)
+		m.observeCommands(t, hookEvent, p)
+	case "PostToolUseFailure":
+		m.closeAnsweredInTerminal(t, p)
+		if interrupt, _ := p["is_interrupt"].(bool); interrupt && t.Provider == "claude" && t.Mode == agent.ModeInteractive &&
+			!m.approvals.PendingForTask(t.ID) {
+			// Interrupted in the terminal: Claude waits at its prompt, as after hookGone.
+			m.setStatusIf(t.ID, storage.StatusWaitingForInput, "tool interrupted in the terminal", storage.StatusRunning, storage.StatusWaitingForApproval)
+		} else {
+			m.setStatusIf(t.ID, storage.StatusRunning, "agent is working", storage.StatusWaitingForInput, storage.StatusWaitingForApproval)
+		}
+		m.observeCommands(t, hookEvent, p)
+	case "UserPromptSubmit":
 		m.setStatusIf(t.ID, storage.StatusRunning, "agent is working", storage.StatusWaitingForInput, storage.StatusWaitingForApproval)
 	case "Notification":
 		m.onNotification(t, p)
 	case "Stop":
+		m.observeCommands(t, hookEvent, p) // before onStop, so the phone redraws once with the checks
 		m.onStop(t, p)
 	case "SessionEnd":
 		if s, err := m.Session(t.SessionID); err == nil {
 			m.collectUsage(t, s)
 		}
 	case "PermissionRequest":
-		return m.onPermission(t, p)
+		return m.onPermission(ctx, t, p)
 	default:
 		return hookclient.Decision{}, fmt.Errorf("unsupported hook event %q", hookEvent)
 	}
@@ -369,7 +385,26 @@ func (m *Manager) onNotification(t storage.Task, p map[string]any) {
 	}
 }
 
-func (m *Manager) onPermission(t storage.Task, p map[string]any) (hookclient.Decision, error) {
+// closeAnsweredInTerminal closes a pending approval for the tool call that just ran: the
+// agent shows its own prompt while the hook waits, and the user answered it there first.
+func (m *Manager) closeAnsweredInTerminal(t storage.Task, p map[string]any) {
+	tool := agent.Str(p, "tool_name")
+	if tool == "" {
+		return
+	}
+	for _, rec := range m.approvals.CloseAnswered(t.ID, tool, approval.TargetFor(tool, agent.Obj(p, "tool_input")), "answered in the terminal") {
+		m.announceAnsweredInTerminal(t, rec)
+	}
+}
+
+func (m *Manager) announceAnsweredInTerminal(t storage.Task, rec storage.ApprovalRequest) {
+	m.audit.Record("user", "approval.answered_in_terminal", rec.ID, approval.Describe(rec))
+	m.bus.Publish(event.Event{Type: event.ApprovalDecided, Source: "permission-manager", TaskID: t.ID, SessionID: t.SessionID,
+		Message: fmt.Sprintf("%s: %s answered in the terminal", t.Title, rec.Action),
+		Payload: map[string]any{"approval_id": rec.ID, "decision": string(storage.ApprovalAnswered)}})
+}
+
+func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string]any) (hookclient.Decision, error) {
 	tool := nonEmpty(agent.Str(p, "tool_name"), "tool")
 	input := agent.Obj(p, "tool_input")
 	rec, wait, err := m.approvals.Create(approval.Request{TaskID: t.ID, SessionID: t.SessionID, Provider: t.Provider,
@@ -390,19 +425,38 @@ func (m *Manager) onPermission(t storage.Task, p map[string]any) (hookclient.Dec
 	defer timer.Stop()
 	select {
 	case d, ok := <-wait:
+		if ctx.Err() != nil {
+			// The hook went away as the decision arrived: nobody reads it.
+			m.hookGone(t, rec)
+			return hookclient.Decision{ApprovalID: rec.ID}, ctx.Err()
+		}
 		if !ok {
 			return hookclient.Decision{Decision: "deny", Message: "Task was cancelled from the control center.", ApprovalID: rec.ID}, nil
+		}
+		if d.Settled {
+			// Answered in the terminal; closeAnsweredInTerminal already announced it.
+			return hookclient.Decision{ApprovalID: rec.ID}, nil
 		}
 		verdict := "deny"
 		if d.Allow {
 			verdict = "allow"
+		}
+		out := hookclient.Decision{Decision: verdict, Message: d.Message, ApprovalID: rec.ID}
+		if d.Answers != nil {
+			// Claude needs the questions it asked echoed back with the answers. They come
+			// from the live payload: the stored copy may be cut.
+			out.UpdatedInput = map[string]any{"questions": input["questions"], "answers": d.Answers}
+			verdict = string(storage.ApprovalAnswered)
 		}
 		m.setStatusIf(t.ID, storage.StatusRunning, "approval "+verdict+" delivered to provider", storage.StatusWaitingForApproval)
 		m.audit.Record("user", "approval."+verdict, rec.ID, approval.Describe(rec))
 		m.bus.Publish(event.Event{Type: event.ApprovalDecided, Source: "permission-manager", TaskID: t.ID, SessionID: t.SessionID,
 			Message: fmt.Sprintf("%s: %s %s (delivered to %s)", t.Title, verdict, rec.Action, t.Provider),
 			Payload: map[string]any{"approval_id": rec.ID, "decision": verdict}})
-		return hookclient.Decision{Decision: verdict, Message: d.Message, ApprovalID: rec.ID}, nil
+		return out, nil
+	case <-ctx.Done():
+		m.hookGone(t, rec)
+		return hookclient.Decision{ApprovalID: rec.ID}, ctx.Err()
 	case <-timer.C:
 		if m.approvals.Expire(rec.ID, "no answer before timeout") {
 			m.audit.Record("permission-manager", "approval.expired", rec.ID, approval.Describe(rec))
@@ -411,6 +465,18 @@ func (m *Manager) onPermission(t storage.Task, p map[string]any) (hookclient.Dec
 				Payload: map[string]any{"expired_approval_id": rec.ID}})
 		}
 		return hookclient.Decision{ApprovalID: rec.ID}, nil
+	}
+}
+
+// hookGone handles a permission hook that went away while waiting: the agent killed it after
+// the user answered No or interrupted in the terminal. Claude then waits at its prompt
+// (verified with Claude Code only, so other providers keep their status).
+func (m *Manager) hookGone(t storage.Task, rec storage.ApprovalRequest) {
+	if m.approvals.AnsweredElsewhere(rec.ID, "the agent stopped waiting (answered in the terminal)") {
+		m.announceAnsweredInTerminal(t, rec)
+	}
+	if t.Provider == "claude" && t.Mode == agent.ModeInteractive && !m.approvals.PendingForTask(t.ID) {
+		m.setStatusIf(t.ID, storage.StatusWaitingForInput, "prompt answered or interrupted in the terminal", storage.StatusWaitingForApproval)
 	}
 }
 

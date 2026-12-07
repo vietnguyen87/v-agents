@@ -173,8 +173,14 @@ deploy/launchd-agent.sh uninstall
 `install` copies `bin/hostd` to `~/.personal-ai-workspace/bin/hostd` (launchd agents may not
 read `~/Documents`, `~/Desktop` or `~/Downloads`), stops a hostd started by hand (only the
 listening daemon, never the agents), and writes `~/Library/LaunchAgents/com.personal-ai-workspace.hostd.plist`
-with `RunAtLoad` and `KeepAlive` and a PATH that includes where tmux, git, claude and codex
-were found. Output goes to `~/.personal-ai-workspace/hostd.log`. Because the hostd path
+with `RunAtLoad` and `KeepAlive`. Output goes to `~/.personal-ai-workspace/hostd.log`.
+
+Agents get the PATH of the terminal where you ran `install`, so they find the same commands you do
+(tmux, git, claude, codex, and the go, npm, cargo, … their builds and tests need). Only absolute paths to
+existing directories are kept. It is a snapshot: after installing a tool or switching versions (`gvm
+use`, `nvm use`), run `deploy/launchd-agent.sh install` again, from a terminal where the command works.
+Other environment variables (such as `JAVA_HOME`) are not passed on. A check that fails with
+`command not found` (exit 127) usually means the tool was missing from that PATH. Because the hostd path
 changes, Codex asks for the one-time hook trust again on its next task. On Linux, use an
 equivalent `systemd --user` unit.
 

@@ -35,6 +35,7 @@ address, or the host of `notifications.app_url` or `server.allowed_origins` (any
 | GET | `/api/v1/tasks/{id}` | task, live session, approvals, notifications, usage, events. The task's `base_commit` is the start of its diff: the commit its worktree started at, or the working-tree HEAD at first launch when no worktree was made (empty tree when the repo has no commits); resume keeps it; empty for tasks recorded before it existed. `base_ref` is the start point requested with `branch_from` (see [Start point](#start-point)) |
 | GET | `/api/v1/tasks/{id}/diff` | what the task changed since its base: `{base, base_source: task_start|branch_start|head, isolated, files[{path, old_path, status, additions, deletions, binary, truncated}], truncated, note}`. Covers commits after base, uncommitted tracked changes and non-ignored untracked files; max 500 files. `status`: added, modified, deleted, renamed, copied, type_changed, untracked. `base_source` `branch_start` and `head` are the fallbacks for older tasks (see note). `410` working dir gone, `409` not a git repo |
 | GET | `/api/v1/tasks/{id}/diff?path=P` | `{path, patch, binary, truncated}` for one changed file; `404` when P is not in the file list (including non-local paths). Patch is redacted and cut at 256 KB on a line boundary; binary files have no patch |
+| GET | `/api/v1/tasks/{id}/checks` | test, build and lint commands the agent ran, as its hooks or transcript reported them. Recorded, not verified; see [Checks](#checks) |
 | POST | `/api/v1/tasks/{id}/start` | CREATED → RUNNING (or QUEUED when slots are full) |
 | POST | `/api/v1/tasks/{id}/cancel` | Ctrl+C, then the session is closed after 3 s |
 | POST | `/api/v1/tasks/{id}/complete` | "Mark done": WAITING_FOR_INPUT → COMPLETED (`marked done by user`), session closed as on cancel; other states `409` |
@@ -95,6 +96,35 @@ A new worktree starts at a commit chosen when the task launches: `branch_from` i
 | `base_ref_missing` | the default start point does not exist here; the worktree started from HEAD. `detail` says so |
 | `worktree_kept` | an archived task's worktree was kept (see [Worktree removal](#worktree-removal)) |
 
+### Checks
+Check results are what the agent's hooks or transcript reported: the test, build and lint commands
+it ran. They are recorded, not verified. The agent holds the hook token and could post anything (see
+[security](security.md#observed-check-results)).
+
+```json
+{"session_id": "…", "session_live": true, "checks": [
+  {"kind": "test", "check": "go test ./...", "result": "pass", "exit_code": 0, "duration_ms": 1200,
+   "observed_at": "…", "session_id": "…", "stale": false},
+  {"kind": "build", "check": "go build ./...", "result": "fail", "exit_code": 1, "duration_ms": 900,
+   "observed_at": "…", "session_id": "…", "stale": true, "output_tail": "./main.go:12:2: undefined: foo"}
+]}
+```
+
+| Field | Notes |
+|---|---|
+| `checks` | newest first: the newest run of each `kind` and `check` pair, at most 5; `[]` when none |
+| `kind` | `test`, `build` or `lint` |
+| `check` | the command without leading env assignments or redirections; a secret-named `key=value` argument shows as `key=[REDACTED]`; redacted, at most 200 characters |
+| `result` | `pass` or `fail` (the check's own exit status); `unknown` (the check ran, but its status is not the check's, see [architecture](architecture.md#check-results)); `interrupted` |
+| `exit_code` | `null` unless the exit code belongs to the check (`pass`, `fail`) |
+| `session_id` | the hostd session the run happened in (also top level: the task's session) |
+| `session_live` | top level: whether the task's session is alive |
+| `observed_at` | the provider's finish time, kept between task creation and now |
+| `stale` | `true` when the work tree differs from the state at the run, `false` when it matches; `null` when unknown (Codex runs, which never get a fingerprint; a run whose fingerprint could not be taken in time or was over its limits; or a work tree that is gone) |
+| `output_tail` | last 2,000 characters, redacted; only on `fail` and `interrupted` |
+
+`404` for an unknown task. A task whose work tree is gone still gets `200`, with every `stale` `null`.
+
 ## Sessions (managed terminals)
 | Method | Path | Notes |
 |---|---|---|
@@ -108,10 +138,15 @@ A new worktree starts at a commit chosen when the task launches: `branch_from` i
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/v1/events?since=SEQ&task_id=&session_id=&type=a,b` | ascending seq |
-| GET | `/api/v1/notifications?unread=1&type=&severity=&task_id=&since=` | newest first, plus `unread` count. `detail` is the agent's last reply for waiting-for-input items (redacted, at most 4,000 characters); `""` for other and older items |
+| GET | `/api/v1/notifications?unread=1&type=&severity=&task_id=&since=` | newest first, plus `unread` count. `detail` is the agent's last reply for waiting-for-input items (redacted, at most 4,000 characters); `""` for other and older items. Each item also carries its current state: `open` (still needs the user: a pending approval, the newest approval item of a task waiting for approval, or the newest question of an interactive task waiting for input), `outcome` (only on such an item once it no longer needs the user: `approved`, `rejected`, `expired`, `cancelled`, `answered`, `replied`, `task_completed`, `task_cancelled`, `task_failed`, or `closed` when the request or task is gone), `inbox_fit` (open approvals whose whole request fits the one-line quick Approve), `questions` (open agent questions only: Claude's `AskUserQuestion` questions `[{question, header, options:[{label, description}], multiSelect}]`, answered in place; absent when the request was stored cut) and `task` (`status`, `mode`, `repository_id`, `repo_path`, `working_dir`; absent when the task is gone) |
 | POST | `/api/v1/notifications/{id}/read` · `/api/v1/notifications/read-all?task_id=` | read-all returns `{marked}`; with `task_id` only that task's items (the web app sends it when a task is opened). `agent.started` items are stored already read |
 | GET | `/api/v1/approvals?status=pending&task_id=` | newest first. Each approval: `target` (command, path or URL, up to 8,000 bytes), `target_shown` (the same with hidden characters as markers like `⟨TAB⟩`, `⟨U+202E⟩`), `tool_input` (JSON, up to 8,000 bytes), `input_cut` (target was longer than 8,000 bytes and stored cut), `inbox_fit` (whole target fits a one-line Inbox quick approve: one line, ≤ 120 characters, nothing hidden, not cut), `risk_level` |
-| POST | `/api/v1/approvals/{id}/approve` · `/reject` | body `{task_id, note?}`; task_id must match. Approve answers `409` when `input_cut` ("too long to review on the phone"); reject is allowed |
+| POST | `/api/v1/approvals/{id}/approve` · `/reject` | body `{task_id, note?}`; task_id must match. Approve answers `409` when `input_cut` ("too long to review on the phone") and for an agent question (`action` `AskUserQuestion`: answer it instead); reject is allowed |
+| POST | `/api/v1/approvals/{id}/answer` | agent questions only. Body `{task_id, answers: {"<question text>": "<answer>"}}`: exactly one non-empty answer (≤ 2,000 characters) per question, keyed by its exact text; an option label, labels joined with `", "` for multi-select, or the user's own text. Wrong or missing answers → `400`; cut input → `409`; expired → `410`. The request ends `answered` |
+
+Approval `status`: `pending`, `approved`, `rejected`, `expired`, `cancelled`, or `answered`: an agent question
+answered from the phone, or any request the user answered in the agent's own terminal prompt first
+(the next `PostToolUse` of the same tool and target, or the hook going away while it waited).
 
 ## Web Push (phone alerts)
 Every route needs a bearer token. The endpoint of a push subscription is a secret, so it travels
@@ -157,7 +192,13 @@ Subscribe body:
 ## Agent hooks (internal)
 `POST /api/v1/hooks/{provider}/{event}?task_id=` — loopback peers only, header
 `X-Hook-Token` must match the task. For `PermissionRequest` the call blocks until a
-decision or expiry and returns `{decision: "allow"|"deny"|"", message, approval_id}`.
+decision or expiry and returns `{decision: "allow"|"deny"|"", message, approval_id, updated_input?}`;
+`updated_input` (the questions plus the answers) comes only with an answered agent question.
+
+Events hostd registers: Claude Code: SessionStart, UserPromptSubmit, Notification, PermissionRequest,
+PostToolUse, PostToolUseFailure, Stop, SessionEnd. Codex CLI: SessionStart, UserPromptSubmit, PostToolUse,
+PermissionRequest, Stop, SessionEnd. `PostToolUseFailure` (Claude only) reports a Bash command that exited
+non-zero or was interrupted.
 
 ## WebSocket
 `GET /api/v1/events/stream` (upgrade). JSON text frames:
@@ -176,8 +217,11 @@ drop anything with seq ≤ their cursor (duplicates) and persist the highest seq
 Event types: `task.created`, `task.status_changed`, `agent.started`, `agent.completed`,
 `agent.failed`, `agent.waiting_for_input`, `agent.permission_requested`,
 `approval.decided`, `session.disconnected`, `host.threshold_exceeded`, `tool.completed`,
-`usage.updated` (`merge_request.updated` is reserved for the optional GitLab integration).
+`usage.updated`, `check.recorded` (`merge_request.updated` is reserved for the optional GitLab integration).
 
 `agent.waiting_for_input` payload: `last_message` is the agent's last reply (redacted, at most
 4,000 characters; `last_message_truncated: true` when cut). The key is absent when the agent
 sent no text.
+
+`check.recorded` (info) is published once for each stored check run. Payload: `kind`, `check`, `result`,
+`session_id`. It creates no Inbox item and no alert.

@@ -57,3 +57,44 @@ func TestApprovalAPIRefusesCutInput(t *testing.T) {
 		t.Fatalf("reject cut input: %d %s", code, body)
 	}
 }
+
+// The answer route maps refusals to clear status codes and audits every attempt.
+func TestApprovalAPIAnswer(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvals := approval.NewManager(db, time.Minute)
+	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(db, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
+	r := gin.New()
+	r.POST("/approvals/:id/approve", s.approve)
+	r.POST("/approvals/:id/answer", s.answer)
+	call := func(path, body string) (int, string) {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		return w.Code, w.Body.String()
+	}
+	rec, wait, _ := approvals.Create(approval.Request{TaskID: "t1", Provider: "claude", Action: approval.AskUserQuestion,
+		ToolInput: map[string]any{"questions": []any{map[string]any{"question": "Which?", "options": []any{map[string]any{"label": "A"}}}}}})
+	if code, body := call("/approvals/"+rec.ID+"/approve", `{"task_id":"t1"}`); code != http.StatusConflict ||
+		!strings.Contains(body, "choose an answer") {
+		t.Fatalf("approve a question: %d %s", code, body)
+	}
+	if code, body := call("/approvals/"+rec.ID+"/answer", `{"task_id":"t1","answers":{"Other?":"A"}}`); code != http.StatusBadRequest {
+		t.Fatalf("wrong question: %d %s", code, body)
+	}
+	if code, body := call("/approvals/nope/answer", `{"task_id":"t1","answers":{"Which?":"A"}}`); code != http.StatusNotFound {
+		t.Fatalf("unknown request: %d %s", code, body)
+	}
+	if code, body := call("/approvals/"+rec.ID+"/answer", `{"task_id":"t1","answers":{"Which?":"A"}}`); code != http.StatusOK ||
+		!strings.Contains(body, `"status":"answered"`) {
+		t.Fatalf("answer: %d %s", code, body)
+	}
+	if d := <-wait; d.Answers["Which?"] != "A" {
+		t.Fatalf("delivered %+v", d)
+	}
+	if code, _ := call("/approvals/"+rec.ID+"/answer", `{"task_id":"t1","answers":{"Which?":"A"}}`); code != http.StatusConflict {
+		t.Fatalf("second answer: %d, want 409", code)
+	}
+}

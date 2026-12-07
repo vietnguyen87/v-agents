@@ -96,6 +96,9 @@ type Manager struct {
 	transcripts sync.Map        // task ID -> provider transcript path reported by hooks
 	hooked      sync.Map        // session ID -> true once any hook arrived from that session
 	prompts     sync.Map        // session ID -> kind of the startup prompt currently announced
+
+	rolloutMu      sync.Mutex       // serialises transcript command reads
+	rolloutOffsets map[string]int64 // "taskID|transcript path" -> offset read so far (under rolloutMu)
 }
 
 func NewManager(db *gorm.DB, bus *event.Bus, reg *agent.Registry, tmux *session.Tmux, ws *workspace.Manager,
@@ -264,6 +267,22 @@ func (m *Manager) Get(id string) (storage.Task, error) {
 		return t, ErrNotFound
 	}
 	return t, nil
+}
+
+// ByIDs returns the listed tasks, archived ones included, keyed by id. Unknown ids are absent.
+func (m *Manager) ByIDs(ids []string) (map[string]storage.Task, error) {
+	out := map[string]storage.Task{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var ts []storage.Task
+	if err := m.db.Where("id IN ?", ids).Find(&ts).Error; err != nil {
+		return nil, err
+	}
+	for _, t := range ts {
+		out[t.ID] = t
+	}
+	return out, nil
 }
 
 // ListFilter narrows List.

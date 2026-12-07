@@ -85,7 +85,10 @@ const S = {
   unread: 0, chatPending: null, drafts: {}, inboxStale: false,
   focusTask: null, focusScrolled: false, // task an alert link opened the Inbox at
   replied: new Map(), // task id -> time of a sent reply, until the task's next event
+  qdrafts: {}, // approval id -> question index -> { picks: [labels], other: text }, kept across redraws
+  qdata: {}, // approval id -> its checked questions; answers are keyed by their exact text
   lastReplies: {}, sheetStale: null, // task id whose open sheet needs a redraw
+  checksStale: null, // task id whose open sheet needs its checks block reloaded
 };
 
 function toast(msg, sev = 'info') {
@@ -260,7 +263,8 @@ async function openTask(id) {
       ${ended && !t.archived ? `<button class="btn" data-act="archive" data-id="${t.id}" ${liveWt ? 'data-wt="1"' : ''}>Archive</button>` : ''}
       ${ended && liveWt ? `<button class="btn" data-act="wtsheet" data-mode="remove" data-id="${t.id}">Remove worktree</button>` : ''}
     </div>
-    ${t.working_dir ? `<h3>Changes</h3><div id="changes" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>` : ''}
+    ${t.working_dir ? `<h3>Checks</h3><div id="checks" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>
+    <h3>Changes</h3><div id="changes" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>` : ''}
     ${t.description ? `<h3>Description</h3><div class="card">${esc(t.description)}</div>` : ''}
     <details class="adv tech"${techOpen ? ' open' : ''}><summary>Technical details</summary>
     <dl class="kv card">
@@ -285,7 +289,12 @@ async function openTask(id) {
   `, key);
   const rf = $('#sheetContent form[data-reply]');
   if (rf) rf.elements.text.value = S.drafts[t.id] || ''; // drafts are shared with the Inbox
-  if (t.working_dir) loadChanges(t.id);
+  $$('#sheetContent form[data-question]').forEach(paintQuestion);
+  if (t.working_dir) {
+    if (S.checksStale === t.id) S.checksStale = null;
+    loadChecks(t.id);
+    loadChanges(t.id);
+  }
 }
 
 // ---------------------------------------------------------------- worktree removal
@@ -351,6 +360,43 @@ async function worktreeAction(id, path, body, mode) {
   }
 }
 
+// Test, build and lint commands the agent ran, as its hooks or transcript reported them
+// (recorded, not verified). checksReq numbers loads so an older response never replaces
+// a newer one.
+const CHECK_ICON = { pass: '✓', fail: '✗', unknown: '•', interrupted: '⏹' };
+let checksReq = 0;
+async function loadChecks(id) {
+  const req = ++checksReq;
+  let d;
+  try { d = await api(`/api/v1/tasks/${id}/checks`); } catch (e) { d = { error: e.message }; }
+  const box = $('#checks');
+  if (req !== checksReq || !box || box.dataset.task !== id) return; // newer load, or the sheet moved on
+  if (d.error) { box.innerHTML = `<div class="meta">${esc(d.error)}</div>`; return; }
+  if (!d.checks.length) { box.innerHTML = '<div class="meta">No check result recorded</div>'; return; }
+  box.innerHTML = `<ul class="files checks">${d.checks.map((c) => checkRowHTML(c, d)).join('')}</ul>`;
+}
+
+function checkRowHTML(c, d) {
+  const meta = [ago(c.observed_at)];
+  if (c.result === 'fail') meta.push(`exit ${esc(c.exit_code)}`);
+  if (c.result === 'unknown') meta.push('result unknown');
+  if (c.result === 'interrupted') meta.push('interrupted');
+  if (c.stale) meta.push('<span class="warn">code changed since</span>');
+  const expands = c.result === 'fail' || c.result === 'interrupted';
+  // The chevron sits on the first line, next to the check; the meta line wraps below.
+  const head = `<span class="cst ${esc(c.result)}">${CHECK_ICON[c.result] || '•'}</span>
+    <span class="cname" title="${esc(c.check)}">${esc(c.check)}</span>${expands ? '<span class="chev">▸</span>' : ''}
+    <span class="cmeta">${meta.join(' · ')}</span>`;
+  if (!expands) return `<li><div class="filebtn checkrow">${head}</div></li>`;
+  const term = c.session_id && c.session_id === d.session_id && d.session_live
+    ? `<button class="btn" data-act="openterm" data-session="${esc(c.session_id)}">Open Terminal</button>` : '';
+  return `<li><button class="filebtn checkrow" data-act="checktail">${head}</button>
+    <div class="checktail hidden"><div class="output">${esc(c.output_tail || 'No output recorded.')}</div>${term}</div></li>`;
+}
+
+// An open check output or file diff would close on a redraw of its block.
+const checksBusy = () => !!($('#checks .checktail:not(.hidden)') || $('#changes .patch:not(.hidden)'));
+
 const FILE_STATUS = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R', copied: 'C', type_changed: 'T', untracked: 'U' };
 
 // What the task changed since it started. The list is one request; each file's diff is
@@ -409,6 +455,7 @@ function shownCommand(a) {
 }
 
 function approvalCard(a) {
+  if (a.action === 'AskUserQuestion') return questionCard(a);
   const t = a.target || '';
   const lines = t.split('\n').length;
   const size = `${[...t].length} characters${lines > 1 ? `, ${lines} lines` : ''}${a.input_cut ? ' — cut, not the whole request' : ''}`;
@@ -423,6 +470,108 @@ function approvalCard(a) {
       <button class="btn ok" data-act="approve" data-id="${a.id}" data-task="${a.task_id}"${a.input_cut ? ' disabled' : ''}>Approve</button>
       <button class="btn danger" data-act="reject" data-id="${a.id}" data-task="${a.task_id}">Reject</button>
     </div></div>`;
+}
+
+// ---------------------------------------------------------------- agent questions
+// An agent question (Claude's AskUserQuestion) is answered, not approved: Approve alone would
+// do nothing in Claude. Its questions come whole from the stored request; a cut one can only
+// be answered in the terminal (or rejected here).
+function questionsOf(a) {
+  if (a.input_cut) return null;
+  try { return checkedQuestions(JSON.parse(a.tool_input).questions); } catch { return null; }
+}
+// checkedQuestions accepts only the shape Claude sends; anything else is answered in the
+// terminal, so a malformed request cannot break the sheet.
+function checkedQuestions(qs) {
+  const str = (v) => typeof v === 'string';
+  const ok = Array.isArray(qs) && qs.length && qs.every((q) => q && str(q.question) && q.question.trim()
+    && Array.isArray(q.options) && q.options.every((o) => o && str(o.label)));
+  return ok ? qs : null;
+}
+function questionCard(a) {
+  const qs = questionsOf(a);
+  return `<div class="card">
+    <h3>The agent asks</h3>
+    ${qs ? questionFormHTML(a.id, a.task_id, qs) : `<div class="meta warn">Too long to show on the phone: answer it in the terminal, or reject it here.</div>
+      <div class="actions"><button class="btn danger" data-act="reject" data-id="${esc(a.id)}" data-task="${esc(a.task_id)}">Reject</button></div>`}
+    <div class="meta">Expires ${new Date(a.expires_at).toLocaleTimeString()}</div></div>`;
+}
+// questionFormHTML: tapping an option only selects it; Send delivers, so a wrong tap can
+// still be changed. Multi-select questions toggle; the text box replaces the options.
+function questionFormHTML(approvalId, taskId, qs) {
+  S.qdata[approvalId] = qs;
+  return `<form class="question" data-question="${esc(approvalId)}" data-task="${esc(taskId)}">
+    ${qs.map((q, i) => `<fieldset data-q="${i}"${q.multiSelect ? ' data-multi="1"' : ''}>
+      ${q.header || q.multiSelect ? `<div class="meta">${esc([typeof q.header === 'string' && q.header, q.multiSelect && 'choose one or more'].filter(Boolean).join(' · '))}</div>` : ''}
+      <div class="qtext">${esc(q.question)}</div>
+      <div class="opts">${q.options.map((o) => `<button type="button" class="btn opt" aria-pressed="false" data-opt="${esc(o.label)}">${esc(o.label)}${typeof o.description === 'string' && o.description ? `<span class="meta">${esc(o.description)}</span>` : ''}</button>`).join('')}</div>
+      <input name="other" maxlength="2000" placeholder="Or type your own answer" autocomplete="off">
+    </fieldset>`).join('')}
+    <div class="acts"><button class="btn ok" type="submit" disabled>Send answer</button>
+    <button class="btn danger" type="button" data-qreject>Reject</button></div></form>`;
+}
+function qState(id, i) {
+  const d = (S.qdrafts[id] ||= {});
+  return (d[i] ||= { picks: [], other: '' });
+}
+// paintQuestion shows the kept selection and enables Send once every question has an answer.
+function paintQuestion(f) {
+  let complete = true;
+  f.querySelectorAll('fieldset').forEach((fs) => {
+    const st = qState(f.dataset.question, fs.dataset.q);
+    fs.querySelectorAll('[data-opt]').forEach((b) => {
+      const on = st.picks.includes(b.dataset.opt);
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
+    });
+    const inp = fs.querySelector('input');
+    if (inp.value !== st.other) inp.value = st.other;
+    if (!st.picks.length && !st.other.trim()) complete = false;
+  });
+  f.querySelector('[type=submit]').disabled = !complete;
+}
+function pickOption(b) {
+  const f = b.closest('form'), fs = b.closest('fieldset'), st = qState(f.dataset.question, fs.dataset.q), label = b.dataset.opt;
+  if (fs.dataset.multi) st.picks = st.picks.includes(label) ? st.picks.filter((x) => x !== label) : [...st.picks, label];
+  else st.picks = st.picks[0] === label ? [] : [label];
+  st.other = '';
+  $$(`form[data-question="${CSS.escape(f.dataset.question)}"]`).forEach(paintQuestion); // Inbox and sheet may both show it
+}
+// questionAnswers maps each question's exact text (from the parsed request, not the page) to
+// its answer: the typed text, or the picked labels in the agent's order joined with ", "
+// (what Claude expects for multi-select).
+function questionAnswers(f) {
+  const qs = S.qdata[f.dataset.question], out = {};
+  if (!qs) return null;
+  for (const fs of f.querySelectorAll('fieldset')) {
+    const st = qState(f.dataset.question, fs.dataset.q);
+    const labels = [...fs.querySelectorAll('[data-opt]')].map((b) => b.dataset.opt).filter((l) => st.picks.includes(l));
+    const v = st.other.trim() || labels.join(', ');
+    if (!v) return null;
+    out[qs[fs.dataset.q].question] = v;
+  }
+  return out;
+}
+function markNoteRead(el) {
+  const note = el.closest('[data-note].note');
+  if (note) api(`/api/v1/notifications/${note.dataset.note}/read`, { method: 'POST' }).then(refreshUnread).catch(() => {});
+}
+function afterQuestion(f) {
+  const task = f.dataset.task;
+  markNoteRead(f);
+  if (sheetShows(`task:${task}`)) openTask(task);
+  if (S.tab === 'inbox') { S.inboxStale = false; loadInbox(); }
+}
+async function sendAnswer(f) {
+  const btn = f.querySelector('[type=submit]'), id = f.dataset.question;
+  const answers = questionAnswers(f);
+  if (!answers || btn.disabled) return;
+  btn.disabled = true;
+  try {
+    await api(`/api/v1/approvals/${id}/answer`, { method: 'POST', body: { task_id: f.dataset.task, answers } });
+    delete S.qdrafts[id];
+    toast('Answer sent to the agent');
+  } catch (e) { toast(e.message, 'error'); btn.disabled = false; return; }
+  afterQuestion(f);
 }
 
 async function newTaskForm() {
@@ -739,46 +888,39 @@ async function runCommand(req) {
 async function loadInbox() {
   try {
     const q = S.inboxFilter === 'unread' ? '?unread=1&limit=200' : '?limit=200';
+    // Each item comes with its current state (open, outcome, inbox_fit, task) from the server.
     const d = await api('/api/v1/notifications' + q);
+    setUnread(d.unread);
     // A start needs no action (stored read; still in the task's Timeline).
     let ns = (d.notifications || []).filter((n) => n.type !== 'agent.started');
-    if (S.inboxFilter === 'approvals') ns = ns.filter((n) => n.type.includes('permission') || n.type.includes('approval'));
-    if (S.inboxFilter === 'problems') ns = ns.filter((n) => n.severity !== 'info');
-    setUnread(d.unread);
-    const [appr, waitingTasks] = await Promise.all([api('/api/v1/approvals?status=pending'),
-      api('/api/v1/tasks?status=WAITING_FOR_INPUT').catch(() => ({ tasks: [] }))]);
-    // Repository names come from the tasks already loaded; an unknown task shows none.
-    const known = new Map([...S.tasks, ...(waitingTasks.tasks || [])].map((t) => [t.id, t]));
-    const pend = new Map((appr.approvals || []).map((a) => [a.id, a]));
-    // Only the newest question of a task that is still waiting gets a reply box; older
-    // entries are history and show the message only.
-    const waiting = new Set((waitingTasks.tasks || []).filter((t) => t.mode === 'interactive').map((t) => t.id));
-    const replyFor = new Set();
+    if (S.inboxFilter === 'approvals') ns = ns.filter((n) => n.open && APPROVAL_TYPES.has(n.type));
+    // An answered item is history, not a problem.
+    if (S.inboxFilter === 'problems') ns = ns.filter((n) => n.severity !== 'info' && !n.outcome);
     for (const n of ns) {
-      if (n.type === 'agent.waiting_for_input' && waiting.has(n.task_id) && !replyFor.has(n.task_id)) {
-        replyFor.add(n.task_id);
-        // Right after a reply the task still reads WAITING until the agent's hook arrives;
-        // a second Send in that gap would type into the agent's new turn.
-        n.replyBox = !(Date.now() - (S.replied.get(n.task_id) || 0) < 15000);
-      }
+      // Only an open question (newest of a task still waiting) gets a reply box. Right after a
+      // reply the task still reads WAITING until the agent's hook arrives; a second Send in
+      // that gap would type into the agent's new turn.
+      if (n.type === 'agent.waiting_for_input' && n.open) n.replyBox = !(Date.now() - (S.replied.get(n.task_id) || 0) < 15000);
     }
     $('#inboxList').innerHTML = ns.length ? ns.map((n) => {
-      // Approve/Reject only while the approval is pending; Mark done only where the reply
-      // box shows (newest item of a task still waiting, not right after a reply). Quick
-      // Approve only when the whole request fits the Inbox line; otherwise Review opens the
-      // task, which shows all of it.
-      const acts = JSON.parse(n.actions || '[]').filter((a) => ((a.id !== 'approve' && a.id !== 'reject') || pend.has(n.approval_id))
+      // Approve/Reject only while the approval is pending (open); Mark done only where the
+      // reply box shows. Quick Approve only when the whole request fits the Inbox line;
+      // otherwise Review opens the task, which shows all of it.
+      const qs = n.open ? checkedQuestions(n.questions) : null; // answered here, not approved
+      const asks = !!qs;
+      const acts = JSON.parse(n.actions || '[]').filter((a) => ((a.id !== 'approve' && a.id !== 'reject') || (n.open && n.approval_id && !asks))
         && (a.id !== 'complete' || n.replyBox))
-        .map((a) => (a.id === 'approve' && !pend.get(n.approval_id).inbox_fit ? { id: 'open_task', label: 'Review' } : a));
+        .map((a) => (a.id === 'approve' && !n.inbox_fit ? { id: 'open_task', label: 'Review' } : a));
       return `<div class="card note ${n.read_at ? '' : 'unread'}" data-note="${esc(n.id)}" data-for="${esc(n.task_id)}">
-        <div class="sev ${esc(n.severity)}"></div>
+        <div class="sev ${n.outcome ? 'closed' : esc(n.severity)}"></div>
         <div class="body"><div class="msgtext">${esc(n.message)}</div>
-        <div class="meta">${esc([noteLabel(n.type), known.has(n.task_id) && repoName(known.get(n.task_id)), ago(n.created_at)].filter(Boolean).join(' · '))}</div>
-        ${lastMessageHTML(n.detail)}${n.replyBox ? replyFormHTML(n.task_id) : ''}
+        <div class="meta">${esc([n.outcome ? OUTCOME_LABEL[n.outcome] || n.outcome : noteLabel(n.type), n.task && repoName(n.task), ago(n.created_at)].filter(Boolean).join(' · '))}</div>
+        ${lastMessageHTML(n.detail)}${n.replyBox ? replyFormHTML(n.task_id) : ''}${asks ? questionFormHTML(n.approval_id, n.task_id, qs) : ''}
         ${acts.length ? `<div class="acts">${acts.map((a) => `<button class="btn small ${a.id === 'approve' || a.id === 'complete' ? 'ok' : a.id === 'reject' ? 'danger' : ''}" data-nact="${esc(a.id)}" data-note="${esc(n.id)}" data-task="${esc(n.task_id)}" data-session="${esc(n.session_id)}" data-approval="${esc(n.approval_id)}">${esc(a.label)}</button>`).join('')}</div>` : ''}
         </div></div>`;
     }).join('') : '<div class="empty">Nothing here.</div>';
     $$('#inboxList form[data-reply]').forEach((f) => { f.elements.text.value = S.drafts[f.dataset.reply] || ''; });
+    $$('#inboxList form[data-question]').forEach(paintQuestion);
     if (S.focusTask) focusInboxTask();
   } catch (e) { renderError('#inboxList', e); }
 }
@@ -787,6 +929,11 @@ const NOTE_LABEL = { 'agent.waiting_for_input': 'Needs reply', 'agent.permission
   'agent.approval_requested': 'Needs approval', 'approval.decided': 'Approval answered', 'agent.failed': 'Failed',
   'agent.completed': 'Done', 'worktree.warning': 'Worktree warning', 'host.threshold_exceeded': 'Host alert' };
 const noteLabel = (type) => NOTE_LABEL[type] || type.replace(/[._]/g, ' ');
+const APPROVAL_TYPES = new Set(['agent.permission_requested', 'agent.approval_requested']);
+// How an item that needed the user ended (`outcome` from the server); such items get a grey bar.
+const OUTCOME_LABEL = { approved: 'Approved', rejected: 'Rejected', expired: 'Expired', cancelled: 'Cancelled',
+  answered: 'Answered', replied: 'Replied', task_completed: 'Task done', task_cancelled: 'Task cancelled',
+  task_failed: 'Task failed', closed: 'Closed' };
 // focusInboxTask highlights the newest item of the task an alert link named and shows its
 // whole message; it scrolls there once. Redraws (e.g. replayed events right after opening)
 // keep the highlight until the user taps in the list or leaves the tab. An unknown task
@@ -814,7 +961,7 @@ function replyFormHTML(taskId) {
     <div class="termform"><input name="text" maxlength="2000" placeholder="Reply to the agent" autocomplete="off" enterkeyhint="send">
     <button class="btn primary small" type="submit">Send</button></div></form>`;
 }
-const replyFocused = () => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest('form[data-reply]'));
+const replyFocused = () => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest('form[data-reply], form[data-question]'));
 // sendReply answers a waiting task from its Inbox item or its task sheet. The answer is one
 // line: the server turns newlines into spaces so Enter is pressed only once. Afterwards the
 // sheet (when it shows the task) and the Inbox (when it is the tab) are redrawn.
@@ -895,6 +1042,8 @@ function onEvent(ev, ws, p) {
   const live = Date.now() - new Date(ev.created_at).getTime() < 60000;
   if (live && (ev.severity !== 'info' || ['agent.completed', 'agent.waiting_for_input'].includes(ev.type))) toast(ev.message, ev.severity);
   if (ev.task_id && SHEET_REFRESH.has(ev.type) && sheetShows(`task:${ev.task_id}`)) S.sheetStale = ev.task_id;
+  // A recorded check reloads only the checks block, never the whole sheet or the file list.
+  if (ev.type === 'check.recorded' && ev.task_id && sheetShows(`task:${ev.task_id}`)) S.checksStale = ev.task_id;
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
     refreshUnread();
@@ -902,6 +1051,9 @@ function onEvent(ev, ws, p) {
     // The open task sheet shows the agent's new reply or approval; not while a reply is typed.
     if (!S.sheetStale || !sheetShows(`task:${S.sheetStale}`)) S.sheetStale = null;
     else if (!replyFocused()) { openTask(S.sheetStale); S.sheetStale = null; } // else: on focusout
+    // Checks: not while an output or diff is open there; then the next sheet open reloads them.
+    if (S.checksStale && !sheetShows(`task:${S.checksStale}`)) S.checksStale = null;
+    else if (S.checksStale && !checksBusy()) { const id = S.checksStale; S.checksStale = null; loadChecks(id); }
     // Redrawing the Inbox while the user types a reply would close the phone keyboard;
     // refresh once the field loses focus instead.
     if (S.tab === 'inbox') { if (replyFocused()) S.inboxStale = true; else loadInbox(); }
@@ -1237,12 +1389,15 @@ document.addEventListener('click', async (e) => {
     if (d.nact === 'open_terminal') { showTab('terminal'); loadSessions(d.session); }
     return;
   }
+  const opt = e.target.closest('form[data-question] [data-opt]'); if (opt) { pickOption(opt); return; }
+  const qrej = e.target.closest('form[data-question] [data-qreject]');
+  if (qrej) { const f = qrej.closest('form'); await decide(f.dataset.question, f.dataset.task, false); delete S.qdrafts[f.dataset.question]; afterQuestion(f); return; }
   const chip = e.target.closest('[data-chip]');
   if (chip) { const f = chip.closest('form'); f.elements.text.value = chip.dataset.chip; S.drafts[f.dataset.reply] = chip.dataset.chip; f.elements.text.focus(); return; }
   const more = e.target.closest('[data-more]');
   if (more) { const clamped = more.previousElementSibling.classList.toggle('clamp'); more.textContent = clamped ? 'Show all' : 'Show less'; return; }
   const note = e.target.closest('[data-note].note');
-  if (note && !e.target.closest('button, .reply')) { await api(`/api/v1/notifications/${note.dataset.note}/read`, { method: 'POST' }).catch(() => {}); loadInbox(); return; }
+  if (note && !e.target.closest('button, .reply, .question')) { await api(`/api/v1/notifications/${note.dataset.note}/read`, { method: 'POST' }).catch(() => {}); loadInbox(); return; }
   const btn = e.target.closest('[data-act]'); if (!btn) return;
   const d = btn.dataset;
   switch (d.act) {
@@ -1265,6 +1420,7 @@ document.addEventListener('click', async (e) => {
     case 'approve': case 'reject': await decide(d.id, d.task, d.act === 'approve'); openTask(d.task); break;
     case 'openterm': closeSheet(); showTab('terminal'); loadSessions(d.session); break;
     case 'difffile': toggleFileDiff(btn); break;
+    case 'checktail': btn.nextElementSibling.classList.toggle('hidden'); btn.classList.toggle('open'); break;
     case 'addrepo': addRepoForm(); break;
     case 'profiles': profilesSheet(); break;
     case 'useprofile': store.set('activeProfile', d.id); S.seen.clear(); connectEvents(); profilesSheet(); showTab(S.tab); break;
@@ -1295,6 +1451,7 @@ document.addEventListener('submit', async (e) => {
   const f = e.target;
   if (f.id === 'taskForm') submitTask(f);
   if (f.dataset.reply) sendReply(f);
+  if (f.dataset.question) sendAnswer(f);
   if (f.id === 'repoForm') {
     try { await api('/api/v1/repositories', { method: 'POST', body: Object.fromEntries(new FormData(f).entries()) }); toast('Repository registered'); newTaskForm(); }
     catch (err) { toast(err.message, 'error'); }
@@ -1314,9 +1471,16 @@ document.addEventListener('submit', async (e) => {
 document.addEventListener('input', (e) => {
   const f = e.target.closest && e.target.closest('form[data-reply]');
   if (f) S.drafts[f.dataset.reply] = e.target.value;
+  const qf = e.target.closest && e.target.closest('form[data-question]');
+  if (qf && e.target.name === 'other') {
+    const st = qState(qf.dataset.question, e.target.closest('fieldset').dataset.q);
+    st.other = e.target.value;
+    if (st.other.trim()) st.picks = []; // own text replaces the options
+    paintQuestion(qf);
+  }
 });
 document.addEventListener('focusout', (e) => {
-  if (!(S.inboxStale || S.sheetStale) || !(e.target.closest && e.target.closest('form[data-reply]'))) return;
+  if (!(S.inboxStale || S.sheetStale) || !(e.target.closest && e.target.closest('form[data-reply], form[data-question]'))) return;
   setTimeout(() => {
     if (replyFocused()) return;
     if (S.inboxStale) { S.inboxStale = false; loadInbox(); }

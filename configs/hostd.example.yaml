@@ -57,7 +57,7 @@ resources:
   metric_retention_hours: 72
 
 approvals:
-  timeout_seconds: 300         # then the agent's own prompt is left in the terminal
+  timeout_seconds: 300         # 5–7000; the agent's own prompt stays answerable in the terminal meanwhile
 
 events:
   retention_days: 30

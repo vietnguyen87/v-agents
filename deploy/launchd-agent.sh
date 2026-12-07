@@ -18,12 +18,18 @@ LOG="$WS/hostd.log"
 DOMAIN="gui/$(id -u)"
 SRC="$(cd "$(dirname "$0")/.." && pwd)/bin/hostd"
 
-# launchd starts agents with a minimal PATH; hostd needs tmux, git, claude and codex.
+# launchd starts agents with a minimal PATH. Agents run builds and tests (go, npm, cargo, …)
+# besides tmux, git, claude and codex, so hostd gets the PATH of the terminal that runs
+# `install`: a snapshot, so run `install` again after changing toolchains. Only absolute
+# paths to existing directories are kept ("." or an empty entry would run files from
+# whatever directory a command happens to be in).
 agent_path() {
-  local dirs=() tool dir
-  for tool in tmux git claude codex; do
-    if dir=$(dirname "$(command -v "$tool")" 2>/dev/null) && [ "$dir" != "." ]; then dirs+=("$dir"); fi
+  local dirs=() dir
+  local IFS=:
+  for dir in $PATH; do
+    if [[ "$dir" == /* && -d "$dir" ]]; then dirs+=("$dir"); fi
   done
+  unset IFS
   dirs+=(/opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin)
   printf '%s\n' "${dirs[@]}" | awk '!seen[$0]++' | paste -sd: -
 }

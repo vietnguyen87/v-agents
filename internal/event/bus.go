@@ -35,6 +35,9 @@ const (
 	// not copied in (payload kind "include_copy") or a worktree kept on archive
 	// ("worktree_kept"). Payload "detail" holds redacted "path — reason" lines.
 	WorktreeWarning = "worktree.warning"
+	// CheckRecorded reports a stored test, build or lint result (payload kind, check,
+	// result, session_id). It refreshes the phone's checks block and never notifies.
+	CheckRecorded = "check.recorded"
 )
 
 // Severity levels.

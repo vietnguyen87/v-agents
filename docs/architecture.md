@@ -29,7 +29,8 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 
 | Package | Role (spec §8) |
 |---|---|
-| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, archive and worktree removal (`worktree.go`), monitor loop, restart recovery, hook handling |
+| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, archive and worktree removal (`worktree.go`), monitor loop, restart recovery, hook handling, check result recording (`checks.go`) |
+| `check` | Check classifier: recognises test, build and lint commands in a shell line, and whether their exit status is the check's (`classify.go`) |
 | `session` | Session Manager: tmux wrapper (dedicated socket), in-pane launcher (`run-agent`) |
 | `agent` + `agent/claude`, `agent/codex`, `agent/mock` | Agent Adapter Registry and adapters; capabilities are explicit |
 | `workspace` | Context Manager: repositories, git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly, category guidance, the hand-off instruction appended to every first prompt (format only, never parsed); read-only task diffs (`diff.go`); the shared hardened git runner (`gitrun.go`) |
@@ -67,8 +68,8 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
    `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`; Codex: `--no-alt-screen`), because tmux keeps no
    scrollback there and the Terminal tab could only show the last screenful.
 3. Claude Code is started with `--session-id` and `--settings` that register hooks
-   (SessionStart, UserPromptSubmit, Notification, PermissionRequest, PostToolUse, Stop,
-   SessionEnd). Each hook runs `hostd hook`, which posts the event to the daemon on
+   (SessionStart, UserPromptSubmit, Notification, PermissionRequest, PostToolUse,
+   PostToolUseFailure, Stop, SessionEnd). Each hook runs `hostd hook`, which posts the event to the daemon on
    loopback with the task's hook token. The task's `provider_session_id` is stored only
    when a hook (or the headless log) reports it, because Claude can exit at its trust
    screen before the conversation exists; Resume without one starts the task again in a
@@ -150,10 +151,93 @@ drivers blanked, `GIT_NO_LAZY_FETCH=1`, 64 MB output cap. Reads time out after 2
 approval window) → task WAITING_FOR_APPROVAL → `agent.permission_requested` event and an
 Inbox entry with Approve/Reject. A decision is accepted only if the request is pending,
 not expired, matches the task, and a hook is still waiting; it is then returned to Claude
-as `{"behavior":"allow"|"deny"}`. With no answer in time, the hook returns nothing and
-Claude shows its own prompt in the terminal; the Inbox entry then offers "Open terminal".
+as `{"behavior":"allow"|"deny"}`. Claude shows its own prompt in the terminal **while** the
+hook waits, and the first answer wins. With no answer in time, the hook returns nothing and
+the terminal prompt stays; the Inbox entry then offers "Open terminal".
+
+An agent question (Claude's `AskUserQuestion`) arrives the same way but is answered, not
+approved: the phone shows a question card (Inbox and task sheet), `POST …/answer` checks one
+answer per question, and the hook returns `allow` with `updatedInput {questions, answers}`
+(questions from the live hook payload). A plain Approve of a question is refused, since
+Claude ignores an `allow` without answers.
+
+An answer given in the terminal first closes the request as `answered`: a `PostToolUse` with
+the same tool and target releases the waiting hook with no output, and a hook that goes away
+while waiting (Claude kills it after No or Esc) closes it through the request context; an
+interactive task then waits for input.
 Codex uses the same PermissionRequest path in interactive sessions only; `codex exec` never asks
 for approval.
+
+## Check results
+
+Test, build and lint runs come from what the agent reports, so they are recorded, not verified
+(see [security](security.md#observed-check-results)).
+
+**Sources**
+
+| Provider | Read on | Source |
+|---|---|---|
+| Claude Code | `PostToolUse`, `PostToolUseFailure` | the Bash call in the hook payload: exit 0 (`PostToolUse`); `Exit code N` or `is_interrupt` (`PostToolUseFailure`) |
+| Codex CLI | `PostToolUse`, `Stop` | new lines of the rollout file named by the hook's `transcript_path` (see below) |
+
+Not recorded: Claude calls that were denied, blocked or timed out, and calls with `run_in_background`.
+`PostToolUseFailure` also moves the task, as `PostToolUse` does: an interrupt in the terminal of an
+interactive Claude task with no approval pending sets WAITING_FOR_INPUT; any other failure sets RUNNING.
+
+**Classifier** (`internal/check/classify.go`) recognises:
+
+| Kind | Commands |
+|---|---|
+| test | `go test`, npm/pnpm/yarn `test` script, `make test`, `pytest`, `python -m pytest`, `cargo test`, Maven and Gradle test goals |
+| build | `go build`, npm/pnpm/yarn `build` script, `make build`, `cargo build`, `tsc`, Maven and Gradle build goals |
+| lint | `go vet`, npm/pnpm/yarn `lint` script, `golangci-lint` |
+
+Only the last recognised command in a line is taken. Its result is `pass` or `fail` only when it is the
+line's last statement, not piped or backgrounded, preceded only by `cd …` or plain env assignments joined
+by `&&` or newlines, and no loop or conditional appears anywhere. Otherwise the result is `unknown`, and
+`exit_code` is null. When a `cd` precedes the check, a non-zero status is also `unknown`: it may be the
+`cd`'s, with the check never run (a passing status is still `pass`). An interrupted run is `interrupted`
+whatever the shape. Env prefixes and redirections
+are dropped from the stored text. A command not on this list is not recorded at all.
+
+**Storage** (`check_runs`, `migrations/0008_check_runs.sql`)
+- One row per provider item, so a run read again from a transcript is not stored twice. At most 50 rows per
+  task; the oldest are dropped.
+- Output tail only for `fail` and `interrupted`: `security.Redact`, last 2,000 characters.
+- A Codex run whose `cwd` is outside the task's work tree is not stored. The Claude reader sets no `cwd`, so
+  this check does not apply to Claude runs.
+- Each stored row publishes `check.recorded` (info). It creates no Inbox item and no push.
+
+**Codex rollout read** (`internal/agent/codex/rollout.go`)
+- Path: `transcript_path` comes from the agent's hook payload, so it is checked. It must resolve (symlinks
+  followed) to a regular `rollout-*.jsonl` file under `$CODEX_HOME/sessions` (default `~/.codex/sessions`),
+  opened with `O_NOFOLLOW|O_NONBLOCK`.
+- Offset: hostd keeps a byte offset per task and path, in memory. An unknown offset (first read, or after a
+  restart) reads only the last 4 MB. Each read is at most 4 MB; a line over 1 MB is skipped; a partial last
+  line is read on the next call.
+- Format: Codex's internal rollout (verified with codex-cli 0.174.0): an `event_msg` whose payload is
+  `item_completed` with a `CommandExecution` item. Only `completed` or `failed` items with an exit code
+  become runs. This format is not public; the reader's tests pin it.
+- Gate result: no rollout item can be matched to the hook that triggered the read (spike report
+  `plans/261207-1609-observed-check-results/reports/spike-261207-1700-check-run-gate-report.md`). Codex rows
+  never get a fingerprint, so their `stale` is always `null`.
+- Best effort: Codex does not write a `CommandExecution` item for every command it runs. On 2026-12-07,
+  3 of 27 single-command `exec` calls in local rollouts (05–07 Dec) had no item, so those commands do not
+  appear in Checks. The `exec` tool call and its output also carry the command and exit code, but reading
+  them would mean parsing a second internal format and de-duplicating against items written later, so it
+  is not done unless the gap proves to matter in practice.
+
+**Fingerprint** (`internal/workspace/fingerprint.go`)
+- A Claude run gets a fingerprint taken when its hook arrives, if the work tree is known. The Claude reader
+  takes the hook's arrival as the run's finish time, so the 30 s window in the code never excludes it. The
+  recorded HEAD is the commit checked out then, or the empty tree in a repository with no commits.
+- The fingerprint covers every path that differs from that HEAD (tracked, staged or not) and every untracked,
+  non-ignored file, each with its mode and content. Staging or committing the same content keeps the same
+  fingerprint, so `git add` or a commit does not make a check stale.
+- `GET /api/v1/tasks/{id}/checks` recomputes the fingerprint against the same recorded HEAD. `stale` is `true`
+  when it differs.
+- Limits: 3 s in all (the hook client waits 5 s); more than 2,000 changed paths gives no fingerprint; a file
+  over 1 MB counts by size and mtime.
 
 ## Restart recovery
 
@@ -225,11 +309,12 @@ event.Bus ── Alerts (one event at a time, in order)
 SQLite at `~/.personal-ai-workspace/data/workspace.db` (0600, WAL, busy timeout 5 s,
 foreign keys, one writer connection). Tables: tasks, agent_sessions, repositories, events,
 notifications, approval_requests, command_history, host_metrics, agent_usage,
-application_settings, audit_logs, client_tokens, push_subscriptions, schema_migrations. Migrations are embedded
+application_settings, audit_logs, client_tokens, push_subscriptions, check_runs, schema_migrations. Migrations are embedded
 SQL files in `migrations/`, applied in order once. `tasks.base_commit` was added by
 migration `0002_task_base_commit.sql`; tasks recorded before it keep an empty value.
 `tasks.worktree_removed_at` was added by `0004_task_worktree_removed.sql` (null while the worktree
-is present). `push_subscriptions` was added by `0005_push_subscriptions.sql`.
+is present). `push_subscriptions` was added by `0005_push_subscriptions.sql`. `check_runs` was added by
+`0008_check_runs.sql`.
 
 ## Extension points
 
@@ -271,3 +356,6 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
 - Codex hooks run only after the one-time "Hooks need review" trust (see
   [install.md](install.md#codex-cli-optional)); until then the startup-screen check above is
   what alerts you. Headless `codex exec` skips untrusted hooks silently.
+- Check results are what the agent reported. Only the built-in commands are recorded. Codex results are
+  best effort: they never carry staleness (`stale` is `null`), and about one Codex command in nine has no
+  rollout item and is missing (see [Check results](#check-results)).

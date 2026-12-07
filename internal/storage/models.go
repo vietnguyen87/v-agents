@@ -141,6 +141,9 @@ const (
 	ApprovalRejected  ApprovalStatus = "rejected"
 	ApprovalExpired   ApprovalStatus = "expired"
 	ApprovalCancelled ApprovalStatus = "cancelled"
+	// ApprovalAnswered: an agent question answered from the phone, or any request the user
+	// answered in the agent's own terminal prompt before the phone did.
+	ApprovalAnswered ApprovalStatus = "answered"
 )
 
 type ApprovalRequest struct {
@@ -236,3 +239,31 @@ type AuditLog struct {
 	Detail    string    `json:"detail"`
 	CreatedAt time.Time `json:"created_at"`
 }
+
+// CheckRun is one test, build or lint command an agent ran, as its hooks or transcript
+// reported it. Results are recorded, not verified: the agent could forge them.
+type CheckRun struct {
+	ID           string    `gorm:"primaryKey" json:"-"`
+	TaskID       string    `json:"-"`
+	SessionID    string    `json:"session_id"`
+	Provider     string    `json:"-"`
+	Ref          string    `json:"-"`
+	Kind         string    `json:"kind"`
+	CheckText    string    `json:"check"`
+	Result       string    `json:"result"`
+	ExitCode     *int      `json:"exit_code"`
+	OutputTail   string    `json:"output_tail,omitempty"`
+	DurationMs   int64     `json:"duration_ms"`
+	RecordedHead string    `json:"-"`
+	Fingerprint  string    `json:"-"`
+	ObservedAt   time.Time `json:"observed_at"`
+	CreatedAt    time.Time `json:"-"`
+}
+
+// Check run results.
+const (
+	CheckPass        = "pass"
+	CheckFail        = "fail"
+	CheckUnknown     = "unknown"
+	CheckInterrupted = "interrupted"
+)

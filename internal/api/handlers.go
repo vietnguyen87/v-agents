@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -237,6 +238,16 @@ func (s *Server) taskDiff(c *gin.Context) {
 	c.JSON(http.StatusOK, d)
 }
 
+// taskChecks returns the latest recorded test, build and lint results of a task.
+func (s *Server) taskChecks(c *gin.Context) {
+	l, err := s.d.Tasks.Checks(c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, l)
+}
+
 func (s *Server) taskAction(c *gin.Context, fn func(id, actor string) (any, error)) {
 	t, err := fn(c.Param("id"), actor(c))
 	if err != nil {
@@ -450,7 +461,41 @@ func (s *Server) listNotifications(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"notifications": ns, "unread": s.d.Inbox.UnreadCount()})
+	items, err := s.inboxState(ns)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"notifications": items, "unread": s.d.Inbox.UnreadCount()})
+}
+
+// inboxState loads the current state of the listed items' approvals and tasks (one batch
+// query each) and attaches it.
+func (s *Server) inboxState(ns []storage.Notification) ([]inboxItem, error) {
+	var approvalIDs, taskIDs []string
+	seenTask := map[string]bool{}
+	for _, n := range ns {
+		if n.ApprovalID != "" {
+			approvalIDs = append(approvalIDs, n.ApprovalID)
+		}
+		if n.TaskID != "" && !seenTask[n.TaskID] {
+			seenTask[n.TaskID] = true
+			taskIDs = append(taskIDs, n.TaskID)
+		}
+	}
+	approvals, err := s.d.Approvals.ByIDs(approvalIDs)
+	if err != nil {
+		return nil, err
+	}
+	tasks, err := s.d.Tasks.ByIDs(taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	latest, err := s.d.Inbox.LatestSeqs(taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	return inboxItems(ns, approvals, tasks, latest), nil
 }
 
 func (s *Server) readNotification(c *gin.Context) {
@@ -492,6 +537,27 @@ func (s *Server) decide(c *gin.Context, approve bool) {
 		return
 	}
 	s.d.Audit.Record(actor(c), "approval."+verdict, rec.ID, approval.Describe(rec))
+	c.JSON(http.StatusOK, rec)
+}
+
+// answer delivers the user's answers to an agent question (Claude's AskUserQuestion),
+// keyed by question text.
+func (s *Server) answer(c *gin.Context) {
+	var req struct {
+		TaskID  string            `json:"task_id"`
+		Answers map[string]string `json:"answers"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, err)
+		return
+	}
+	rec, err := s.d.Approvals.Answer(c.Param("id"), req.TaskID, req.Answers)
+	if err != nil {
+		s.d.Audit.Record(actor(c), "approval.answer.refused", c.Param("id"), err.Error())
+		fail(c, err)
+		return
+	}
+	s.d.Audit.Record(actor(c), "approval.answer", rec.ID, approval.Describe(rec))
 	c.JSON(http.StatusOK, rec)
 }
 
@@ -566,7 +632,10 @@ func (s *Server) hook(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	d, err := s.d.Tasks.HandleHook(c.Param("provider"), c.Param("event"), c.Query("task_id"), c.GetHeader("X-Hook-Token"), body)
+	d, err := s.d.Tasks.HandleHook(c.Request.Context(), c.Param("provider"), c.Param("event"), c.Query("task_id"), c.GetHeader("X-Hook-Token"), body)
+	if errors.Is(err, context.Canceled) {
+		return // the hook process went away while waiting; nobody reads a reply
+	}
 	if err != nil {
 		s.d.Log.Warn("hook rejected", "provider", c.Param("provider"), "event", c.Param("event"), "err", err)
 		fail(c, err)
