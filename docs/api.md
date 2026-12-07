@@ -35,6 +35,7 @@ address, or the host of `notifications.app_url` or `server.allowed_origins` (any
 | GET | `/api/v1/tasks/{id}` | task, live session, approvals, notifications, usage, events. The task's `base_commit` is the start of its diff: the commit its worktree started at, or the working-tree HEAD at first launch when no worktree was made (empty tree when the repo has no commits); resume keeps it; empty for tasks recorded before it existed. `base_ref` is the start point requested with `branch_from` (see [Start point](#start-point)) |
 | GET | `/api/v1/tasks/{id}/diff` | what the task changed since its base: `{base, base_source: task_start|branch_start|head, isolated, files[{path, old_path, status, additions, deletions, binary, truncated}], truncated, note}`. Covers commits after base, uncommitted tracked changes and non-ignored untracked files; max 500 files. `status`: added, modified, deleted, renamed, copied, type_changed, untracked. `base_source` `branch_start` and `head` are the fallbacks for older tasks (see note). `410` working dir gone, `409` not a git repo |
 | GET | `/api/v1/tasks/{id}/diff?path=P` | `{path, patch, binary, truncated}` for one changed file; `404` when P is not in the file list (including non-local paths). Patch is redacted and cut at 256 KB on a line boundary; binary files have no patch |
+| GET | `/api/v1/tasks/{id}/checks` | test, build and lint commands the agent ran, as its hooks or transcript reported them. Recorded, not verified; see [Checks](#checks) |
 | POST | `/api/v1/tasks/{id}/start` | CREATED → RUNNING (or QUEUED when slots are full) |
 | POST | `/api/v1/tasks/{id}/cancel` | Ctrl+C, then the session is closed after 3 s |
 | POST | `/api/v1/tasks/{id}/complete` | "Mark done": WAITING_FOR_INPUT → COMPLETED (`marked done by user`), session closed as on cancel; other states `409` |
@@ -94,6 +95,35 @@ A new worktree starts at a commit chosen when the task launches: `branch_from` i
 | `base_fetch` | the start point could not be fetched; the local copy was used. `detail` gives the reason, the commit used and when the local ref last moved |
 | `base_ref_missing` | the default start point does not exist here; the worktree started from HEAD. `detail` says so |
 | `worktree_kept` | an archived task's worktree was kept (see [Worktree removal](#worktree-removal)) |
+
+### Checks
+Check results are what the agent's hooks or transcript reported: the test, build and lint commands
+it ran. They are recorded, not verified. The agent holds the hook token and could post anything (see
+[security](security.md#observed-check-results)).
+
+```json
+{"session_id": "…", "session_live": true, "checks": [
+  {"kind": "test", "check": "go test ./...", "result": "pass", "exit_code": 0, "duration_ms": 1200,
+   "observed_at": "…", "session_id": "…", "stale": false},
+  {"kind": "build", "check": "go build ./...", "result": "fail", "exit_code": 1, "duration_ms": 900,
+   "observed_at": "…", "session_id": "…", "stale": true, "output_tail": "./main.go:12:2: undefined: foo"}
+]}
+```
+
+| Field | Notes |
+|---|---|
+| `checks` | newest first: the newest run of each `kind` and `check` pair, at most 5; `[]` when none |
+| `kind` | `test`, `build` or `lint` |
+| `check` | the command without leading env assignments or redirections; a secret-named `key=value` argument shows as `key=[REDACTED]`; redacted, at most 200 characters |
+| `result` | `pass` or `fail` (the check's own exit status); `unknown` (the check ran, but its status is not the check's, see [architecture](architecture.md#check-results)); `interrupted` |
+| `exit_code` | `null` unless the exit code belongs to the check (`pass`, `fail`) |
+| `session_id` | the hostd session the run happened in (also top level: the task's session) |
+| `session_live` | top level: whether the task's session is alive |
+| `observed_at` | the provider's finish time, kept between task creation and now |
+| `stale` | `true` when the work tree differs from the state at the run, `false` when it matches; `null` when unknown (Codex runs, which never get a fingerprint; a run whose fingerprint could not be taken in time or was over its limits; or a work tree that is gone) |
+| `output_tail` | last 2,000 characters, redacted; only on `fail` and `interrupted` |
+
+`404` for an unknown task. A task whose work tree is gone still gets `200`, with every `stale` `null`.
 
 ## Sessions (managed terminals)
 | Method | Path | Notes |
@@ -165,6 +195,11 @@ Subscribe body:
 decision or expiry and returns `{decision: "allow"|"deny"|"", message, approval_id, updated_input?}`;
 `updated_input` (the questions plus the answers) comes only with an answered agent question.
 
+Events hostd registers: Claude Code: SessionStart, UserPromptSubmit, Notification, PermissionRequest,
+PostToolUse, PostToolUseFailure, Stop, SessionEnd. Codex CLI: SessionStart, UserPromptSubmit, PostToolUse,
+PermissionRequest, Stop, SessionEnd. `PostToolUseFailure` (Claude only) reports a Bash command that exited
+non-zero or was interrupted.
+
 ## WebSocket
 `GET /api/v1/events/stream` (upgrade). JSON text frames:
 
@@ -182,8 +217,11 @@ drop anything with seq ≤ their cursor (duplicates) and persist the highest seq
 Event types: `task.created`, `task.status_changed`, `agent.started`, `agent.completed`,
 `agent.failed`, `agent.waiting_for_input`, `agent.permission_requested`,
 `approval.decided`, `session.disconnected`, `host.threshold_exceeded`, `tool.completed`,
-`usage.updated` (`merge_request.updated` is reserved for the optional GitLab integration).
+`usage.updated`, `check.recorded` (`merge_request.updated` is reserved for the optional GitLab integration).
 
 `agent.waiting_for_input` payload: `last_message` is the agent's last reply (redacted, at most
 4,000 characters; `last_message_truncated: true` when cut). The key is absent when the agent
 sent no text.
+
+`check.recorded` (info) is published once for each stored check run. Payload: `kind`, `check`, `result`,
+`session_id`. It creates no Inbox item and no alert.

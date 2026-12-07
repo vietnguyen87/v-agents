@@ -203,6 +203,15 @@ th { color: var(--muted); font-weight: 500; }
 .fnum { font-size: 12px; white-space: nowrap; flex: none; }
 .d-add { color: var(--green); } .d-del { color: var(--red); } .warn { color: var(--amber); }
 .output.diff { max-height: 60vh; margin-bottom: 8px; overflow-wrap: anywhere; }
+/* recorded checks (test / build / lint) */
+.checkrow { flex-wrap: wrap; row-gap: 2px; }
+.cst { font: 13px ui-monospace, Menlo, monospace; width: 1.1em; flex: none; color: var(--muted); }
+.cst.pass { color: var(--green); } .cst.fail { color: var(--red); }
+.cname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 13px ui-monospace, Menlo, monospace; }
+.cmeta { flex-basis: 100%; padding-left: calc(1.1em + 8px); color: var(--muted); font-size: 12px; }
+.checkrow .chev { flex: none; color: var(--muted); transition: transform .15s; }
+.checkrow.open .chev { transform: rotate(90deg); }
+.checktail { padding: 0 2px 10px; } .checktail .btn { margin-top: 8px; }
 .diff span { display: block; min-height: 1.35em; }
 .diff .d-add { background: rgba(52, 199, 123, .13); } .diff .d-del { background: rgba(239, 91, 91, .13); }
 .diff .d-hunk { color: var(--accent); } .diff .d-meta { color: var(--muted); }

@@ -1,7 +1,7 @@
 // Package claude adapts Claude Code. It uses Claude Code's own interfaces only:
 // --session-id/--resume for session identity, --settings to register hooks
-// (SessionStart, UserPromptSubmit, Notification, PermissionRequest, Stop, SessionEnd)
-// that report structured events to the daemon, and stream-json output in headless
+// (SessionStart, UserPromptSubmit, Notification, PermissionRequest, PostToolUse,
+// PostToolUseFailure, Stop, SessionEnd) that report structured events to the daemon, and stream-json output in headless
 // mode. Claude Code's permission system stays in charge: a PermissionRequest hook
 // may answer allow/deny on the user's behalf (and answer AskUserQuestion with an
 // updated input), while Claude shows its normal prompt in the terminal at the same
@@ -68,7 +68,13 @@ type hookMatcher struct {
 }
 
 // hookEvents are the Claude Code hook events forwarded to the daemon.
-var hookEvents = []string{"SessionStart", "UserPromptSubmit", "Notification", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd"}
+// PostToolUseFailure reports commands that exited non-zero (PostToolUse fires on success only).
+var hookEvents = []string{"SessionStart", "UserPromptSubmit", "Notification", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd"}
+
+// HookCommandRun reads a finished Bash command from a PostToolUse or PostToolUseFailure payload.
+func (p *Provider) HookCommandRun(hookEvent string, payload map[string]any) (agent.CommandRun, bool) {
+	return agent.BashRunFromHook(hookEvent, payload)
+}
 
 func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 	if req.HookCommand == nil {

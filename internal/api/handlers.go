@@ -238,6 +238,16 @@ func (s *Server) taskDiff(c *gin.Context) {
 	c.JSON(http.StatusOK, d)
 }
 
+// taskChecks returns the latest recorded test, build and lint results of a task.
+func (s *Server) taskChecks(c *gin.Context) {
+	l, err := s.d.Tasks.Checks(c.Param("id"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, l)
+}
+
 func (s *Server) taskAction(c *gin.Context, fn func(id, actor string) (any, error)) {
 	t, err := fn(c.Param("id"), actor(c))
 	if err != nil {

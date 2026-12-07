@@ -96,6 +96,9 @@ type Manager struct {
 	transcripts sync.Map        // task ID -> provider transcript path reported by hooks
 	hooked      sync.Map        // session ID -> true once any hook arrived from that session
 	prompts     sync.Map        // session ID -> kind of the startup prompt currently announced
+
+	rolloutMu      sync.Mutex       // serialises transcript command reads
+	rolloutOffsets map[string]int64 // "taskID|transcript path" -> offset read so far (under rolloutMu)
 }
 
 func NewManager(db *gorm.DB, bus *event.Bus, reg *agent.Registry, tmux *session.Tmux, ws *workspace.Manager,

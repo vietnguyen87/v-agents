@@ -12,14 +12,16 @@ GOTOOLCHAIN=local go test ./...
 | `internal/command` | EN/VI intent table, parameter validation (injection), confirmation binding and single use |
 | `internal/event` | global/per-session ordering, replay after cursor, lagged subscribers |
 | `internal/notification` | Web Push (no network, fake push services): RFC 8291 test vector and size limits; VAPID JWT verifies and is reused for an hour; fan-out where one stuck device does not delay the others (15 s deadline); result classes (404/410/`VapidPkHashMismatch` delete, 429/5xx/network retry, `Retry-After`, other 4xx kept as last error); no redirects, endpoint never in an error; endpoint allowlist; Teams only when no phone accepted the alert; excerpt only when enabled and cut to fit; subscription store: prune of revoked tokens and other keys, 10-per-token cap, endpoint takeover, test sends once, VAPID key created once |
+| `internal/check` | built-in command list; `pass`/`fail` only for a clean last statement (no pipe, background, loop or condition; `cd` and env assignments only before it); env values never kept; secret-named arguments masked; 200-character cap |
 | `internal/storage/sqlite` | idempotent migrations, WAL, backup/restore; migration `0005` upgrades an existing database and cascades on token delete |
-| `internal/agent/claude` | hook registration, permission mode untouched, resume/headless argv, usage parsing, hook output format |
-| `internal/agent/codex` | per-event `-c hooks.<Event>` overrides and TOML quoting, launch argv order |
+| `internal/agent` | Bash hook payloads (`bashrun_test.go`): `PostToolUse` exit 0, `PostToolUseFailure` `Exit code N` and interrupts; denied, blocked, timed-out and background calls not recorded |
+| `internal/agent/claude` | hook registration (incl. `PostToolUseFailure`), permission mode untouched, resume/headless argv, usage parsing, hook output format |
+| `internal/agent/codex` | per-event `-c hooks.<Event>` overrides and TOML quoting, launch argv order (golden argv); rollout read: `CommandExecution` runs, offsets, oversized lines, unsafe paths refused |
 | `internal/session` | resize with/without attached clients, raw-log cleaning (all escape forms, cursor-positioned text), captured screen survives cleaning |
-| `internal/task` | lifecycle transition table; diff base resolution (recorded base, branch-start and HEAD fallbacks, missing base); launch copies `.worktreeinclude` files and keeps the worktree on failure; copy warnings are capped and redacted; start point (`startpoint_test.go`): fresh default fetch, fetch failure → local ref with `base_fetch`, missing default → HEAD with `base_ref_missing`, chosen ref used, isolation defaults, `branch_from` requires worktree |
-| `internal/api` | Host allow-list (421 on every kind of route and the WebSocket upgrade); valid token works after the lockout (HTTP and WebSocket), bounded audit rows; approve of a cut request → 409, list fields; archive body and 409 with preview; worktree preview and removal endpoints; push routes: body validation (allowlist, P-256 point, 16-byte auth, `key_changed`), `push_disabled`, status/delete/test only for the caller's own rows, endpoint canonicalised; `/sw.js` served from the root with `no-cache`; repositories report `isolation` and the defaults, `branch_from` validation (`startpoint_test.go`) |
+| `internal/task` | lifecycle transition table; diff base resolution (recorded base, branch-start and HEAD fallbacks, missing base); launch copies `.worktreeinclude` files and keeps the worktree on failure; copy warnings are capped and redacted; start point (`startpoint_test.go`): fresh default fetch, fetch failure → local ref with `base_fetch`, missing default → HEAD with `base_ref_missing`, chosen ref used, isolation defaults, `branch_from` requires worktree; check recording (`checks_test.go`): Claude and Codex runs, `PostToolUseFailure` status, recording rules, newest per check with `stale` |
+| `internal/api` | Host allow-list (421 on every kind of route and the WebSocket upgrade); valid token works after the lockout (HTTP and WebSocket), bounded audit rows; approve of a cut request → 409, list fields; archive body and 409 with preview; worktree preview and removal endpoints; push routes: body validation (allowlist, P-256 point, 16-byte auth, `key_changed`), `push_disabled`, status/delete/test only for the caller's own rows, endpoint canonicalised; `/sw.js` served from the root with `no-cache`; repositories report `isolation` and the defaults, `branch_from` validation (`startpoint_test.go`); `GET /tasks/{id}/checks` (`checks_test.go`) |
 | `internal/app` | enabling Web Push alone builds the sender and the alert loop; the VAPID key survives a restart |
-| `internal/workspace` | task diff on temp repos: commits, uncommitted and untracked files, filter drivers not run (smudge included, at worktree add and restore, also behind `includeIf` onbranch/gitdir), `submodule.recurse` not followed by worktree add, literal pathspecs, symlinks not followed, unchanged paths refused, branch-start reflog; `.worktreeinclude` copy (ignored literal paths only, no overwrite, cap copies nothing, linked list refused); worktree removal (clean branch deleted, blockers, reset-away commits, ignored-file losses, location, prune and restore); start point (`startpoint_test.go`): ref checks, remote-branch split, fetch against a local bare remote (fails fast when unreachable, ignores the repository's ssh command), resolution, worktree from a given commit |
+| `internal/workspace` | task diff on temp repos: commits, uncommitted and untracked files, filter drivers not run (smudge included, at worktree add and restore, also behind `includeIf` onbranch/gitdir), `submodule.recurse` not followed by worktree add, literal pathspecs, symlinks not followed, unchanged paths refused, branch-start reflog; `.worktreeinclude` copy (ignored literal paths only, no overwrite, cap copies nothing, linked list refused); worktree removal (clean branch deleted, blockers, reset-away commits, ignored-file losses, location, prune and restore); start point (`startpoint_test.go`): ref checks, remote-branch split, fetch against a local bare remote (fails fast when unreachable, ignores the repository's ssh command), resolution, worktree from a given commit; check fingerprint (`fingerprint_test.go`): staged, unstaged and untracked content, no repository program run, links and FIFOs not followed |
 | `tests` (E2E) | builds `hostd`, runs `--self-test` and `--screenshot` against real tmux + git with the mock agent |
 
 ### The self-test (`hostd --self-test report.json`)
@@ -36,7 +38,7 @@ over HTTP/WebSocket:
 9. **startup_prompt** — a startup screen with no hook → WAITING_FOR_APPROVAL + Inbox item (Open terminal only); Enter clears it → RUNNING → COMPLETED
 10. **restart_and_done** — no provider session id before the first hook; resume after a cancel at the startup screen starts a new session; WAITING_FOR_INPUT → Mark done → COMPLETED, again → 409
 11. **reply** — the Inbox item of a task waiting for input carries the agent's last reply; a quick reply reaches the agent; a reply once the task moved on is refused
-12. **diff** — a task records `base_commit` at launch; the diff lists a modified tracked file and a new untracked file, marks the task not isolated with a note; a file patch is redacted; an unlisted path → 404
+12. **diff** — a task records `base_commit` at launch; the diff lists a modified tracked file and a new untracked file, marks the task not isolated with a note; a file patch is redacted; an unlisted path → 404. The same step runs the mock `checks` scenario: `/checks` lists `go test ./...` as pass, `go build ./...` as fail with its output tail (exit 1), and `go vet ./... | tail -3` as unknown; no Inbox item is made for `check.recorded`
 13. **worktree_lifecycle** — the sandbox repo ignores `.env` and `plans/` through `core.excludesFile`, and `.worktreeinclude` lists `.env`. A worktree task gets `.env`; a clean archive removes the worktree and its empty branch; a task that writes `plans/r.md` keeps its worktree on archive, with a `worktree.warning` Inbox item naming `plans/`; a stale `loss_hash` → 409; the confirmed hash → removed; resume recreates the worktree at the same path with `.env`; an untracked file is a blocker: removal → 409, archive keeps it
 14. **start_point** — the sandbox repo has a bare `origin`; the main checkout sits on `feat/local` with a commit of its own while `origin/master` has moved on. A task with default settings gets a worktree that starts at the freshly fetched `origin/master`, its diff lacks the feature commit, and it has no warning; "Branch from" `feat/local` starts at the feature commit; `branch_from` starting with `-` → 400; with the remote URL made unreachable the task still starts from the local `origin/master` and gets one `worktree.warning` naming the fetch failure and that commit
 15. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
@@ -98,6 +100,7 @@ task started by your own hostd asks for "Hooks need review" once more.
   implemented and documented; real connectivity must be tested in your environment.
 - The web client was syntax-checked and its API calls are the ones exercised by the E2E
   suite, but it has not been driven in a real phone browser by an automated test.
+- Check results on a real phone (see [Check results on the phone](#check-results-on-the-phone-y)).
 - Native SSH client flows (key auth, fingerprint prompt) are those of your SSH app; hostd only
   reports the fingerprints and the attach command.
 
@@ -127,6 +130,28 @@ Device checklist on the iPhone (pending; the record is in the [roadmap](project-
 7. Teams receives nothing while push works. Turn alerts off on the phone: the next alert goes to
    Teams.
 8. Throwaway token: subscribe a second browser with a temporary token, revoke it; no pushes arrive.
+
+## Check results on the phone (#Y)
+**Status: not yet checked on a real phone.** Done so far: the automated tests and the self-test `diff` step
+above, and a headless Chrome run on 2026-12-07 at 390 px against a sandbox hostd with the mock `checks`
+scenario (all row states, the output tail and Open Terminal, a `check.recorded` event while a tail is open,
+an out-of-order response).
+
+Real phone check, with a Claude task on a small Go repository (a task with a working directory shows
+Checks above Changes). Ask the agent to run `go test ./...` (passes), `go build ./...` (fails),
+`go test ./... 2>&1 | tail -3`, then edit a file, then `git add -A && git commit -m x`, then `go test ./...`
+again. On the phone, check:
+
+| # | Check | Expected |
+|---|---|---|
+| 1 | `go test ./...` | pass, ✓ |
+| 2 | `go build ./...` | fail, ✗ with exit code; tapping it shows the output tail; Open Terminal appears only while the session is live |
+| 3 | `go test … \| tail -3` | unknown, "result unknown" |
+| 4 | after the edit | the earlier rows show "code changed since" |
+| 5 | after the commit and the re-run | the newest `go test ./...` row is not stale |
+| 6 | a task that ran no checks | "No check result recorded" |
+
+These show what the agent reported, not what the code does.
 
 ## Manual end-to-end checklist
 1. Start hostd, open the web app, paste the bootstrap token → connection dot turns green.

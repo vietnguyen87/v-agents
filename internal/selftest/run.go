@@ -477,9 +477,70 @@ func stepDiff(sb *Sandbox) (string, error) {
 	if code, _ := sb.API("GET", "/api/v1/tasks/"+t.ID+"/diff?path=../../etc/passwd", nil, nil); code != 404 {
 		return "", fmt.Errorf("a path outside the change list returned %d, want 404", code)
 	}
+	checks, err := stepChecks(sb)
+	if err != nil {
+		return "", err
+	}
 	return fmt.Sprintf("base %s recorded at launch; diff listed README.md (%s) and diff-check.txt (%s), "+
-		"not isolated with a note; file patch redacted the token; unlisted path → 404",
-		t.BaseCommit[:8], got["README.md"], got["diff-check.txt"]), nil
+		"not isolated with a note; file patch redacted the token; unlisted path → 404; %s",
+		t.BaseCommit[:8], got["README.md"], got["diff-check.txt"], checks), nil
+}
+
+// stepChecks: the mock reports three Bash runs through Claude-shaped hooks; /checks lists a
+// pass, a fail with its output tail and a piped (unknown) run, and no Inbox item is made.
+func stepChecks(sb *Sandbox) (string, error) {
+	t, err := sb.CreateTask("Checks", "testing", "interactive", "checks")
+	if err != nil {
+		return "", err
+	}
+	if t, err = sb.WaitStatus(t.ID, 15*time.Second, storage.StatusWaitingForInput); err != nil {
+		return "", err
+	}
+	// Let the agent finish, whatever the checks below find, so it frees its slot.
+	defer sb.API("POST", "/api/v1/tasks/"+t.ID+"/reply", map[string]any{"text": "done"}, nil)
+	var l struct {
+		SessionID   string `json:"session_id"`
+		SessionLive bool   `json:"session_live"`
+		Checks      []struct {
+			Kind, Check, Result string
+			OutputTail          string `json:"output_tail"`
+			ExitCode            *int   `json:"exit_code"`
+			Stale               *bool  `json:"stale"`
+		} `json:"checks"`
+	}
+	if _, err := sb.API("GET", "/api/v1/tasks/"+t.ID+"/checks", nil, &l); err != nil {
+		return "", err
+	}
+	got := map[string]string{}
+	for _, c := range l.Checks {
+		code := "-"
+		if c.ExitCode != nil {
+			code = fmt.Sprint(*c.ExitCode)
+		}
+		got[c.Check] = c.Result + " " + code
+		if c.Result == "fail" && !strings.Contains(c.OutputTail, "undefined: foo") {
+			return "", fmt.Errorf("failed check has no output tail: %+v", c)
+		}
+		if c.Result != "fail" && c.OutputTail != "" {
+			return "", fmt.Errorf("output kept for a %s check", c.Result)
+		}
+	}
+	want := map[string]string{"go test ./...": "pass 0", "go build ./...": "fail 1", "go vet ./...": "unknown -"}
+	if len(got) != len(want) || got["go test ./..."] != want["go test ./..."] || got["go build ./..."] != want["go build ./..."] ||
+		got["go vet ./..."] != want["go vet ./..."] {
+		return "", fmt.Errorf("checks listed %v, want %v", got, want)
+	}
+	if l.SessionID != t.SessionID || !l.SessionLive {
+		return "", fmt.Errorf("session %q live=%v, want the task's live session", l.SessionID, l.SessionLive)
+	}
+	var inbox struct {
+		Notifications []storage.Notification `json:"notifications"`
+	}
+	sb.API("GET", "/api/v1/notifications?type=check.recorded", nil, &inbox)
+	if len(inbox.Notifications) != 0 {
+		return "", errors.New("check.recorded created an Inbox notification")
+	}
+	return fmt.Sprintf("checks: %v, no Inbox item", got), nil
 }
 
 func stepConcurrencyRecovery(sb *Sandbox) (string, error) {

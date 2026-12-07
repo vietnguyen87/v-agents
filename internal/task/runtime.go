@@ -286,11 +286,23 @@ func (m *Manager) HandleHook(ctx context.Context, provider, hookEvent, taskID, t
 	case "PostToolUse":
 		m.closeAnsweredInTerminal(t, p)
 		m.setStatusIf(t.ID, storage.StatusRunning, "agent is working", storage.StatusWaitingForInput, storage.StatusWaitingForApproval)
+		m.observeCommands(t, hookEvent, p)
+	case "PostToolUseFailure":
+		m.closeAnsweredInTerminal(t, p)
+		if interrupt, _ := p["is_interrupt"].(bool); interrupt && t.Provider == "claude" && t.Mode == agent.ModeInteractive &&
+			!m.approvals.PendingForTask(t.ID) {
+			// Interrupted in the terminal: Claude waits at its prompt, as after hookGone.
+			m.setStatusIf(t.ID, storage.StatusWaitingForInput, "tool interrupted in the terminal", storage.StatusRunning, storage.StatusWaitingForApproval)
+		} else {
+			m.setStatusIf(t.ID, storage.StatusRunning, "agent is working", storage.StatusWaitingForInput, storage.StatusWaitingForApproval)
+		}
+		m.observeCommands(t, hookEvent, p)
 	case "UserPromptSubmit":
 		m.setStatusIf(t.ID, storage.StatusRunning, "agent is working", storage.StatusWaitingForInput, storage.StatusWaitingForApproval)
 	case "Notification":
 		m.onNotification(t, p)
 	case "Stop":
+		m.observeCommands(t, hookEvent, p) // before onStop, so the phone redraws once with the checks
 		m.onStop(t, p)
 	case "SessionEnd":
 		if s, err := m.Session(t.SessionID); err == nil {

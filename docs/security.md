@@ -72,6 +72,15 @@ account can do anything you can. Treat tokens like SSH keys.
   (`O_NOFOLLOW`; `O_NONBLOCK` so a FIFO cannot hang the request).
 - Diff patches pass `security.Redact` (known secret shapes) before being cut at 256 KB, so a
   cut never splits a secret. Only files listed as changed can be fetched.
+- Check fingerprints (`workspace/fingerprint.go`) use the same runner, with `git diff --no-textconv
+  --no-ext-diff --no-renames` against the recorded HEAD. Each changed or untracked file is read through
+  `os.Root` with `O_NOFOLLOW|O_NONBLOCK`: a symbolic link is hashed as its target text and never followed,
+  and a FIFO or other special file is hashed by its mode and never opened. Files over 1 MB count by size and
+  mtime. The whole fingerprint has a 3 s budget.
+- Codex rollout reads (`agent/codex/rollout.go`) check the hook's `transcript_path`, which the agent
+  supplies. It must resolve, after symlinks, to a regular `rollout-*.jsonl` file under `$CODEX_HOME/sessions`
+  (default `~/.codex/sessions`); anything else is refused. Reads are capped at 4 MB, and lines over 1 MB are
+  skipped.
 
 ### Worktree lifecycle
 - Creating, restoring and removing worktrees (`git worktree add/remove/prune`, `update-ref -d`)
@@ -102,6 +111,19 @@ account can do anything you can. Treat tokens like SSH keys.
   list cannot reach anything outside the main checkout, but it can make hostd copy the user's
   gitignored local files into a worktree.
 - Copy problems are shown in the Inbox redacted, and the webhook alert carries no paths.
+
+### Observed check results
+- **Recorded, not verified.** The agent holds its task's hook token (in the launch environment), so it can
+  post hook events itself. A `pass` on the phone is what the agent reported, and a forged one looks the same.
+  Treat it as evidence, not as proof that the code passes.
+- Stored command text: leading env assignments (and an `env` wrapper) are dropped, so their values are never
+  stored. A `key=value` argument whose key contains `token`, `secret`, `password`, `authorization`, `api_key`,
+  `apikey`, `private_key` or `cookie` keeps only its key, shown as `key=[REDACTED]`. The rest goes through
+  `security.Redact` and is cut at 200 characters.
+- Output tail (`fail` and `interrupted` only): `security.Redact` and the last 2,000 characters. A secret printed
+  in a shape `Redact` does not know is kept, and shown on the phone.
+- Check results are stored in the database and in the `check.recorded` event payload (kind, check text, result,
+  session id). They are not sent to alerts, the Teams webhook or Web Push.
 
 ## Agent permissions
 - Claude Code's own permission system stays in charge. hostd never adds

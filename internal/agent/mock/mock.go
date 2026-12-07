@@ -17,6 +17,8 @@
 //	                   by spaces, then for one too long to store whole, then finishes
 //	question           asks Claude-style AskUserQuestion questions (Questions), prints the
 //	                   answers it receives, then finishes
+//	checks             reports three Bash check runs like Claude Code's hooks (CheckRuns:
+//	                   a passing test, a failing build, a piped vet), then waits like idle
 package mock
 
 import (
@@ -87,6 +89,25 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 }
 
 func (p *Provider) Usage(agent.UsageSource) (*agent.Usage, error) { return nil, nil }
+
+// HookCommandRun reads Bash runs from the mock's Claude-shaped hook payloads.
+func (p *Provider) HookCommandRun(hookEvent string, payload map[string]any) (agent.CommandRun, bool) {
+	return agent.BashRunFromHook(hookEvent, payload)
+}
+
+// CheckRun is one hook the "checks" scenario sends.
+type CheckRun struct {
+	Event   string
+	Command string
+	Error   string // PostToolUseFailure error text
+}
+
+// CheckRuns are the runs of the "checks" scenario: pass, fail with output, and unknown.
+var CheckRuns = []CheckRun{
+	{Event: "PostToolUse", Command: "cd . && go test ./..."},
+	{Event: "PostToolUseFailure", Command: "go build ./...", Error: "Exit code 1\n./main.go:12:2: undefined: foo"},
+	{Event: "PostToolUse", Command: "go vet ./... | tail -3"},
+}
 
 // IdleQuestion is the final reply the "idle" scenario reports when its first turn ends.
 const IdleQuestion = "The analysis is done.\nShould I continue with the cleanup?"
@@ -163,6 +184,20 @@ func Run(scenario, sessionID, files string) int {
 			time.Sleep(time.Second)
 		}
 		send("Stop", map[string]any{}, 5*time.Second)
+		return 0
+	case "checks":
+		for i, r := range CheckRuns {
+			pl := map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": r.Command},
+				"tool_use_id": fmt.Sprintf("mock-check-%d", i), "duration_ms": 1200}
+			if r.Error != "" {
+				pl["error"], pl["is_interrupt"] = r.Error, false
+			}
+			send(r.Event, pl, 5*time.Second)
+			say("ran " + r.Command)
+		}
+		say("turn finished; waiting for input (type a line)")
+		send("Stop", map[string]any{"last_assistant_message": "Checks ran."}, 5*time.Second)
+		bufio.NewReader(os.Stdin).ReadString('\n')
 		return 0
 	case "write_files":
 		for _, f := range strings.Split(files, ",") {

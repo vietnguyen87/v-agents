@@ -88,6 +88,7 @@ const S = {
   qdrafts: {}, // approval id -> question index -> { picks: [labels], other: text }, kept across redraws
   qdata: {}, // approval id -> its checked questions; answers are keyed by their exact text
   lastReplies: {}, sheetStale: null, // task id whose open sheet needs a redraw
+  checksStale: null, // task id whose open sheet needs its checks block reloaded
 };
 
 function toast(msg, sev = 'info') {
@@ -262,7 +263,8 @@ async function openTask(id) {
       ${ended && !t.archived ? `<button class="btn" data-act="archive" data-id="${t.id}" ${liveWt ? 'data-wt="1"' : ''}>Archive</button>` : ''}
       ${ended && liveWt ? `<button class="btn" data-act="wtsheet" data-mode="remove" data-id="${t.id}">Remove worktree</button>` : ''}
     </div>
-    ${t.working_dir ? `<h3>Changes</h3><div id="changes" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>` : ''}
+    ${t.working_dir ? `<h3>Checks</h3><div id="checks" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>
+    <h3>Changes</h3><div id="changes" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>` : ''}
     ${t.description ? `<h3>Description</h3><div class="card">${esc(t.description)}</div>` : ''}
     <details class="adv tech"${techOpen ? ' open' : ''}><summary>Technical details</summary>
     <dl class="kv card">
@@ -288,7 +290,11 @@ async function openTask(id) {
   const rf = $('#sheetContent form[data-reply]');
   if (rf) rf.elements.text.value = S.drafts[t.id] || ''; // drafts are shared with the Inbox
   $$('#sheetContent form[data-question]').forEach(paintQuestion);
-  if (t.working_dir) loadChanges(t.id);
+  if (t.working_dir) {
+    if (S.checksStale === t.id) S.checksStale = null;
+    loadChecks(t.id);
+    loadChanges(t.id);
+  }
 }
 
 // ---------------------------------------------------------------- worktree removal
@@ -353,6 +359,43 @@ async function worktreeAction(id, path, body, mode) {
     toast(err.message, 'error');
   }
 }
+
+// Test, build and lint commands the agent ran, as its hooks or transcript reported them
+// (recorded, not verified). checksReq numbers loads so an older response never replaces
+// a newer one.
+const CHECK_ICON = { pass: '✓', fail: '✗', unknown: '•', interrupted: '⏹' };
+let checksReq = 0;
+async function loadChecks(id) {
+  const req = ++checksReq;
+  let d;
+  try { d = await api(`/api/v1/tasks/${id}/checks`); } catch (e) { d = { error: e.message }; }
+  const box = $('#checks');
+  if (req !== checksReq || !box || box.dataset.task !== id) return; // newer load, or the sheet moved on
+  if (d.error) { box.innerHTML = `<div class="meta">${esc(d.error)}</div>`; return; }
+  if (!d.checks.length) { box.innerHTML = '<div class="meta">No check result recorded</div>'; return; }
+  box.innerHTML = `<ul class="files checks">${d.checks.map((c) => checkRowHTML(c, d)).join('')}</ul>`;
+}
+
+function checkRowHTML(c, d) {
+  const meta = [ago(c.observed_at)];
+  if (c.result === 'fail') meta.push(`exit ${esc(c.exit_code)}`);
+  if (c.result === 'unknown') meta.push('result unknown');
+  if (c.result === 'interrupted') meta.push('interrupted');
+  if (c.stale) meta.push('<span class="warn">code changed since</span>');
+  const expands = c.result === 'fail' || c.result === 'interrupted';
+  // The chevron sits on the first line, next to the check; the meta line wraps below.
+  const head = `<span class="cst ${esc(c.result)}">${CHECK_ICON[c.result] || '•'}</span>
+    <span class="cname" title="${esc(c.check)}">${esc(c.check)}</span>${expands ? '<span class="chev">▸</span>' : ''}
+    <span class="cmeta">${meta.join(' · ')}</span>`;
+  if (!expands) return `<li><div class="filebtn checkrow">${head}</div></li>`;
+  const term = c.session_id && c.session_id === d.session_id && d.session_live
+    ? `<button class="btn" data-act="openterm" data-session="${esc(c.session_id)}">Open Terminal</button>` : '';
+  return `<li><button class="filebtn checkrow" data-act="checktail">${head}</button>
+    <div class="checktail hidden"><div class="output">${esc(c.output_tail || 'No output recorded.')}</div>${term}</div></li>`;
+}
+
+// An open check output or file diff would close on a redraw of its block.
+const checksBusy = () => !!($('#checks .checktail:not(.hidden)') || $('#changes .patch:not(.hidden)'));
 
 const FILE_STATUS = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R', copied: 'C', type_changed: 'T', untracked: 'U' };
 
@@ -999,6 +1042,8 @@ function onEvent(ev, ws, p) {
   const live = Date.now() - new Date(ev.created_at).getTime() < 60000;
   if (live && (ev.severity !== 'info' || ['agent.completed', 'agent.waiting_for_input'].includes(ev.type))) toast(ev.message, ev.severity);
   if (ev.task_id && SHEET_REFRESH.has(ev.type) && sheetShows(`task:${ev.task_id}`)) S.sheetStale = ev.task_id;
+  // A recorded check reloads only the checks block, never the whole sheet or the file list.
+  if (ev.type === 'check.recorded' && ev.task_id && sheetShows(`task:${ev.task_id}`)) S.checksStale = ev.task_id;
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
     refreshUnread();
@@ -1006,6 +1051,9 @@ function onEvent(ev, ws, p) {
     // The open task sheet shows the agent's new reply or approval; not while a reply is typed.
     if (!S.sheetStale || !sheetShows(`task:${S.sheetStale}`)) S.sheetStale = null;
     else if (!replyFocused()) { openTask(S.sheetStale); S.sheetStale = null; } // else: on focusout
+    // Checks: not while an output or diff is open there; then the next sheet open reloads them.
+    if (S.checksStale && !sheetShows(`task:${S.checksStale}`)) S.checksStale = null;
+    else if (S.checksStale && !checksBusy()) { const id = S.checksStale; S.checksStale = null; loadChecks(id); }
     // Redrawing the Inbox while the user types a reply would close the phone keyboard;
     // refresh once the field loses focus instead.
     if (S.tab === 'inbox') { if (replyFocused()) S.inboxStale = true; else loadInbox(); }
@@ -1372,6 +1420,7 @@ document.addEventListener('click', async (e) => {
     case 'approve': case 'reject': await decide(d.id, d.task, d.act === 'approve'); openTask(d.task); break;
     case 'openterm': closeSheet(); showTab('terminal'); loadSessions(d.session); break;
     case 'difffile': toggleFileDiff(btn); break;
+    case 'checktail': btn.nextElementSibling.classList.toggle('hidden'); btn.classList.toggle('open'); break;
     case 'addrepo': addRepoForm(); break;
     case 'profiles': profilesSheet(); break;
     case 'useprofile': store.set('activeProfile', d.id); S.seen.clear(); connectEvents(); profilesSheet(); showTab(S.tab); break;
