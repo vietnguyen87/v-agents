@@ -100,7 +100,6 @@ task started by your own hostd asks for "Hooks need review" once more.
   implemented and documented; real connectivity must be tested in your environment.
 - The web client was syntax-checked and its API calls are the ones exercised by the E2E
   suite, but it has not been driven in a real phone browser by an automated test.
-- Check results on a real phone (see [Check results on the phone](#check-results-on-the-phone-y)).
 - Native SSH client flows (key auth, fingerprint prompt) are those of your SSH app; hostd only
   reports the fingerprints and the attach command.
 
@@ -132,10 +131,15 @@ Device checklist on the iPhone (pending; the record is in the [roadmap](project-
 8. Throwaway token: subscribe a second browser with a temporary token, revoke it; no pushes arrive.
 
 ## Check results on the phone (#Y)
-**Status: not yet checked on a real phone.** Done so far: the automated tests and the self-test `diff` step
-above, and a headless Chrome run on 2026-12-07 at 390 px against a sandbox hostd with the mock `checks`
-scenario (all row states, the output tail and Open Terminal, a `check.recorded` event while a tail is open,
-an out-of-order response).
+**Status: passed on a real phone on 2026-12-07** (the user's own hostd, Claude Code 2.1.334 and codex-cli
+0.174.0, a small Go repository, all six rows below). Codex rows never show "code changed since", by design.
+Before that: the automated tests, the self-test `diff` step above, and a headless Chrome run at 390 px
+against a sandbox hostd with the mock `checks` scenario.
+
+Setup notes found during the check: agents need `go` on the PATH hostd runs with (run
+`deploy/launchd-agent.sh install` from a terminal where `go` works), and Codex's `workspace-write` sandbox
+must be allowed to write the Go build cache (`[sandbox_workspace_write] writable_roots` in
+`~/.codex/config.toml`, set to the output of `go env GOCACHE`).
 
 Real phone check, with a Claude task on a small Go repository (a task with a working directory shows
 Checks above Changes). Ask the agent to run `go test ./...` (passes), `go build ./...` (fails),

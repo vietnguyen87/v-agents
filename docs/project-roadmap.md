@@ -28,7 +28,8 @@ I–M were added on 2026-12-03 after comparing with Orca (see
 after a second Orca review ([follow-up](#follow-up-2026-12-05)); V and W were added on 2026-12-06
 after reviewing Pygg Sync ([Reference: Pygg Sync review](#reference-pygg-sync-review-2026-12-06));
 X was added on 2026-12-06 after checking why Done tasks keep their worktrees.
-All ids stay stable when items move. Items 1, 3, 5, 7, B, D, E, H, I, K and C are done; items 10 and 11 are closed.
+Y was added on 2026-12-07 after reviewing the daily phone workflow.
+All ids stay stable when items move. Items 1, 3, 5, 7, B, D, E, H, I, K, C and Y are done; items 10 and 11 are closed.
 
 ### Stage 1 — this week
 
@@ -272,6 +273,26 @@ of the agent's latest response); D, E and I are built and tested together.
 
 ### Stage 4 — choose where a task starts and review it from the phone
 
+- ~~**#Y Show observed test and build results next to the task diff (planned in
+  [plans/261207-1609-observed-check-results](../plans/261207-1609-observed-check-results/plan.md)).**~~
+  **Done 2026-12-07.** Checks sit above Changes in the task sheet: the newest run of each test, build
+  or lint command, ✓ / ✗ with the exit code / "result unknown" for piped or compound commands, the time,
+  "code changed since", and the output tail with Open Terminal on a failure. Results come from Claude's
+  `PostToolUse`/`PostToolUseFailure` hooks and Codex's rollout file, and are recorded, not verified.
+  Checked on the phone on 2026-12-07 with real Claude and Codex tasks on a small Go repository. Codex
+  results are best effort: no "code changed since", and a run is missing when Codex writes no rollout
+  item for it. When an agent
+  finishes, the phone already shows what changed. Showing what ran and how it ended lets
+  the developer decide whether to continue or inspect the failure without searching terminal
+  history. This is most useful for developers who review tasks from the phone.
+  - Show the latest observed test and build results in **Changes**, with the command,
+    pass or fail, and time. Open available failure details or jump to that task's Terminal.
+  - Record a result when V-Agents can observe both the command and its exit status and
+    associate them with the task and worktree. Agent-reported results remain in the #Q
+    hand-off. Show "No check result recorded" when an observed result is unavailable.
+  - Flag results when code has changed since the check. Verify the phone view with a
+    passing check, a failed check, a subsequent edit, and a task with no recorded result.
+
 - ~~**#Q Structured hand-off when the agent finishes (added 2026-12-05; planned in
  [plans/261205-1959-structured-handoff](../plans/261205-1959-structured-handoff/plan.md)).**~~
  **Done 2026-12-05.**
@@ -431,14 +452,20 @@ of the agent's latest response); D, E and I are built and tested together.
  only). Next round: S6–S9 and govulncheck; S2 is the user's be-tix settings.
 - **#F Protect the token without a native app.** Per-device tokens with expiry or sliding
  expiry, plus "sign out other devices". Covers most of the reason for item 8.
+- **Setup diagnostics (conditional).** Add `hostd doctor` and guided connection checks
+  if initial phone pairing or reconnect problems recur. Check host readiness, connectivity
+  and authentication, provider hooks, and actual push delivery to the phone. Reuse the
+  existing self-test checks where applicable.
 
 ### Stage 7 — larger or conditional
 
 - **#2 Adopt Claude/Codex sessions started outside hostd.** Sessions launched directly in a
  terminal are invisible to the app; the workaround is to always start them through hostd.
  Hooks are registered at launch, so a likely approach is to list the provider's recent
- sessions and "resume into hostd" by provider session id. Do a small time-boxed spike
- before writing a plan.
+  sessions and resume by provider session id. Start with a time-boxed Claude Code spike:
+  list recent sessions, show the working directory, and require confirmation before
+  resuming in an allowed folder. Verify how to avoid running a second turn while the
+  original session is active and how to show whether the session uses a task worktree.
   - Pygg Sync (2026-12-06) shows both halves work: it installs observe-only hooks in the
   user's global `~/.claude/settings.json` (install and uninstall touch only its own entries,
   and the hook always exits 0), and continues a session started on the PC with
@@ -534,6 +561,13 @@ answers "does anything need me" without opening anything:
 with "No such file or directory" (seen in Codex logs on 2026-12-01).
 
 ## Suggested order
+
+**Daily phone workflow (2026-12-07).** Do #Y next (done 2026-12-07), then the Claude Code spike for #2.
+Move #2 ahead if most sessions begin in an IDE or terminal and are missing from the phone.
+Prioritize setup diagnostics when pairing or reconnect problems repeatedly block use.
+Use the current Go host and PWA for these items.
+
+Previous sequencing (2026-12-06):
 
 Web Push (T, done 2026-12-05) → Q (done 2026-12-05) → U (done 2026-12-05) → R (done 2026-12-05)
 → V (built 2026-12-06, deploy pending) → J → A → rest of G → 4 → F → N + L → spike for 2. Do W, S, O, P, M and 9 only
@@ -661,6 +695,8 @@ agents: no observed pain point, and each extra agent is an adapter to maintain.
 (`cmd/hostd/main.go`). Pygg Sync caps hook I/O at 350 ms; hostd waits up to 5 s for
 non-approval events, which only matters if hostd hangs while still accepting connections.
 
-**Smaller ideas, not added:** a chat view of the last 30 transcript messages (the Inbox already
-shows the last reply and the Terminal tab the rest); the latest test/build result per project,
-read from hook events (useful on the task card later, not needed now).
+**Follow-up (2026-12-07).** The project check summary inspired #Y, which shows observed
+test and build results per task next to its diff.
+
+**Smaller idea, not added:** a chat view of the last 30 transcript messages (the Inbox already
+shows the last reply and the Terminal tab the rest).
