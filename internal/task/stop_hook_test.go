@@ -131,11 +131,49 @@ func TestStopWithoutMessageAddsNothing(t *testing.T) {
 	}
 }
 
-func TestStopWhileWaitingForApprovalPublishesNothing(t *testing.T) {
+// Codex can end its turn while its approval request is still open. The task must then wait
+// for input, or it shows "needs approval" with nothing to answer once the approval expires.
+func TestStopWhileWaitingForApprovalWaitsForInput(t *testing.T) {
+	m, bus, inbox := newHookManager(t)
+	addHookTask(t, m, "c", storage.StatusRunning)
+	aid, out := permission(t, context.Background(), m, "c",
+		map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "git commit -m demo"}})
+	if got, _ := m.Get("c"); got.Status != storage.StatusWaitingForApproval {
+		t.Fatalf("status after the permission request = %s, want %s", got.Status, storage.StatusWaitingForApproval)
+	}
+
+	stop(t, m, "c", map[string]any{"last_assistant_message": "Approve the pending Git command."})
+	if got, _ := m.Get("c"); got.Status != storage.StatusWaitingForInput {
+		t.Fatalf("status after Stop = %s, want %s", got.Status, storage.StatusWaitingForInput)
+	}
+	if evs := waitingEvents(t, bus, "c"); len(evs) != 1 {
+		t.Fatalf("got %d waiting-for-input events, want 1", len(evs))
+	}
+	ns, _ := inbox.List(notification.Filter{TaskID: "c", Type: event.AgentWaitingInput})
+	if len(ns) != 1 || ns[0].Detail != "Approve the pending Git command." {
+		t.Fatalf("want one waiting-for-input notification with the reply, got %+v", ns)
+	}
+
+	// The open approval is still answerable, and the answer still reaches the agent.
+	if s := approvalStatus(t, m, aid); s != storage.ApprovalPending {
+		t.Fatalf("approval status after Stop = %s, want %s", s, storage.ApprovalPending)
+	}
+	if _, err := m.approvals.Decide(approval.Response{ID: aid, TaskID: "c", Approve: true}); err != nil {
+		t.Fatal(err)
+	}
+	if r := result(t, out); r.err != nil || r.d.Decision != "allow" {
+		t.Fatalf("decision = %+v, %v", r.d, r.err)
+	}
+}
+
+func TestStopWhenNotWorkingChangesNothing(t *testing.T) {
 	m, bus, _ := newHookManager(t)
-	addHookTask(t, m, "c", storage.StatusWaitingForApproval)
-	stop(t, m, "c", map[string]any{"last_assistant_message": "hello"})
-	if evs := waitingEvents(t, bus, "c"); len(evs) != 0 {
+	addHookTask(t, m, "d", storage.StatusCompleted)
+	stop(t, m, "d", map[string]any{"last_assistant_message": "hello"})
+	if got, _ := m.Get("d"); got.Status != storage.StatusCompleted {
+		t.Fatalf("status = %s, want %s", got.Status, storage.StatusCompleted)
+	}
+	if evs := waitingEvents(t, bus, "d"); len(evs) != 0 {
 		t.Fatalf("got %d waiting-for-input events, want 0", len(evs))
 	}
 }

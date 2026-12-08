@@ -339,7 +339,11 @@ func (m *Manager) onStop(t storage.Task, p map[string]any) {
 	if t.Mode != agent.ModeInteractive {
 		return // headless runs finish when the process exits
 	}
-	if m.setStatusIf(t.ID, storage.StatusWaitingForInput, "agent finished its turn", storage.StatusRunning) {
+	// Stop means the turn is over, whatever the status says. Codex can end its turn while its
+	// own approval request is still open; that approval stays answerable on the phone, but the
+	// task must not keep showing "needs approval" once it expires and nothing is left to answer.
+	if m.setStatusIf(t.ID, storage.StatusWaitingForInput, "agent finished its turn",
+		storage.StatusRunning, storage.StatusWaitingForApproval) {
 		m.bus.Publish(event.Event{Type: event.AgentWaitingInput, Source: t.Provider, TaskID: t.ID, SessionID: t.SessionID,
 			Message: t.Title + ": agent finished its turn and is waiting for your input", Payload: lastMessagePayload(p)})
 	}
