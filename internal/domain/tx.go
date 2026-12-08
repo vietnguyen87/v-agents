@@ -12,6 +12,10 @@ import (
 // goroutine): its transaction is over.
 type TxRunner interface {
 	WithinTx(ctx context.Context, fn func(ctx context.Context) error) error
+	// AfterCommit runs fn once the transaction in ctx commits (the outermost one when
+	// nested) and drops it on rollback. Outside a transaction fn runs at once. fn takes
+	// no ctx on purpose: the transaction is over when it runs.
+	AfterCommit(ctx context.Context, fn func())
 }
 
 // Clock returns the current time. Core code takes one instead of calling time.Now, so
