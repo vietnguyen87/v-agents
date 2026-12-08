@@ -17,7 +17,6 @@ import (
 
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
@@ -52,8 +51,8 @@ func TestWorktreeEndpoints(t *testing.T) {
 	gitCmd(t, repo, "config", "core.excludesFile", excl)
 	wtRoot, _ := filepath.EvalSymlinks(t.TempDir())
 	ws := workspace.NewManager(db, security.NewPathGuard([]string{repo, wtRoot}), wtRoot)
-	tasks := task.NewManager(db, event.NewBus(db, log), agent.NewRegistry(), nil, ws, approval.NewManager(db, time.Minute),
-		usage.NewTracker(db), security.NewAuditor(db, log), log, task.Options{})
+	tasks := task.NewManager(db, testBus(db, log), agent.NewRegistry(), nil, ws, approval.NewManager(db, time.Minute),
+		usage.NewTracker(db), security.NewAuditor(db, log), testInbox(db, log), log, task.Options{})
 	now := time.Now().UTC()
 	add := func(id string, worktree bool) string {
 		tk := storage.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,

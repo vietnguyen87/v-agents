@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/agent/mock"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/security"
@@ -59,13 +61,13 @@ func addWorktreeTask(t *testing.T, m *Manager, id, repo string, status storage.T
 	return tk
 }
 
-func eventsOf(t *testing.T, bus *event.Bus, typ, taskID string) []storage.Event {
+func eventsOf(t *testing.T, bus *event.Bus, typ, taskID string) []domain.Event {
 	t.Helper()
-	all, err := bus.List(event.Query{})
+	all, err := bus.List(context.Background(), event.Query{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []storage.Event
+	var out []domain.Event
 	for _, e := range all {
 		if e.Type == typ && e.TaskID == taskID {
 			out = append(out, e)
@@ -92,7 +94,7 @@ func TestLaunchCopiesIncludedFilesAndKeepsTheWorktreeOnFailure(t *testing.T) {
 	if len(warns) != 1 || !strings.Contains(warns[0].Payload, `"kind":"include_copy"`) {
 		t.Fatalf("want one include_copy warning, got %+v", warns)
 	}
-	ns, _ := inbox.List(notification.Filter{TaskID: "wt-launch-1", Type: event.WorktreeWarning})
+	ns, _ := inbox.List(context.Background(), notification.Filter{TaskID: "wt-launch-1", Type: event.WorktreeWarning})
 	if len(ns) != 1 || ns[0].Detail != "a.txt — not gitignored" {
 		t.Fatalf("inbox entry: %+v", ns)
 	}

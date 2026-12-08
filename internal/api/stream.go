@@ -37,6 +37,7 @@ type wsOut struct {
 }
 
 func (s *Server) stream(c *gin.Context) {
+	ctx := c.Request.Context() // stays live until the handler returns, hijacked or not
 	up := websocket.Upgrader{
 		ReadBufferSize: 4096, WriteBufferSize: 4096,
 		CheckOrigin: func(r *http.Request) bool {
@@ -90,18 +91,18 @@ func (s *Server) stream(c *gin.Context) {
 		conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return conn.WriteJSON(m)
 	}
-	if err := write(wsOut{Type: "hello", LatestSeq: s.d.Bus.LatestSeq(), Client: clientName}); err != nil {
+	if err := write(wsOut{Type: "hello", LatestSeq: s.d.Bus.LatestSeq(ctx), Client: clientName}); err != nil {
 		return
 	}
 	cursor := hello.Since
 	replay := func() bool {
 		for {
-			evs, err := s.d.Bus.List(event.Query{SinceSeq: cursor, Limit: 500})
+			evs, err := s.d.Bus.List(ctx, event.Query{SinceSeq: cursor, Limit: 500})
 			if err != nil {
 				return false
 			}
 			for i := range evs {
-				dto := eventRowDTO(evs[i])
+				dto := toEventDTO(evs[i])
 				if err := write(wsOut{Type: "event", Event: &dto}); err != nil {
 					return false
 				}
@@ -126,7 +127,7 @@ func (s *Server) stream(c *gin.Context) {
 			if ev.Seq <= cursor {
 				continue // already sent during replay
 			}
-			dto := eventRowDTO(ev)
+			dto := toEventDTO(ev)
 			if err := write(wsOut{Type: "event", Event: &dto}); err != nil {
 				return
 			}
@@ -140,7 +141,7 @@ func (s *Server) stream(c *gin.Context) {
 			}
 		case <-hb.C:
 			now := time.Now().UTC()
-			if err := write(wsOut{Type: "heartbeat", Time: &now, LatestSeq: s.d.Bus.LatestSeq()}); err != nil {
+			if err := write(wsOut{Type: "heartbeat", Time: &now, LatestSeq: s.d.Bus.LatestSeq(ctx)}); err != nil {
 				return
 			}
 			conn.SetWriteDeadline(time.Now().Add(5 * time.Second))

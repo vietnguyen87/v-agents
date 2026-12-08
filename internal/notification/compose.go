@@ -1,18 +1,12 @@
 package notification
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/storage"
 )
 
 // pushTypes are the events worth interrupting the user for while the app is closed:
@@ -33,7 +27,9 @@ type Push struct {
 	EventType string
 	TaskID    string
 	URL       string // web app link to the task's Inbox item; empty without app_url
-	Excerpt   string // start of the agent's last reply; empty unless include_excerpt is on
+	// Excerpt is the start of the agent's last reply: empty unless some sender's
+	// include_excerpt is on, and each sender drops it unless its own setting is on.
+	Excerpt string
 }
 
 // PushOptions are the user's choices for what an alert may carry beyond its fixed text.
@@ -71,7 +67,7 @@ func excerpt(s string) string {
 // Compose builds the outbound message for ev, or reports false when ev is not pushed.
 // ev.Message is never forwarded: it can contain the command or file an agent asked
 // permission for.
-func Compose(ev storage.Event, taskTitle string, opt PushOptions) (Push, bool) {
+func Compose(ev domain.Event, taskTitle string, opt PushOptions) (Push, bool) {
 	p := Push{Title: taskTitle, Severity: ev.Severity, EventType: ev.Type, TaskID: ev.TaskID}
 	if p.Title == "" {
 		p.Title = "Agent task"
@@ -125,101 +121,4 @@ func Compose(ev storage.Event, taskTitle string, opt PushOptions) (Push, bool) {
 		p.URL = InboxLink(opt.AppURL, ev.TaskID)
 	}
 	return p, true
-}
-
-// body renders p as JSON. The flat fields suit a hand-built flow; the adaptive-card
-// attachment is the shape Teams "webhook request received" workflow templates post as is.
-func (p Push) body() []byte {
-	blocks := []map[string]any{
-		{"type": "TextBlock", "text": p.Title, "weight": "Bolder", "wrap": true},
-		{"type": "TextBlock", "text": p.Text, "wrap": true},
-	}
-	card := map[string]any{
-		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-		"type":    "AdaptiveCard", "version": "1.4",
-	}
-	msg := map[string]any{
-		"type": "message", "title": p.Title, "text": p.Text,
-		"severity": p.Severity, "event_type": p.EventType, "task_id": p.TaskID,
-	}
-	if p.Excerpt != "" {
-		msg["excerpt"] = p.Excerpt
-		blocks = append(blocks, map[string]any{"type": "TextBlock", "text": p.Excerpt, "wrap": true, "isSubtle": true})
-	}
-	if p.URL != "" {
-		msg["url"] = p.URL
-		card["actions"] = []map[string]any{{"type": "Action.OpenUrl", "title": "Open in app", "url": p.URL}}
-	}
-	card["body"] = blocks
-	msg["attachments"] = []map[string]any{{"contentType": "application/vnd.microsoft.card.adaptive", "content": card}}
-	raw, _ := json.Marshal(msg)
-	return raw
-}
-
-// Webhook posts alerts to one outbound HTTPS endpoint (a Teams workflow). The alert
-// loop in alerts.go decides when it is used.
-type Webhook struct {
-	url    string
-	client *http.Client
-	// retryWaits are the pauses before each retry of a failed delivery.
-	retryWaits []time.Duration
-}
-
-// NewWebhook returns a sender for endpoint with the standard retry schedule.
-func NewWebhook(endpoint string) *Webhook {
-	return &Webhook{
-		url:        endpoint,
-		client:     &http.Client{Timeout: 10 * time.Second},
-		retryWaits: []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second},
-	}
-}
-
-// SendTest posts one sample message to endpoint without retries, so a newly configured
-// destination can be checked from the command line. With appURL set, the sample links to
-// the Inbox, so the link can be tried from the phone too.
-func SendTest(ctx context.Context, endpoint, appURL string) error {
-	w := &Webhook{url: endpoint, client: &http.Client{Timeout: 10 * time.Second}}
-	return w.Send(ctx, Push{Title: "V-Agents", Text: "Test notification: the webhook works", Severity: event.SevInfo,
-		EventType: "test", URL: InboxLink(appURL, "")})
-}
-
-// Send posts p, retrying network errors and 429/5xx answers. Returned errors never
-// contain the endpoint URL, which is a secret.
-func (w *Webhook) Send(ctx context.Context, p Push) error {
-	body := p.body()
-	var err error
-	for attempt := 0; ; attempt++ {
-		var retry bool
-		retry, err = w.post(ctx, body)
-		if err == nil || !retry || attempt >= len(w.retryWaits) {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(w.retryWaits[attempt]):
-		}
-	}
-}
-
-func (w *Webhook) post(ctx context.Context, body []byte) (retry bool, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(body))
-	if err != nil {
-		return false, errors.New("invalid webhook URL")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := w.client.Do(req)
-	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err // drop the URL that url.Error would print
-		}
-		return true, err
-	}
-	resp.Body.Close()
-	if resp.StatusCode < 300 {
-		return false, nil
-	}
-	retry = resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-	return retry, fmt.Errorf("webhook answered HTTP %d", resp.StatusCode)
 }

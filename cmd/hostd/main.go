@@ -30,7 +30,7 @@ import (
 	"personal-ai-workspace/internal/agent/mock"
 	"personal-ai-workspace/internal/app"
 	"personal-ai-workspace/internal/config"
-	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/notification/webhook"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/selftest"
 	"personal-ai-workspace/internal/session"
@@ -193,7 +193,7 @@ func notifyTest(args []string) int {
 		fmt.Fprintln(os.Stderr, "hostd: notifications.webhook_url is not set in the configuration file")
 		return 2
 	}
-	if err := notification.SendTest(context.Background(), cfg.Notifications.WebhookURL, cfg.Notifications.AppURL); err != nil {
+	if err := webhook.SendTest(context.Background(), cfg.Notifications.WebhookURL, cfg.Notifications.AppURL); err != nil {
 		fmt.Fprintln(os.Stderr, "hostd: test notification failed:", err)
 		return 1
 	}

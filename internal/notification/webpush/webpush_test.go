@@ -1,4 +1,4 @@
-package notification
+package webpush
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,41 +18,42 @@ import (
 	"time"
 
 	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/notification"
 )
 
 // fakeStore records what the sender did to each subscription.
 type fakeStore struct {
 	mu      sync.Mutex
-	subs    []Sub
+	subs    []notification.Sub
 	ok      map[string]int
 	errs    map[string]string
 	deleted map[string]bool
 	asked   string // key hash passed to Active
 }
 
-func newFakeStore(subs ...Sub) *fakeStore {
+func newFakeStore(subs ...notification.Sub) *fakeStore {
 	return &fakeStore{subs: subs, ok: map[string]int{}, errs: map[string]string{}, deleted: map[string]bool{}}
 }
 
-func (f *fakeStore) Active(keyHash string) ([]Sub, error) {
+func (f *fakeStore) Active(_ context.Context, keyHash string) ([]notification.Sub, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asked = keyHash
-	return append([]Sub(nil), f.subs...), nil
+	return append([]notification.Sub(nil), f.subs...), nil
 }
-func (f *fakeStore) Delete(id string) error {
+func (f *fakeStore) Delete(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleted[id] = true
 	return nil
 }
-func (f *fakeStore) MarkSuccess(id string) error {
+func (f *fakeStore) MarkSuccess(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ok[id]++
 	return nil
 }
-func (f *fakeStore) MarkError(id, msg string) error {
+func (f *fakeStore) MarkError(_ context.Context, id, msg string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.errs[id] = msg
@@ -111,8 +113,8 @@ func newDevice(t *testing.T, answers ...[3]string) *device {
 	return d
 }
 
-func (d *device) sub(id string) Sub {
-	return Sub{ID: id, Endpoint: d.srv.URL + "/push/" + id, P256dh: d.priv.PublicKey().Bytes(), Auth: d.auth}
+func (d *device) sub(id string) notification.Sub {
+	return notification.Sub{ID: id, Endpoint: d.srv.URL + "/push/" + id, P256dh: d.priv.PublicKey().Bytes(), Auth: d.auth}
 }
 
 func (d *device) count() int {
@@ -124,10 +126,12 @@ func (d *device) count() int {
 func newTestPush(t *testing.T, store SubStore) *WebPush {
 	t.Helper()
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	w := NewWebPush(key, "https://host.ts.net", false, store, func() int64 { return 3 }, quietLog())
+	w := New(key, "https://host.ts.net", false, store, func() int64 { return 3 }, quietLog())
 	w.retryWaits = []time.Duration{time.Millisecond, time.Millisecond}
 	return w
 }
+
+func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 const taskUUID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
@@ -135,7 +139,7 @@ func TestDeliverSendsEncryptedAlertWithHints(t *testing.T) {
 	dev := newDevice(t)
 	store := newFakeStore(dev.sub("s1"))
 	w := newTestPush(t, store)
-	p := Push{Title: "Fix login", Text: "Needs your approval to use Bash", EventType: event.AgentApproval,
+	p := notification.Push{Title: "Fix login", Text: "Needs your approval to use Bash", EventType: event.AgentApproval,
 		TaskID: taskUUID, URL: "https://host.ts.net/#tab=inbox&task=" + taskUUID, Excerpt: "secret reply"}
 	if n := w.Deliver(context.Background(), p); n != 1 {
 		t.Fatalf("delivered %d", n)
@@ -175,7 +179,7 @@ func TestHintsByKind(t *testing.T) {
 
 func TestPayloadExcerptOnlyWhenEnabledAndCutToFit(t *testing.T) {
 	w := newTestPush(t, newFakeStore())
-	p := Push{Title: "T", Text: "Waiting for your input", EventType: event.AgentWaitingInput, Excerpt: "the reply"}
+	p := notification.Push{Title: "T", Text: "Waiting for your input", EventType: event.AgentWaitingInput, Excerpt: "the reply"}
 	d, _ := w.prepare(p)
 	if strings.Contains(string(d.payload), "the reply") {
 		t.Fatal("excerpt sent while push excerpts are off")
@@ -214,12 +218,12 @@ func TestStuckDeviceDoesNotDelayTheOthers(t *testing.T) {
 	defer close(release)
 	fast := newDevice(t)
 	ua, _ := ecdh.P256().GenerateKey(rand.Reader)
-	store := newFakeStore(Sub{ID: "stuck", Endpoint: stuck.URL, P256dh: ua.PublicKey().Bytes(), Auth: make([]byte, 16)}, fast.sub("fast"))
+	store := newFakeStore(notification.Sub{ID: "stuck", Endpoint: stuck.URL, P256dh: ua.PublicKey().Bytes(), Auth: make([]byte, 16)}, fast.sub("fast"))
 	w := newTestPush(t, store)
 	w.deadline = 300 * time.Millisecond
 
 	start := time.Now()
-	n := w.Deliver(context.Background(), Push{Title: "T", Text: "Completed", EventType: event.AgentCompleted})
+	n := w.Deliver(context.Background(), notification.Push{Title: "T", Text: "Completed", EventType: event.AgentCompleted})
 	if took := time.Since(start); took > time.Second {
 		t.Fatalf("event took %v with a %v deadline", took, w.deadline)
 	}
@@ -252,7 +256,7 @@ func TestResultClassification(t *testing.T) {
 			store := newFakeStore(dev.sub("s"))
 			w := newTestPush(t, store)
 			w.deadline = 3 * time.Second
-			n := w.Deliver(context.Background(), Push{Title: "T", Text: "Completed", EventType: event.AgentCompleted})
+			n := w.Deliver(context.Background(), notification.Push{Title: "T", Text: "Completed", EventType: event.AgentCompleted})
 			if store.deleted["s"] != c.deleted || store.errs["s"] != c.err || dev.count() != c.calls {
 				t.Fatalf("deleted=%v err=%q calls=%d", store.deleted["s"], store.errs["s"], dev.count())
 			}
@@ -268,7 +272,7 @@ func TestRedirectIsNotFollowedAndEndpointNeverInErrors(t *testing.T) {
 	dev := newDevice(t, [3]string{"302", target.srv.URL, ""})
 	store := newFakeStore(dev.sub("s"))
 	w := newTestPush(t, store)
-	if n := w.Deliver(context.Background(), Push{Title: "T", Text: "Completed"}); n != 0 || target.count() != 0 {
+	if n := w.Deliver(context.Background(), notification.Push{Title: "T", Text: "Completed"}); n != 0 || target.count() != 0 {
 		t.Fatalf("redirect followed: delivered=%d target calls=%d", n, target.count())
 	}
 	if store.errs["s"] != "push service answered HTTP 302" {
@@ -280,7 +284,7 @@ func TestRedirectIsNotFollowedAndEndpointNeverInErrors(t *testing.T) {
 	gone.srv.Close() // connection refused
 	store = newFakeStore(sub)
 	w = newTestPush(t, store)
-	w.Deliver(context.Background(), Push{Title: "T", Text: "Completed"})
+	w.Deliver(context.Background(), notification.Push{Title: "T", Text: "Completed"})
 	// The path is the capability; the push service host may appear (as in a dial error).
 	if msg := store.errs["SECRETPATH"]; msg == "" || strings.Contains(msg, "/push/") || strings.Contains(msg, "SECRETPATH") {
 		t.Fatalf("error reveals the endpoint: %q", msg)
@@ -310,67 +314,6 @@ func TestAllowedEndpoint(t *testing.T) {
 	}
 }
 
-// runAlerts starts an alert loop and publishes one completion for task t1.
-func runAlerts(t *testing.T, push *WebPush, hook *Webhook) {
-	t.Helper()
-	bus := newBus(t)
-	a := NewAlerts(bus, func(string) string { return "Fix login" }, PushOptions{}, push, hook, quietLog())
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go a.Run(ctx)
-	bus.Publish(event.Event{Type: event.AgentCompleted, TaskID: "t1"})
-}
-
-func TestTeamsOnlyWhenPushReachedNoDevice(t *testing.T) {
-	t.Run("delivered", func(t *testing.T) {
-		dev := newDevice(t)
-		rcv := newReceiver(t)
-		runAlerts(t, newTestPush(t, newFakeStore(dev.sub("s"))), NewWebhook(rcv.srv.URL))
-		waitFor(t, "push delivery", func() bool { return dev.count() == 1 })
-		time.Sleep(100 * time.Millisecond)
-		if len(rcv.texts()) != 0 {
-			t.Fatalf("Teams called although push reached a device: %v", rcv.texts())
-		}
-	})
-	t.Run("no device", func(t *testing.T) {
-		rcv := newReceiver(t)
-		runAlerts(t, newTestPush(t, newFakeStore()), NewWebhook(rcv.srv.URL))
-		waitFor(t, "Teams fallback", func() bool { return len(rcv.texts()) == 1 })
-		if rcv.texts()[0] != "Fix login | Completed" {
-			t.Fatalf("Teams got %v", rcv.texts())
-		}
-	})
-	t.Run("every send failed", func(t *testing.T) {
-		dev := newDevice(t, [3]string{"403", "BadJwtToken", ""})
-		rcv := newReceiver(t)
-		runAlerts(t, newTestPush(t, newFakeStore(dev.sub("s"))), NewWebhook(rcv.srv.URL))
-		waitFor(t, "Teams fallback", func() bool { return len(rcv.texts()) == 1 })
-	})
-	t.Run("push only, no webhook", func(t *testing.T) {
-		dev := newDevice(t)
-		runAlerts(t, newTestPush(t, newFakeStore(dev.sub("s"))), nil)
-		waitFor(t, "push delivery", func() bool { return dev.count() == 1 })
-	})
-}
-
-func TestTeamsExcerptFollowsItsOwnSetting(t *testing.T) {
-	rcv := newReceiver(t)
-	bus := newBus(t)
-	push := newTestPush(t, newFakeStore()) // no device: Teams fallback
-	push.includeExcerpt = true
-	a := NewAlerts(bus, nil, PushOptions{}, push, NewWebhook(rcv.srv.URL), quietLog())
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go a.Run(ctx)
-	bus.Publish(event.Event{Type: event.AgentWaitingInput, TaskID: "t1", Payload: map[string]any{"last_message": "private reply"}})
-	waitFor(t, "Teams fallback", func() bool { return len(rcv.texts()) == 1 })
-	rcv.mu.Lock()
-	defer rcv.mu.Unlock()
-	if _, has := rcv.bodies[0]["excerpt"]; has {
-		t.Fatalf("Teams received the excerpt with notifications.include_excerpt off: %v", rcv.bodies[0])
-	}
-}
-
 func TestAudienceIsTheOrigin(t *testing.T) {
 	for raw, want := range map[string]string{
 		"https://web.push.apple.com/x":          "https://web.push.apple.com",
@@ -391,14 +334,43 @@ func TestShutdownDoesNotRecordADeviceError(t *testing.T) {
 	defer stuck.Close()
 	defer close(release)
 	ua, _ := ecdh.P256().GenerateKey(rand.Reader)
-	store := newFakeStore(Sub{ID: "s", Endpoint: stuck.URL, P256dh: ua.PublicKey().Bytes(), Auth: make([]byte, 16)})
+	store := newFakeStore(notification.Sub{ID: "s", Endpoint: stuck.URL, P256dh: ua.PublicKey().Bytes(), Auth: make([]byte, 16)})
 	w := newTestPush(t, store)
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(50*time.Millisecond, cancel) // hostd stopping mid-send
-	if n := w.Deliver(ctx, Push{Title: "T", Text: "Completed"}); n != 0 {
+	if n := w.Deliver(ctx, notification.Push{Title: "T", Text: "Completed"}); n != 0 {
 		t.Fatalf("delivered %d", n)
 	}
 	if msg, has := store.errs["s"]; has {
 		t.Fatalf("shutdown recorded a device error: %q", msg)
+	}
+}
+
+func TestPushTestSendsOnceWithoutRetry(t *testing.T) {
+	dev := newDevice(t, [3]string{"503", "", ""})
+	store := newFakeStore()
+	w := newTestPush(t, store)
+	err := w.Test(context.Background(), dev.sub("s"))
+	if err == nil || err.Error() != "push service answered HTTP 503" || dev.count() != 1 || store.errs["s"] == "" {
+		t.Fatalf("err=%v calls=%d stored=%q", err, dev.count(), store.errs["s"])
+	}
+	if err := w.Test(context.Background(), dev.sub("s")); err != nil || store.ok["s"] != 1 {
+		t.Fatalf("second test: %v", err)
+	}
+	if r := dev.requests[1]; r.Header.Get("TTL") != "300" || r.Header.Get("Urgency") != "high" {
+		t.Fatalf("test hints: %v", r.Header)
+	}
+	if m := dev.payloads[0]; m["url"] != "/" || m["body"] != "Test notification: alerts on this phone work" {
+		t.Fatalf("payload %v", m)
+	}
+}
+
+func TestSendReportsWhetherADeviceWasReached(t *testing.T) {
+	if reached, err := newTestPush(t, newFakeStore()).Send(context.Background(), notification.Push{Title: "T", Text: "x"}); reached || err != nil {
+		t.Fatalf("no device: reached %v, err %v", reached, err)
+	}
+	dev := newDevice(t)
+	if reached, _ := newTestPush(t, newFakeStore(dev.sub("s"))).Send(context.Background(), notification.Push{Title: "T", Text: "x"}); !reached {
+		t.Fatal("device accepted but Send reported not reached")
 	}
 }

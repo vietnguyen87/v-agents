@@ -5,6 +5,7 @@
 package task
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -66,6 +67,7 @@ type Manager struct {
 	approvals *approval.Manager
 	usage     *usage.Tracker
 	audit     *security.Auditor
+	inbox     Inbox
 	log       *slog.Logger
 	opt       Options
 
@@ -80,11 +82,11 @@ type Manager struct {
 }
 
 func NewManager(db *gorm.DB, bus *event.Bus, reg *agent.Registry, tmux *session.Tmux, ws *workspace.Manager,
-	approvals *approval.Manager, usage *usage.Tracker, audit *security.Auditor, log *slog.Logger, opt Options) *Manager {
+	approvals *approval.Manager, usage *usage.Tracker, audit *security.Auditor, inbox Inbox, log *slog.Logger, opt Options) *Manager {
 	if opt.PollInterval == 0 {
 		opt.PollInterval = 2 * time.Second
 	}
-	return &Manager{db: db, bus: bus, reg: reg, tmux: tmux, ws: ws, approvals: approvals, usage: usage, audit: audit, log: log, opt: opt}
+	return &Manager{db: db, bus: bus, reg: reg, tmux: tmux, ws: ws, approvals: approvals, usage: usage, audit: audit, inbox: inbox, log: log, opt: opt}
 }
 
 // SetHookURL updates the loopback URL once the listener is known.
@@ -215,7 +217,7 @@ func (m *Manager) Create(req CreateRequest, actor string) (storage.Task, error) 
 	}
 	m.audit.Record(actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s isolation=%s base_ref=%s",
 		t.Provider, t.Category, t.WorkingDir, t.Isolation, t.BaseRef))
-	m.bus.Publish(event.Event{Type: event.TaskCreated, Source: "task-manager", TaskID: t.ID,
+	m.bus.Publish(context.Background(), event.Draft{Type: event.TaskCreated, Source: "task-manager", TaskID: t.ID,
 		Message: "Task created: " + t.Title, Payload: map[string]any{"status": t.Status, "provider": t.Provider}})
 	if req.Start {
 		return m.Start(t.ID, actor)
@@ -339,7 +341,7 @@ func (m *Manager) transitionLocked(t *storage.Task, to storage.TaskStatus, reaso
 	}
 	if from != to {
 		m.audit.Record("task-manager", "task.transition", t.ID, fmt.Sprintf("%s -> %s %s", from, to, reason))
-		m.bus.Publish(event.Event{Type: event.TaskStatusChanged, Source: "task-manager", TaskID: t.ID, SessionID: t.SessionID,
+		m.bus.Publish(context.Background(), event.Draft{Type: event.TaskStatusChanged, Source: "task-manager", TaskID: t.ID, SessionID: t.SessionID,
 			Message: fmt.Sprintf("%s: %s → %s", t.Title, from, to), Payload: map[string]any{"from": from, "to": to, "reason": reason}})
 	}
 	return nil
@@ -379,7 +381,7 @@ func (m *Manager) Start(id, actor string) (storage.Task, error) {
 func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 	fail := func(err error) error {
 		m.transitionLocked(t, storage.StatusFailed, "launch failed: "+err.Error(), nil)
-		m.bus.Publish(event.Event{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+		m.bus.Publish(context.Background(), event.Draft{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
 			Message: fmt.Sprintf("%s could not start: %s", t.Title, err)})
 		return err
 	}
@@ -417,7 +419,7 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 		t.WorktreePath, t.Branch, t.WorkingDir = wt, branch, dir
 		m.prepareWorktree(*t)
 		if warning != nil {
-			m.bus.Publish(*warning)
+			m.bus.Publish(context.Background(), *warning)
 		}
 	}
 	// The first launch records where the work tree started (the empty tree in a repository
@@ -498,7 +500,7 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 	if err := m.transitionLocked(t, storage.StatusRunning, reason, extra); err != nil {
 		return err
 	}
-	m.bus.Publish(event.Event{Type: event.AgentStarted, Source: t.Provider, TaskID: t.ID, SessionID: sess.ID,
+	m.bus.Publish(context.Background(), event.Draft{Type: event.AgentStarted, Source: t.Provider, TaskID: t.ID, SessionID: sess.ID,
 		Message: fmt.Sprintf("%s started: %s", displayName(prov), t.Title),
 		Payload: map[string]any{"tmux_session": sess.TmuxSession, "mode": t.Mode, "resumed": resumeID != ""}})
 	return nil
@@ -795,8 +797,7 @@ func (m *Manager) Reply(taskID, text, actor string) (storage.Task, error) {
 	}
 	m.audit.Record(actor, "task.reply", t.ID, fmt.Sprintf("chars=%d", n))
 	// The question is answered: its inbox entries no longer need attention.
-	if err := m.db.Model(&storage.Notification{}).Where("task_id = ? AND type = ? AND read_at IS NULL", t.ID, event.AgentWaitingInput).
-		Update("read_at", time.Now().UTC()).Error; err != nil {
+	if err := m.inbox.MarkWaitingInputRead(context.Background(), t.ID); err != nil {
 		m.log.Warn("reply sent but its inbox entries were not marked read", "task", t.ID, "err", err)
 	}
 	return t, nil

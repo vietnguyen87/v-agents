@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,8 +9,13 @@ import (
 	"testing/fstest"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"personal-ai-workspace/apps/mobile"
+	"personal-ai-workspace/internal/domain"
+	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/storage/sqlite"
 )
 
 func TestLoopbackOnlyRejectsRemoteAndProxiedRequests(t *testing.T) {
@@ -69,4 +75,19 @@ func TestServiceWorkerIsServedFromTheRoot(t *testing.T) {
 		w.Header().Get("Cache-Control") != "no-cache" || !strings.Contains(w.Body.String(), "showNotification") {
 		t.Fatalf("GET /sw.js: %d %q %q", w.Code, w.Header().Get("Content-Type"), w.Header().Get("Cache-Control"))
 	}
+}
+
+// testBus wires an event bus on db the way app does, without projectors.
+func testBus(db *gorm.DB, log *slog.Logger) *event.Bus {
+	return event.NewBus(sqlite.NewEventStore(db), sqlite.NewTxRunner(db), domain.SystemClock, log)
+}
+
+// testInbox wires an Inbox on db the way app does.
+func testInbox(db *gorm.DB, log *slog.Logger) *notification.Inbox {
+	return notification.NewInbox(sqlite.NewNotificationRepo(db), domain.SystemClock, log)
+}
+
+// testSubs wires the push subscription rules on db the way app does.
+func testSubs(db *gorm.DB) *notification.Subscriptions {
+	return notification.NewSubscriptions(sqlite.NewPushSubscriptionRepo(db), sqlite.NewTxRunner(db), domain.SystemClock)
 }

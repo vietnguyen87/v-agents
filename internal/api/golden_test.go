@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/command"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/resource"
@@ -75,8 +77,8 @@ func newGoldenServer(t *testing.T) goldenServer {
 	}
 	tmux := &session.Tmux{Path: fakeTmux, Socket: "golden"}
 
-	bus := event.NewBus(db, log)
-	inbox := notification.NewInbox(db)
+	bus := testBus(db, log)
+	inbox := testInbox(db, log)
 	approvals := approval.NewManager(db, time.Minute)
 	use := usage.NewTracker(db)
 	audit := security.NewAuditor(db, log)
@@ -84,7 +86,7 @@ func newGoldenServer(t *testing.T) goldenServer {
 	ws := workspace.NewManager(db, security.NewPathGuard([]string{"/golden/repos"}), "/golden/worktrees")
 	monitor := resource.NewMonitor(db, bus, log, dir, resource.Thresholds{CPU: 90, Memory: 85, Disk: 95},
 		time.Minute, time.Minute, time.Hour)
-	tasks := task.NewManager(db, bus, agent.NewRegistry(), tmux, ws, approvals, use, audit, log, task.Options{
+	tasks := task.NewManager(db, bus, agent.NewRegistry(), tmux, ws, approvals, use, audit, inbox, log, task.Options{
 		MaxConcurrent: 3, SessionPrefix: "golden", DefaultBaseRef: "main", DefaultIsolation: "worktree",
 		RepoIsolation: map[string]string{"app": "none"},
 	})
@@ -171,7 +173,7 @@ func seedGolden(t *testing.T, db *gorm.DB, inbox *notification.Inbox) {
 	for i := range events {
 		seedRow(t, db, &events[i])
 		// The real projection writes the Inbox rows, so their actions are the real ones.
-		if err := inbox.Hook(db, events[i]); err != nil {
+		if err := inbox.Project(context.Background(), domain.Event(events[i])); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -48,8 +49,8 @@ func TestReplyTypesOneLineAndMarksQuestionRead(t *testing.T) {
 	m, bus, inbox := newHookManager(t)
 	addHookTask(t, m, "w", storage.StatusWaitingForInput)
 	withTestTmux(t, m, "w")
-	bus.Publish(event.Event{Type: event.AgentWaitingInput, TaskID: "w", SessionID: "s-w", Message: "waiting"})
-	bus.Publish(event.Event{Type: event.AgentCompleted, TaskID: "w", Message: "other entry stays unread"})
+	bus.Publish(context.Background(), event.Draft{Type: event.AgentWaitingInput, TaskID: "w", SessionID: "s-w", Message: "waiting"})
+	bus.Publish(context.Background(), event.Draft{Type: event.AgentCompleted, TaskID: "w", Message: "other entry stays unread"})
 
 	if _, err := m.Reply("w", "  yes,\r\ngo\tahead\x1b ", "tester"); err != nil {
 		t.Fatal(err)
@@ -63,7 +64,7 @@ func TestReplyTypesOneLineAndMarksQuestionRead(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	ns, _ := inbox.List(notification.Filter{TaskID: "w", UnreadOnly: true})
+	ns, _ := inbox.List(context.Background(), notification.Filter{TaskID: "w", UnreadOnly: true})
 	if len(ns) != 1 || ns[0].Type != event.AgentCompleted {
 		t.Fatalf("want only the non-question entry unread, got %+v", ns)
 	}

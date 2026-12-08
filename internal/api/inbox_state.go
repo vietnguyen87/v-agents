@@ -3,6 +3,7 @@ package api
 import (
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/storage"
@@ -48,11 +49,11 @@ const (
 // approval item with no request) is open while it is its task's newest approval item and the
 // task waits for approval. A waiting-for-input item is open while it is its task's newest one
 // and the interactive task still waits for input. Other types are never open and get no outcome.
-func inboxItems(ns []storage.Notification, approvals map[string]storage.ApprovalRequest,
+func inboxItems(ns []domain.Notification, approvals map[string]storage.ApprovalRequest,
 	tasks map[string]storage.Task, latest map[string]notification.Latest) []inboxItem {
 	out := make([]inboxItem, len(ns))
 	for i, n := range ns {
-		it := inboxItem{notificationDTO: notificationRowDTO(n)}
+		it := inboxItem{notificationDTO: toNotificationDTO(n)}
 		t, hasTask := tasks[n.TaskID]
 		if hasTask {
 			it.Task = &taskRef{Status: t.Status, Mode: t.Mode, RepositoryID: t.RepositoryID, RepoPath: t.RepoPath, WorkingDir: t.WorkingDir}

@@ -2,16 +2,20 @@
 package notification
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/storage"
 )
+
+// ErrNotFound means no Inbox entry has the requested id.
+var ErrNotFound = errors.New("notification not found")
 
 // Action is a client-side action offered on a notification.
 type Action struct {
@@ -38,12 +42,18 @@ var notifiable = map[string][]Action{
 }
 
 // Inbox stores and queries notifications.
-type Inbox struct{ db *gorm.DB }
+type Inbox struct {
+	repo Repository
+	now  domain.Clock
+	log  *slog.Logger
+}
 
-func NewInbox(db *gorm.DB) *Inbox { return &Inbox{db: db} }
+func NewInbox(repo Repository, now domain.Clock, log *slog.Logger) *Inbox {
+	return &Inbox{repo: repo, now: now, log: log}
+}
 
-// Hook is registered on the event bus; it runs inside the event's transaction.
-func (n *Inbox) Hook(tx *gorm.DB, ev storage.Event) error {
+// Project is the event bus projector: it runs inside the event's transaction.
+func (n *Inbox) Project(ctx context.Context, ev domain.Event) error {
 	actions, ok := notifiable[ev.Type]
 	if !ok {
 		return nil
@@ -76,7 +86,7 @@ func (n *Inbox) Hook(tx *gorm.DB, ev storage.Event) error {
 		actions = filtered
 	}
 	raw, _ := json.Marshal(actions)
-	rec := storage.Notification{
+	rec := domain.Notification{
 		ID: uuid.NewString(), EventSeq: ev.Seq, EventID: ev.ID, Type: ev.Type, Source: ev.Source,
 		Severity: ev.Severity, TaskID: ev.TaskID, SessionID: ev.SessionID, ApprovalID: approvalID,
 		Message: ev.Message, Detail: detail, Actions: string(raw), CreatedAt: ev.CreatedAt,
@@ -86,7 +96,7 @@ func (n *Inbox) Hook(tx *gorm.DB, ev storage.Event) error {
 		readAt := ev.CreatedAt
 		rec.ReadAt = &readAt
 	}
-	return tx.Create(&rec).Error
+	return n.repo.Insert(ctx, rec)
 }
 
 // Filter narrows List results.
@@ -99,50 +109,30 @@ type Filter struct {
 	Limit      int
 }
 
-// List returns notifications newest first.
-func (n *Inbox) List(f Filter) ([]storage.Notification, error) {
+// List returns notifications newest first: at most f.Limit, 100 when the limit is unset
+// or above 500.
+func (n *Inbox) List(ctx context.Context, f Filter) ([]domain.Notification, error) {
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 100
 	}
-	tx := n.db.Model(&storage.Notification{}).Where("event_seq > ?", f.SinceSeq)
-	if f.UnreadOnly {
-		tx = tx.Where("read_at IS NULL")
-	}
-	if f.Type != "" {
-		tx = tx.Where("type = ?", f.Type)
-	}
-	if f.Severity != "" {
-		tx = tx.Where("severity = ?", f.Severity)
-	}
-	if f.TaskID != "" {
-		tx = tx.Where("task_id = ?", f.TaskID)
-	}
-	var out []storage.Notification
-	return out, tx.Order("event_seq DESC").Limit(f.Limit).Find(&out).Error
+	return n.repo.List(ctx, f)
 }
 
 // LastReplies returns, per task id, the agent's newest stored reply: the detail of the
 // task's latest agent.waiting_for_input notification, cut to maxRunes runes with "…" when cut.
-// Tasks without a stored reply are absent. One query for the whole id list.
-func (n *Inbox) LastReplies(taskIDs []string, maxRunes int) (map[string]string, error) {
-	out := map[string]string{}
+// Tasks without a stored reply are absent.
+func (n *Inbox) LastReplies(ctx context.Context, taskIDs []string, maxRunes int) (map[string]string, error) {
 	if len(taskIDs) == 0 {
-		return out, nil
+		return map[string]string{}, nil
 	}
-	var rows []struct{ TaskID, Detail string }
-	err := n.db.Raw(`SELECT n.task_id, n.detail FROM notifications n
-		JOIN (SELECT task_id, MAX(event_seq) AS seq FROM notifications
-		      WHERE type = ? AND detail <> '' AND task_id IN ? GROUP BY task_id) last
-		  ON n.task_id = last.task_id AND n.event_seq = last.seq
-		WHERE n.type = ?`, event.AgentWaitingInput, taskIDs, event.AgentWaitingInput).Scan(&rows).Error
+	out, err := n.repo.LatestDetails(ctx, taskIDs, event.AgentWaitingInput)
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range rows {
-		if rs := []rune(r.Detail); maxRunes > 0 && len(rs) > maxRunes {
-			r.Detail = string(rs[:maxRunes]) + "…"
+	for id, d := range out {
+		if rs := []rune(d); maxRunes > 0 && len(rs) > maxRunes {
+			out[id] = string(rs[:maxRunes]) + "…"
 		}
-		out[r.TaskID] = r.Detail
 	}
 	return out, nil
 }
@@ -153,18 +143,12 @@ type Latest struct{ Reply, Permission int64 }
 
 // LatestSeqs returns, per listed task, the seq of its newest prompt items. It looks at all
 // stored items, so a filtered or cut list still knows which of its items is the newest.
-func (n *Inbox) LatestSeqs(taskIDs []string) (map[string]Latest, error) {
+func (n *Inbox) LatestSeqs(ctx context.Context, taskIDs []string) (map[string]Latest, error) {
 	out := map[string]Latest{}
 	if len(taskIDs) == 0 {
 		return out, nil
 	}
-	var rows []struct {
-		TaskID, Type string
-		Seq          int64
-	}
-	err := n.db.Raw(`SELECT task_id, type, MAX(event_seq) AS seq FROM notifications
-		WHERE task_id IN ? AND type IN ? GROUP BY task_id, type`,
-		taskIDs, []string{event.AgentWaitingInput, event.AgentPermission, event.AgentApproval}).Scan(&rows).Error
+	rows, err := n.repo.MaxSeqs(ctx, taskIDs, []string{event.AgentWaitingInput, event.AgentPermission, event.AgentApproval})
 	if err != nil {
 		return nil, err
 	}
@@ -180,35 +164,49 @@ func (n *Inbox) LatestSeqs(taskIDs []string) (map[string]Latest, error) {
 	return out, nil
 }
 
-// UnreadCount returns the number of unread notifications.
-func (n *Inbox) UnreadCount() int64 {
-	var c int64
-	n.db.Model(&storage.Notification{}).Where("read_at IS NULL").Count(&c)
+// UnreadCount returns the number of unread notifications, 0 when it cannot be read.
+func (n *Inbox) UnreadCount(ctx context.Context) int64 {
+	c, err := n.repo.CountUnread(ctx)
+	if err != nil {
+		n.log.Warn("inbox: counting unread entries failed", "err", err)
+	}
 	return c
 }
 
 // MarkRead marks one notification read. Marking an already-read entry is a no-op.
-func (n *Inbox) MarkRead(id string) (storage.Notification, error) {
-	var rec storage.Notification
-	if err := n.db.First(&rec, "id = ?", id).Error; err != nil {
-		return rec, errors.New("notification not found")
+func (n *Inbox) MarkRead(ctx context.Context, id string) (domain.Notification, error) {
+	rec, err := n.repo.Get(ctx, id)
+	if err != nil {
+		return rec, ErrNotFound
 	}
 	if rec.ReadAt == nil {
-		now := time.Now().UTC()
-		rec.ReadAt = &now
-		if err := n.db.Model(&rec).Update("read_at", now).Error; err != nil {
+		now := n.now()
+		if _, err := n.repo.MarkRead(ctx, ReadScope{ID: id}, now); err != nil {
 			return rec, err
 		}
+		rec.ReadAt = &now
 	}
 	return rec, nil
 }
 
 // MarkAllRead marks unread notifications read and returns how many changed. A non-empty
 // taskID limits it to that task's entries (the user opened the task).
-func (n *Inbox) MarkAllRead(taskID string) int64 {
-	q := n.db.Model(&storage.Notification{}).Where("read_at IS NULL")
-	if taskID != "" {
-		q = q.Where("task_id = ?", taskID)
+func (n *Inbox) MarkAllRead(ctx context.Context, taskID string) int64 {
+	c, err := n.repo.MarkRead(ctx, ReadScope{TaskID: taskID}, n.now())
+	if err != nil {
+		n.log.Warn("inbox: marking entries read failed", "task", taskID, "err", err)
 	}
-	return q.Update("read_at", time.Now().UTC()).RowsAffected
+	return c
+}
+
+// MarkWaitingInputRead marks a task's unread waiting-for-input entries read: the user
+// answered the question they announce.
+func (n *Inbox) MarkWaitingInputRead(ctx context.Context, taskID string) error {
+	_, err := n.repo.MarkRead(ctx, ReadScope{TaskID: taskID, Type: event.AgentWaitingInput}, n.now())
+	return err
+}
+
+// Prune deletes read notifications older than the retention window.
+func (n *Inbox) Prune(ctx context.Context, retention time.Duration) error {
+	return n.repo.DeleteReadBefore(ctx, n.now().Add(-retention))
 }

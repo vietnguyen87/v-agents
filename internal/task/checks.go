@@ -132,7 +132,7 @@ func (m *Manager) recordCommandRuns(t storage.Task, runs []agent.CommandRun) {
 		}
 		m.db.Exec(`DELETE FROM check_runs WHERE task_id = ? AND id NOT IN
 			(SELECT id FROM check_runs WHERE task_id = ? ORDER BY created_at DESC LIMIT ?)`, t.ID, t.ID, maxCheckRows)
-		m.bus.Publish(event.Event{Type: event.CheckRecorded, Source: t.Provider, Severity: event.SevInfo, TaskID: t.ID,
+		m.bus.Publish(context.Background(), event.Draft{Type: event.CheckRecorded, Source: t.Provider, Severity: event.SevInfo, TaskID: t.ID,
 			SessionID: t.SessionID, Message: t.Title + ": " + describeCheck(row),
 			Payload: map[string]any{"kind": row.Kind, "check": row.CheckText, "result": row.Result, "session_id": row.SessionID}})
 	}

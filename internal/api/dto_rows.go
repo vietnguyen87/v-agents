@@ -31,18 +31,6 @@ func sessionStatusRowDTO(s task.SessionStatus) sessionStatusDTO {
 		Alive: s.Alive, Exists: s.Exists, Attached: s.Attached, AttachCommand: s.AttachCommand}
 }
 
-func eventRowDTO(e storage.Event) eventDTO { return toEventDTO(domain.Event(e)) }
-
-func eventRowsDTO(es []storage.Event) []eventDTO { return mapAll(es, eventRowDTO) }
-
-func notificationRowDTO(n storage.Notification) notificationDTO {
-	return toNotificationDTO(domain.Notification(n))
-}
-
-func notificationRowsDTO(ns []storage.Notification) []notificationDTO {
-	return mapAll(ns, notificationRowDTO)
-}
-
 func approvalRowDTO(a storage.ApprovalRequest) approvalDTO {
 	return toApprovalDTO(domain.ApprovalRequest(a))
 }

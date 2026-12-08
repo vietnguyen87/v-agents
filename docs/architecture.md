@@ -37,7 +37,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 | `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser |
 | `approval` | Permission Manager: requests, validation, delivery to waiting provider hooks |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
-| `notification` | Inbox derived from important events; the alert loop (`alerts.go`): Web Push to subscribed phones (`webpush*.go`, `subscriptions.go`), Teams webhook as fallback (`webhook.go`) |
+| `notification` | Rules only: Inbox entries derived from important events (`inbox.go`), subscription rules (`subscriptions.go`), the alert loop (`alerts.go`) and message composition (`compose.go`). Delivery is behind `notification.Sender`: Web Push to subscribed phones (`notification/webpush/`, which also holds the VAPID key), Teams webhook as fallback (`notification/webhook/`) |
 | `resource` | Resource Monitor: CPU/memory/disk/load, thresholds, history |
 | `usage` | Usage Tracker: provider-reported tokens/cost only |
 | `power` | Keeps the Mac awake (`caffeinate`) while tasks are active |
@@ -248,9 +248,12 @@ QUEUED tasks start when slots are free. Nothing is re-run automatically.
 
 ## Events
 
-`event.Bus.Publish` writes the event (global `seq`, per-session `session_seq`) and derived
-notification in one transaction, then fans out to subscribers. Slow subscribers are marked
-lagged and catch up from the database. See [api.md](api.md#websocket) for the protocol.
+`event.Bus.Publish` runs one transaction: it stores the event (global `seq`, per-session
+`session_seq`), then runs its projectors (`event.Projector`; the Inbox projector writes the
+derived notification). If any step fails, the event and its notification roll back. Live
+fan-out runs only after the outermost commit. Inside an outer transaction it waits for that
+commit and is dropped on rollback. Slow subscribers are marked lagged and catch up from the
+database. See [api.md](api.md#websocket) for the protocol.
 
 ## Alerts and Web Push
 
@@ -263,7 +266,7 @@ failed copy of local files into a worktree.
 event.Bus ── Alerts (one event at a time, in order)
                │  Compose: task title + fixed text; excerpt only where enabled
                ▼
-           WebPush.Deliver ── one goroutine per subscribed phone; one 15 s deadline per event
+           WebPush.Send ── one goroutine per subscribed phone; one 15 s deadline per event
                │  a phone accepted it? yes → done
                ▼  no (push off, no subscription, or every send failed)
            Webhook.Send ── Teams webhook, only when notifications.webhook_url is set
@@ -288,9 +291,10 @@ event.Bus ── Alerts (one event at a time, in order)
   owned by a client token (`token_id`, deleted with the token), `endpoint` unique, the device's
   keys, `key_hash` of the VAPID key it was made with, and the last delivery result.
 - The VAPID private key is stored as PEM in `application_settings` under `push.vapid_private_key`.
-  It is created on first start with push enabled.
-- `SubscriptionStore.Prune` deletes rows with another `key_hash`, or whose token is revoked or
-  missing. It runs at startup and before every send. A token keeps at most 10 rows; registering an
+  It is created on first start with push enabled (`webpush.LoadOrCreateKey`, stored through
+  `sqlite.VAPIDKeyRepo`).
+- `notification.Subscriptions.Prune` deletes rows with another `key_hash`, or whose token is revoked or
+  missing (SQL in `storage/sqlite/push_subscription_repo.go`). It runs at startup and before every send. A token keeps at most 10 rows; registering an
   eleventh drops the oldest.
 
 ### Service worker and phone app
@@ -318,10 +322,10 @@ is present). `push_subscriptions` was added by `0005_push_subscriptions.sql`. `c
 
 ## Extension points
 
-`agent.Provider` (new agents), `command.Command` (new tools, e.g. GitLab), `event.Hook`
-(Inbox entries), `resource.Counter`. Outbound alerts are added as destinations of the alert loop
-(see [Alerts and Web Push](#alerts-and-web-push)); `notification.Webhook` is the Teams fallback,
-called by that loop. Multi-host, cloud sync, PostgreSQL and a push relay of hostd's own are
+`agent.Provider` (new agents), `command.Command` (new tools, e.g. GitLab), `event.Projector`
+(derived Inbox entries), `resource.Counter`. Outbound alerts are added as `notification.Sender`
+implementations, tried in order by the alert loop (see [Alerts and Web Push](#alerts-and-web-push));
+`webhook.Webhook` is the Teams fallback, wired in `internal/app/app.go`. Multi-host, cloud sync, PostgreSQL and a push relay of hostd's own are
 intentionally not implemented: Web Push goes straight from hostd to the browser's push service.
 
 ## Known limitations

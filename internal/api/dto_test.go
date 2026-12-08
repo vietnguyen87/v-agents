@@ -73,10 +73,10 @@ func TestDTOJSONMatchesRows(t *testing.T) {
 			r := filled[storage.AgentSession]()
 			return r, toAgentSessionDTO(domain.AgentSession(r))
 		},
-		"event": func() (any, any) { r := filled[storage.Event](); return r, eventRowDTO(r) },
+		"event": func() (any, any) { r := filled[storage.Event](); return r, toEventDTO(domain.Event(r)) },
 		"notification": func() (any, any) {
 			r := filled[storage.Notification]()
-			return r, notificationRowDTO(r)
+			return r, toNotificationDTO(domain.Notification(r))
 		},
 		"approval": func() (any, any) {
 			r := filled[storage.ApprovalRequest]()

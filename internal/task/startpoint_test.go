@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,7 +74,7 @@ func TestFetchFailureFallsBackToTheLocalRefWithAWarning(t *testing.T) {
 	if got.WorktreePath == "" || headOf(t, got.WorktreePath) != local {
 		t.Fatalf("want a worktree at the local origin/master %s: %+v", local, got)
 	}
-	ns, _ := inbox.List(notification.Filter{TaskID: "sp-nofetch-1", Type: event.WorktreeWarning})
+	ns, _ := inbox.List(context.Background(), notification.Filter{TaskID: "sp-nofetch-1", Type: event.WorktreeWarning})
 	if len(ns) != 1 || !strings.Contains(ns[0].Detail, "Fetch failed:") || !strings.Contains(ns[0].Detail, local[:10]) {
 		t.Fatalf("want one base_fetch warning naming the reason and commit: %+v", ns)
 	}

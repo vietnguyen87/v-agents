@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"personal-ai-workspace/internal/config"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/notification/webpush"
 	"personal-ai-workspace/internal/power"
 	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/security"
@@ -54,10 +56,10 @@ type Deps struct {
 	// Power keeps the computer awake while tasks are active; nil in tests.
 	Power *power.Keeper
 	// Push sends Web Push alerts; nil while notifications.web_push is disabled.
-	Push *notification.WebPush
+	Push *webpush.WebPush
 	// PushSubs stores push subscriptions; set even while push is disabled, so a phone
 	// can still turn alerts off.
-	PushSubs *notification.SubscriptionStore
+	PushSubs *notification.Subscriptions
 }
 
 type Server struct {
@@ -310,6 +312,10 @@ func actor(c *gin.Context) string {
 	}
 	return "anonymous"
 }
+
+// writeCtx is the ctx for a handler's writes: it keeps the request's values but not its
+// cancellation, so a client that disconnects mid-request cannot roll back half of them.
+func writeCtx(c *gin.Context) context.Context { return context.WithoutCancel(c.Request.Context()) }
 
 // fail maps domain errors to HTTP status codes.
 func fail(c *gin.Context, err error) {

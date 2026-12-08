@@ -21,17 +21,19 @@ const module = "personal-ai-workspace/"
 // new package is checked unless it is added here on purpose. Core packages must not
 // import adapters either: that would bring the adapter's infrastructure with it.
 var adapters = map[string]string{
-	"internal/api":              "inbound HTTP/WebSocket adapter",
-	"internal/app":              "composition root",
-	"internal/storage/sqlite":   "SQLite repositories",
-	"internal/session":          "tmux adapter",
-	"internal/selftest":         "end-to-end self-test driver",
-	"internal/snapshot":         "screenshot tool",
-	"internal/agent/claude":     "Claude CLI adapter",
-	"internal/agent/codex":      "Codex CLI adapter",
-	"internal/agent/mock":       "mock agent adapter",
-	"internal/agent/hookclient": "HTTP client of the `hostd hook` command",
-	"internal/power":            "OS keep-awake adapter (caffeinate)",
+	"internal/api":                  "inbound HTTP/WebSocket adapter",
+	"internal/app":                  "composition root",
+	"internal/storage/sqlite":       "SQLite repositories",
+	"internal/session":              "tmux adapter",
+	"internal/selftest":             "end-to-end self-test driver",
+	"internal/snapshot":             "screenshot tool",
+	"internal/agent/claude":         "Claude CLI adapter",
+	"internal/agent/codex":          "Codex CLI adapter",
+	"internal/agent/mock":           "mock agent adapter",
+	"internal/agent/hookclient":     "HTTP client of the `hostd hook` command",
+	"internal/power":                "OS keep-awake adapter (caffeinate)",
+	"internal/notification/webpush": "Web Push sender (HTTP to push services)",
+	"internal/notification/webhook": "Teams webhook sender (HTTP)",
 }
 
 // forbidden third-party and standard library imports (exact or as a path prefix) for
@@ -51,11 +53,9 @@ var forbidden = []string{
 // change that removes the import. TestAllowlistHasNoStaleEntries fails when an entry
 // is no longer needed.
 var allowlist = map[string][]string{
-	"internal/agent":        {"os/exec"},
-	"internal/approval":     {"gorm.io/gorm"},
-	"internal/command":      {"gorm.io/gorm"},
-	"internal/event":        {"gorm.io/gorm"},
-	"internal/notification": {"gorm.io/gorm", "gorm.io/gorm/clause", "net/http"},
+	"internal/agent":    {"os/exec"},
+	"internal/approval": {"gorm.io/gorm"},
+	"internal/command":  {"gorm.io/gorm"},
 	"internal/resource": {"github.com/shirou/gopsutil/v4/cpu", "github.com/shirou/gopsutil/v4/disk",
 		"github.com/shirou/gopsutil/v4/load", "github.com/shirou/gopsutil/v4/mem", "gorm.io/gorm"},
 	"internal/security": {"gorm.io/gorm"},

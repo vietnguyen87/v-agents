@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -42,7 +43,7 @@ func (m *Manager) prepareWorktree(t storage.Task) {
 	if len(lines) == 0 {
 		return
 	}
-	m.bus.Publish(event.Event{Type: event.WorktreeWarning, Source: "task-manager", Severity: event.SevWarning, TaskID: t.ID,
+	m.bus.Publish(context.Background(), event.Draft{Type: event.WorktreeWarning, Source: "task-manager", Severity: event.SevWarning, TaskID: t.ID,
 		Message: t.Title + ": some local files were not copied into the worktree",
 		Payload: map[string]any{"kind": "include_copy", "detail": warningDetail(lines)}})
 }
@@ -52,7 +53,7 @@ func (m *Manager) prepareWorktree(t storage.Task) {
 // the local ref with a "base_fetch" warning. A missing default ref falls back to HEAD ("")
 // with a "base_ref_missing" warning; a missing ref the user chose fails the launch.
 // Callers hold m.mu: the fetch is bounded by workspace's fetch timeout.
-func (m *Manager) startPoint(t storage.Task) (commit string, warning *event.Event, err error) {
+func (m *Manager) startPoint(t storage.Task) (commit string, warning *event.Draft, err error) {
 	ref, chosen := t.BaseRef, t.BaseRef != ""
 	if !chosen {
 		ref = m.opt.DefaultBaseRef
@@ -69,11 +70,11 @@ func (m *Manager) startPoint(t storage.Task) (commit string, warning *event.Even
 	if err == nil {
 		commit, err = workspace.ResolveStart(t.RepoPath, resolve)
 	}
-	warn := func(kind, msg string, lines ...string) *event.Event {
+	warn := func(kind, msg string, lines ...string) *event.Draft {
 		if fetchErr != nil {
 			lines = append([]string{"Fetch failed: " + fetchErr.Error()}, lines...)
 		}
-		return &event.Event{Type: event.WorktreeWarning, Source: "task-manager", Severity: event.SevWarning, TaskID: t.ID,
+		return &event.Draft{Type: event.WorktreeWarning, Source: "task-manager", Severity: event.SevWarning, TaskID: t.ID,
 			Message: t.Title + ": " + msg, Payload: map[string]any{"kind": kind, "detail": warningDetail(lines)}}
 	}
 	switch {
@@ -375,7 +376,7 @@ func (m *Manager) warnKept(t storage.Task, out WorktreeOutcome, p workspace.Prev
 			lines = append(lines, "  "+lossLine(l))
 		}
 	}
-	m.bus.Publish(event.Event{Type: event.WorktreeWarning, Source: "task-manager", Severity: event.SevWarning, TaskID: t.ID,
+	m.bus.Publish(context.Background(), event.Draft{Type: event.WorktreeWarning, Source: "task-manager", Severity: event.SevWarning, TaskID: t.ID,
 		Message: t.Title + ": archived, worktree kept",
 		Payload: map[string]any{"kind": "worktree_kept", "reason": out.KeptReason, "detail": warningDetail(lines)}})
 }

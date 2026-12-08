@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/storage/sqlite"
 )
@@ -43,7 +44,7 @@ func TestValidationAndConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := NewRegistry(db, event.NewBus(db, discard()), nil)
+	r := NewRegistry(db, event.NewBus(sqlite.NewEventStore(db), sqlite.NewTxRunner(db), domain.SystemClock, discard()), nil)
 	ran := 0
 	r.Register(Command{Name: "cancel_task", Permission: PermWrite, Params: []Param{{Name: "task_id", Type: "task_id", Required: true}},
 		Handler: func(Context) (Result, error) { ran++; return Result{Text: "ok"}, nil }})

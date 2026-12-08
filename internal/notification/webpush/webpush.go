@@ -1,4 +1,6 @@
-package notification
+// Package webpush sends alerts to subscribed browsers and phones with the Web Push
+// protocol (RFC 8030, encrypted per RFC 8291, signed with VAPID per RFC 8292).
+package webpush
 
 import (
 	"bytes"
@@ -19,23 +21,16 @@ import (
 	"time"
 
 	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/notification"
 )
-
-// Sub is one device's push subscription, keys already decoded.
-type Sub struct {
-	ID       string
-	Endpoint string // capability URL: never logged, never returned in errors
-	P256dh   []byte // 65-byte uncompressed P-256 point
-	Auth     []byte // 16-byte auth secret
-}
 
 // SubStore is where WebPush finds devices and records delivery results.
 type SubStore interface {
 	// Active returns the subscriptions usable with the key identified by keyHash.
-	Active(keyHash string) ([]Sub, error)
-	Delete(id string) error
-	MarkSuccess(id string) error
-	MarkError(id, msg string) error
+	Active(ctx context.Context, keyHash string) ([]notification.Sub, error)
+	Delete(ctx context.Context, id string) error
+	MarkSuccess(ctx context.Context, id string) error
+	MarkError(ctx context.Context, id, msg string) error
 }
 
 // maxPayload caps the JSON before encryption, leaving room under Apple's 4 KB limit for
@@ -58,9 +53,9 @@ type WebPush struct {
 	retryWaits []time.Duration
 }
 
-// NewWebPush returns a sender signing with key. subject is the VAPID "sub" claim
+// New returns a sender signing with key. subject is the VAPID "sub" claim
 // (https:// or mailto:); unread returns the Inbox unread count for the app badge.
-func NewWebPush(key *ecdsa.PrivateKey, subject string, includeExcerpt bool, store SubStore, unread func() int64, log *slog.Logger) *WebPush {
+func New(key *ecdsa.PrivateKey, subject string, includeExcerpt bool, store SubStore, unread func() int64, log *slog.Logger) *WebPush {
 	return &WebPush{
 		store: store, unread: unread, vapid: newVAPID(key, subject), keyHash: keyHash(publicPoint(key)),
 		includeExcerpt: includeExcerpt, log: log,
@@ -99,7 +94,7 @@ type delivery struct {
 
 // prepare renders p for push: relative link, task id as tag and topic, excerpt only when
 // enabled for push, delivery hints by kind.
-func (w *WebPush) prepare(p Push) (delivery, error) {
+func (w *WebPush) prepare(p notification.Push) (delivery, error) {
 	m := pushMessage{Title: p.Title, Body: p.Text, Tag: "agent-control", URL: "/"}
 	if p.TaskID != "" {
 		m.Tag = p.TaskID
@@ -189,10 +184,16 @@ func topicFor(taskID string) string {
 	return t
 }
 
+// Send delivers p to every active device (a notification.Sender) and reports whether at
+// least one accepted it.
+func (w *WebPush) Send(ctx context.Context, p notification.Push) (reached bool, err error) {
+	return w.Deliver(ctx, p) > 0, nil
+}
+
 // Deliver sends p to every active device concurrently and returns how many accepted it.
 // The whole fan-out, retries included, ends within the deadline.
-func (w *WebPush) Deliver(ctx context.Context, p Push) int {
-	subs, err := w.store.Active(w.keyHash)
+func (w *WebPush) Deliver(ctx context.Context, p notification.Push) int {
+	subs, err := w.store.Active(ctx, w.keyHash)
 	if err != nil {
 		w.log.Warn("web push: reading subscriptions failed", "err", err)
 		return 0
@@ -224,8 +225,8 @@ func (w *WebPush) Deliver(ctx context.Context, p Push) int {
 
 // Test sends one sample alert to s without retries and records the outcome like a real
 // alert, so the phone shows the push service's answer (e.g. 403 BadJwtToken).
-func (w *WebPush) Test(ctx context.Context, s Sub) error {
-	d, err := w.prepare(Push{Title: "V-Agents", Text: "Test notification: alerts on this phone work", EventType: "test"})
+func (w *WebPush) Test(ctx context.Context, s notification.Sub) error {
+	d, err := w.prepare(notification.Push{Title: "V-Agents", Text: "Test notification: alerts on this phone work", EventType: "test"})
 	if err != nil {
 		return err
 	}
@@ -243,24 +244,26 @@ type sendResult struct {
 
 // send delivers d to s, retrying transient failures while ctx allows, and records the
 // outcome on the subscription. It returns nil when the push service accepted it.
-func (w *WebPush) send(ctx context.Context, s Sub, d delivery, retry bool) error {
+func (w *WebPush) send(ctx context.Context, s notification.Sub, d delivery, retry bool) error {
+	// Delivery results are recorded even after the send's deadline passed.
+	rec := context.WithoutCancel(ctx)
 	body, err := encryptMessage(s.P256dh, s.Auth, d.payload)
 	if err != nil {
-		w.markError(s.ID, err.Error())
+		w.markError(rec, s.ID, err.Error())
 		return err
 	}
 	for attempt := 0; ; attempt++ {
 		r := w.post(ctx, s.Endpoint, body, d)
 		switch {
 		case r.err == nil && r.status >= 200 && r.status < 300:
-			if err := w.store.MarkSuccess(s.ID); err != nil {
+			if err := w.store.MarkSuccess(rec, s.ID); err != nil {
 				w.log.Warn("web push: recording success failed", "err", err)
 			}
 			return nil
 		case r.status == http.StatusNotFound || r.status == http.StatusGone ||
 			r.status == http.StatusBadRequest && r.reason == "VapidPkHashMismatch":
 			// The subscription is gone or was made with another key: it can never work again.
-			if err := w.store.Delete(s.ID); err != nil {
+			if err := w.store.Delete(rec, s.ID); err != nil {
 				w.log.Warn("web push: deleting a dead subscription failed", "err", err)
 			}
 			return r.describe()
@@ -294,11 +297,11 @@ func (w *WebPush) recordFailure(ctx context.Context, id, msg string) {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return
 	}
-	w.markError(id, msg)
+	w.markError(context.WithoutCancel(ctx), id, msg)
 }
 
-func (w *WebPush) markError(id, msg string) {
-	if err := w.store.MarkError(id, msg); err != nil {
+func (w *WebPush) markError(ctx context.Context, id, msg string) {
+	if err := w.store.MarkError(ctx, id, msg); err != nil {
 		w.log.Warn("web push: recording an error failed", "err", err)
 	}
 }

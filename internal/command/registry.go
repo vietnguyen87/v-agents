@@ -5,6 +5,7 @@
 package command
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -217,7 +218,7 @@ func (r *Registry) Execute(req ExecuteRequest, actor string) (Result, error) {
 	r.history(req, "ok", res.Text)
 	r.audit.Record(actor, "command."+c.Name, fmt.Sprint(req.Args), c.Permission)
 	if c.Name == "doctor" {
-		r.bus.Publish(event.Event{Type: event.ToolCompleted, Source: "command:" + c.Name, Message: firstLine(res.Text),
+		r.bus.Publish(context.Background(), event.Draft{Type: event.ToolCompleted, Source: "command:" + c.Name, Message: firstLine(res.Text),
 			Payload: map[string]any{"command": c.Name, "args": req.Args}})
 	}
 	return res, nil

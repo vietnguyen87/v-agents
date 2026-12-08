@@ -89,7 +89,7 @@ func (m *Manager) watchStartupPrompt(taskID string) {
 		m.prompts.Store(s.ID, p.Kind)
 		m.setStatusIf(t.ID, storage.StatusWaitingForApproval, "waiting at a terminal prompt: "+p.Label,
 			storage.StatusRunning, storage.StatusWaitingForInput)
-		m.bus.Publish(event.Event{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+		m.bus.Publish(context.Background(), event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
 			SessionID: s.ID, Message: t.Title + ": " + p.Label + " — answer it in the Terminal tab",
 			Payload: map[string]any{"terminal_prompt": p.Kind, "prompt_label": p.Label}})
 	case !found && announced != nil:
@@ -142,12 +142,12 @@ func (m *Manager) lostLocked(t *storage.Task, s *storage.AgentSession, why strin
 	}
 	if s != nil {
 		m.db.Model(s).Updates(map[string]any{"state": storage.SessionLost, "ended_at": time.Now().UTC(), "updated_at": time.Now().UTC()})
-		m.bus.Publish(event.Event{Type: event.SessionDisconnected, Source: "session-manager", Severity: event.SevWarning,
+		m.bus.Publish(context.Background(), event.Draft{Type: event.SessionDisconnected, Source: "session-manager", Severity: event.SevWarning,
 			TaskID: t.ID, SessionID: s.ID, Message: fmt.Sprintf("%s: terminal session %s disappeared", t.Title, s.TmuxSession)})
 	}
 	m.transitionLocked(t, storage.StatusFailed, reason, nil)
 	m.approvals.CancelForTask(t.ID, "agent session lost")
-	m.bus.Publish(event.Event{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+	m.bus.Publish(context.Background(), event.Draft{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
 		SessionID: t.SessionID, Message: fmt.Sprintf("%s failed: %s", t.Title, reason)})
 }
 
@@ -169,12 +169,12 @@ func (m *Manager) finishLocked(t *storage.Task, s *storage.AgentSession, code in
 	m.approvals.CancelForTask(t.ID, "agent exited")
 	if code == 0 {
 		m.transitionLocked(t, storage.StatusCompleted, "agent exited normally", extra)
-		m.bus.Publish(event.Event{Type: event.AgentCompleted, Source: t.Provider, TaskID: t.ID, SessionID: s.ID,
+		m.bus.Publish(context.Background(), event.Draft{Type: event.AgentCompleted, Source: t.Provider, TaskID: t.ID, SessionID: s.ID,
 			Message: t.Title + " completed", Payload: map[string]any{"exit_code": code}})
 		return
 	}
 	m.transitionLocked(t, storage.StatusFailed, fmt.Sprintf("agent exited with code %d", code), extra)
-	m.bus.Publish(event.Event{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID, SessionID: s.ID,
+	m.bus.Publish(context.Background(), event.Draft{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID, SessionID: s.ID,
 		Message: fmt.Sprintf("%s failed (exit code %d)", t.Title, code), Payload: map[string]any{"exit_code": code}})
 }
 
@@ -195,7 +195,7 @@ func (m *Manager) collectUsage(t storage.Task, s storage.AgentSession) {
 		return
 	}
 	if err := m.usage.Record(t.ID, t.Provider, s.ID, u); err == nil {
-		m.bus.Publish(event.Event{Type: event.UsageUpdated, Source: t.Provider, TaskID: t.ID, SessionID: s.ID,
+		m.bus.Publish(context.Background(), event.Draft{Type: event.UsageUpdated, Source: t.Provider, TaskID: t.ID, SessionID: s.ID,
 			Message: fmt.Sprintf("%s usage: %d in / %d out tokens", t.Title, u.InputTokens, u.OutputTokens)})
 	}
 }
@@ -344,7 +344,7 @@ func (m *Manager) onStop(t storage.Task, p map[string]any) {
 	// task must not keep showing "needs approval" once it expires and nothing is left to answer.
 	if m.setStatusIf(t.ID, storage.StatusWaitingForInput, "agent finished its turn",
 		storage.StatusRunning, storage.StatusWaitingForApproval) {
-		m.bus.Publish(event.Event{Type: event.AgentWaitingInput, Source: t.Provider, TaskID: t.ID, SessionID: t.SessionID,
+		m.bus.Publish(context.Background(), event.Draft{Type: event.AgentWaitingInput, Source: t.Provider, TaskID: t.ID, SessionID: t.SessionID,
 			Message: t.Title + ": agent finished its turn and is waiting for your input", Payload: lastMessagePayload(p)})
 	}
 }
@@ -378,13 +378,13 @@ func (m *Manager) onNotification(t storage.Task, p map[string]any) {
 			return // already announced with approve/reject actions
 		}
 		if m.setStatusIf(t.ID, storage.StatusWaitingForApproval, "provider prompt shown in terminal", storage.StatusRunning, storage.StatusWaitingForInput) {
-			m.bus.Publish(event.Event{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+			m.bus.Publish(context.Background(), event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
 				SessionID: t.SessionID, Message: t.Title + ": " + nonEmpty(msg, "agent needs permission") + " — answer in the terminal"})
 		}
 		return
 	}
 	if m.setStatusIf(t.ID, storage.StatusWaitingForInput, "agent is waiting for input", storage.StatusRunning) {
-		m.bus.Publish(event.Event{Type: event.AgentWaitingInput, Source: t.Provider, TaskID: t.ID, SessionID: t.SessionID,
+		m.bus.Publish(context.Background(), event.Draft{Type: event.AgentWaitingInput, Source: t.Provider, TaskID: t.ID, SessionID: t.SessionID,
 			Message: t.Title + ": " + nonEmpty(msg, "agent is waiting for your input")})
 	}
 }
@@ -403,7 +403,7 @@ func (m *Manager) closeAnsweredInTerminal(t storage.Task, p map[string]any) {
 
 func (m *Manager) announceAnsweredInTerminal(t storage.Task, rec storage.ApprovalRequest) {
 	m.audit.Record("user", "approval.answered_in_terminal", rec.ID, approval.Describe(rec))
-	m.bus.Publish(event.Event{Type: event.ApprovalDecided, Source: "permission-manager", TaskID: t.ID, SessionID: t.SessionID,
+	m.bus.Publish(context.Background(), event.Draft{Type: event.ApprovalDecided, Source: "permission-manager", TaskID: t.ID, SessionID: t.SessionID,
 		Message: fmt.Sprintf("%s: %s answered in the terminal", t.Title, rec.Action),
 		Payload: map[string]any{"approval_id": rec.ID, "decision": string(storage.ApprovalAnswered)}})
 }
@@ -421,7 +421,7 @@ func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string
 	if rec.RiskLevel == "high" {
 		sev = event.SevCritical
 	}
-	m.bus.Publish(event.Event{Type: event.AgentPermission, Source: t.Provider, Severity: sev, TaskID: t.ID, SessionID: t.SessionID,
+	m.bus.Publish(context.Background(), event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: sev, TaskID: t.ID, SessionID: t.SessionID,
 		Message: t.Title + ": " + approval.Describe(rec),
 		Payload: map[string]any{"approval_id": rec.ID, "action": rec.Action, "target": rec.Target, "risk_level": rec.RiskLevel, "expires_at": rec.ExpiresAt}})
 
@@ -454,7 +454,7 @@ func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string
 		}
 		m.setStatusIf(t.ID, storage.StatusRunning, "approval "+verdict+" delivered to provider", storage.StatusWaitingForApproval)
 		m.audit.Record("user", "approval."+verdict, rec.ID, approval.Describe(rec))
-		m.bus.Publish(event.Event{Type: event.ApprovalDecided, Source: "permission-manager", TaskID: t.ID, SessionID: t.SessionID,
+		m.bus.Publish(context.Background(), event.Draft{Type: event.ApprovalDecided, Source: "permission-manager", TaskID: t.ID, SessionID: t.SessionID,
 			Message: fmt.Sprintf("%s: %s %s (delivered to %s)", t.Title, verdict, rec.Action, t.Provider),
 			Payload: map[string]any{"approval_id": rec.ID, "decision": verdict}})
 		return out, nil
@@ -464,7 +464,7 @@ func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string
 	case <-timer.C:
 		if m.approvals.Expire(rec.ID, "no answer before timeout") {
 			m.audit.Record("permission-manager", "approval.expired", rec.ID, approval.Describe(rec))
-			m.bus.Publish(event.Event{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+			m.bus.Publish(context.Background(), event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
 				SessionID: t.SessionID, Message: t.Title + ": no answer in time — the provider's own prompt is now shown in the terminal",
 				Payload: map[string]any{"expired_approval_id": rec.ID}})
 		}

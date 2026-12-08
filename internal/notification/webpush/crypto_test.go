@@ -1,7 +1,8 @@
-package notification
+package webpush
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -13,12 +14,10 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
-	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
-
-	"personal-ai-workspace/internal/storage/sqlite"
 )
 
 func mustB64(t *testing.T, s string) []byte {
@@ -142,11 +141,7 @@ func verifyJWT(t *testing.T, token string, pub *ecdsa.PublicKey) map[string]any 
 }
 
 func TestVAPIDTokenVerifiesAndIsReusedForAnHour(t *testing.T) {
-	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := LoadOrCreateKey(db)
+	key, err := LoadOrCreateKey(context.Background(), &memKeys{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,16 +176,34 @@ func TestVAPIDTokenVerifiesAndIsReusedForAnHour(t *testing.T) {
 	}
 }
 
+// memKeys is an in-memory KeyStore with insert-if-absent semantics.
+type memKeys struct {
+	mu  sync.Mutex
+	pem string
+}
+
+func (m *memKeys) Get(context.Context) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pem, nil
+}
+
+func (m *memKeys) InsertIfAbsent(_ context.Context, pem string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pem == "" {
+		m.pem = pem
+	}
+	return nil
+}
+
 func TestLoadOrCreateKeyIsStable(t *testing.T) {
-	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
+	keys := &memKeys{}
+	a, err := LoadOrCreateKey(context.Background(), keys)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := LoadOrCreateKey(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := LoadOrCreateKey(db)
+	b, err := LoadOrCreateKey(context.Background(), keys)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,5 +212,31 @@ func TestLoadOrCreateKeyIsStable(t *testing.T) {
 	}
 	if h := keyHash(publicPoint(a)); len(h) != 16 || strings.Trim(h, "0123456789abcdef") != "" {
 		t.Fatalf("key hash %q", h)
+	}
+}
+
+// Concurrent first loads agree on one key.
+func TestLoadOrCreateKeyConcurrentFirstUse(t *testing.T) {
+	keys := &memKeys{}
+	got := make([]*ecdsa.PrivateKey, 8)
+	var wg sync.WaitGroup
+	for i := range got {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got[i], _ = LoadOrCreateKey(context.Background(), keys)
+		}()
+	}
+	wg.Wait()
+	for _, k := range got[1:] {
+		if k == nil || !k.Equal(got[0]) {
+			t.Fatal("concurrent first loads returned different keys")
+		}
+	}
+}
+
+func TestLoadOrCreateKeyRejectsBadStoredValue(t *testing.T) {
+	if _, err := LoadOrCreateKey(context.Background(), &memKeys{pem: "not pem"}); err == nil {
+		t.Fatal("a non-PEM stored value was accepted")
 	}
 }

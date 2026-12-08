@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -84,7 +85,7 @@ func TestArchiveKeepsUnconfirmedLossesThenRemovesOnConfirmation(t *testing.T) {
 	if w := eventsOf(t, bus, event.WorktreeWarning, tk.ID); len(w) != 1 || !strings.Contains(w[0].Payload, `"kind":"worktree_kept"`) {
 		t.Fatalf("want one worktree_kept warning, got %+v", w)
 	}
-	ns, _ := inbox.List(notification.Filter{TaskID: tk.ID, Type: event.WorktreeWarning})
+	ns, _ := inbox.List(context.Background(), notification.Filter{TaskID: tk.ID, Type: event.WorktreeWarning})
 	if len(ns) != 1 || !strings.Contains(ns[0].Detail, "plans/ — 1 files") {
 		t.Fatalf("inbox %+v", ns)
 	}

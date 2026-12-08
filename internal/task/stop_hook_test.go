@@ -12,6 +12,7 @@ import (
 
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/security"
@@ -31,11 +32,11 @@ func newHookManager(t *testing.T) (*Manager, *event.Bus, *notification.Inbox) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	bus := event.NewBus(db, log)
-	inbox := notification.NewInbox(db)
-	bus.AddHook(inbox.Hook)
+	bus := event.NewBus(sqlite.NewEventStore(db), sqlite.NewTxRunner(db), domain.SystemClock, log)
+	inbox := notification.NewInbox(sqlite.NewNotificationRepo(db), domain.SystemClock, log)
+	bus.AddProjector(inbox.Project)
 	m := NewManager(db, bus, nil, nil, nil, approval.NewManager(db, time.Minute), usage.NewTracker(db),
-		security.NewAuditor(db, log), log, Options{})
+		security.NewAuditor(db, log), inbox, log, Options{})
 	return m, bus, inbox
 }
 
@@ -58,13 +59,13 @@ func stop(t *testing.T, m *Manager, id string, payload map[string]any) {
 	}
 }
 
-func waitingEvents(t *testing.T, bus *event.Bus, id string) []storage.Event {
+func waitingEvents(t *testing.T, bus *event.Bus, id string) []domain.Event {
 	t.Helper()
-	all, err := bus.List(event.Query{})
+	all, err := bus.List(context.Background(), event.Query{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []storage.Event
+	var out []domain.Event
 	for _, e := range all {
 		if e.Type == event.AgentWaitingInput && e.TaskID == id {
 			out = append(out, e)
@@ -97,7 +98,7 @@ func TestStopKeepsRedactedCappedLastMessage(t *testing.T) {
 	if p["last_message_truncated"] != true {
 		t.Fatalf("last_message_truncated = %v, want true", p["last_message_truncated"])
 	}
-	ns, _ := inbox.List(notification.Filter{TaskID: "a", Type: event.AgentWaitingInput})
+	ns, _ := inbox.List(context.Background(), notification.Filter{TaskID: "a", Type: event.AgentWaitingInput})
 	if len(ns) != 1 || ns[0].Detail != got {
 		t.Fatalf("notification detail not copied from last_message (%d entries)", len(ns))
 	}
@@ -125,7 +126,7 @@ func TestStopWithoutMessageAddsNothing(t *testing.T) {
 	if strings.Contains(evs[0].Payload, "last_message") {
 		t.Fatalf("payload has last_message for an empty reply: %s", evs[0].Payload)
 	}
-	ns, _ := inbox.List(notification.Filter{TaskID: "b"})
+	ns, _ := inbox.List(context.Background(), notification.Filter{TaskID: "b"})
 	if len(ns) != 1 || ns[0].Detail != "" {
 		t.Fatalf("want one notification with empty detail, got %+v", ns)
 	}
@@ -149,7 +150,7 @@ func TestStopWhileWaitingForApprovalWaitsForInput(t *testing.T) {
 	if evs := waitingEvents(t, bus, "c"); len(evs) != 1 {
 		t.Fatalf("got %d waiting-for-input events, want 1", len(evs))
 	}
-	ns, _ := inbox.List(notification.Filter{TaskID: "c", Type: event.AgentWaitingInput})
+	ns, _ := inbox.List(context.Background(), notification.Filter{TaskID: "c", Type: event.AgentWaitingInput})
 	if len(ns) != 1 || ns[0].Detail != "Approve the pending Git command." {
 		t.Fatalf("want one waiting-for-input notification with the reply, got %+v", ns)
 	}

@@ -1,6 +1,7 @@
-package notification
+package webpush
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -19,11 +20,6 @@ import (
 	"fmt"
 	"sync"
 	"time"
-
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-
-	"personal-ai-workspace/internal/storage"
 )
 
 // recordSize is the RFC 8188 record size announced in the header. A push message is a
@@ -98,40 +94,27 @@ func encryptMessage(uaPub, authSecret, plaintext []byte) ([]byte, error) {
 	return encrypt(uaPub, authSecret, plaintext, salt, eph)
 }
 
-// vapidKeySetting is the application_settings key holding the PEM (PKCS#8) VAPID key.
-// Keeping it in the database means hostd backup/restore carries it along.
-const vapidKeySetting = "push.vapid_private_key"
+// KeyStore keeps the VAPID private key (PEM, PKCS#8). Keeping it in the database means
+// hostd backup/restore carries it along.
+type KeyStore interface {
+	// Get returns the stored key, "" when there is none.
+	Get(ctx context.Context) (string, error)
+	// InsertIfAbsent stores pem unless a key is already stored.
+	InsertIfAbsent(ctx context.Context, pem string) error
+}
 
 // LoadOrCreateKey returns the VAPID key, creating and storing it on first use. Concurrent
-// first calls agree on one key: the insert does nothing when a key already exists.
-func LoadOrCreateKey(db *gorm.DB) (*ecdsa.PrivateKey, error) {
-	var stored storage.ApplicationSetting
-	err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where(&storage.ApplicationSetting{Key: vapidKeySetting}).Limit(1).Find(&stored).Error; err != nil {
-			return err
-		}
-		if stored.Value != "" {
-			return nil
-		}
-		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return err
-		}
-		der, err := x509.MarshalPKCS8PrivateKey(k)
-		if err != nil {
-			return err
-		}
-		row := storage.ApplicationSetting{Key: vapidKeySetting, UpdatedAt: time.Now().UTC(),
-			Value: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
-			return err
-		}
-		return tx.Where(&storage.ApplicationSetting{Key: vapidKeySetting}).First(&stored).Error
-	})
+// first calls agree on one key: the insert does nothing when a key already exists, and
+// every caller reads back the stored one.
+func LoadOrCreateKey(ctx context.Context, store KeyStore) (*ecdsa.PrivateKey, error) {
+	stored, err := store.Get(ctx)
+	if err == nil && stored == "" {
+		stored, err = createKey(ctx, store)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("vapid key: %w", err)
 	}
-	blk, _ := pem.Decode([]byte(stored.Value))
+	blk, _ := pem.Decode([]byte(stored))
 	if blk == nil {
 		return nil, errors.New("vapid key: stored value is not PEM")
 	}
@@ -144,6 +127,27 @@ func LoadOrCreateKey(db *gorm.DB) (*ecdsa.PrivateKey, error) {
 		return nil, errors.New("vapid key: not a P-256 key")
 	}
 	return k, nil
+}
+
+// createKey stores a new P-256 key unless another caller stored one first, and returns
+// whichever key is stored.
+func createKey(ctx context.Context, store KeyStore) (string, error) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return "", err
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		return "", err
+	}
+	if err := store.InsertIfAbsent(ctx, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))); err != nil {
+		return "", err
+	}
+	stored, err := store.Get(ctx)
+	if err == nil && stored == "" {
+		err = errors.New("stored key not found")
+	}
+	return stored, err
 }
 
 // publicPoint returns the uncompressed (65-byte) public point of k.

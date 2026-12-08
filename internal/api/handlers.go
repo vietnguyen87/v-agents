@@ -18,6 +18,7 @@ import (
 	"personal-ai-workspace/internal/agent/hookclient"
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/command"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/power"
@@ -44,8 +45,8 @@ func (s *Server) hostStatus(c *gin.Context) {
 		"tls": s.d.Config.TLSEnabled(), "bind_address": s.d.Config.Server.BindAddress, "loopback_only": s.d.Config.IsLoopbackBind(),
 		"tmux":  gin.H{"available": tmuxOK, "version": tmuxVer, "socket": s.d.Tmux.SocketName()},
 		"tasks": s.d.Tasks.Counts(), "running_tasks": snap.RunningTasks, "active_sessions": snap.ActiveSessions,
-		"max_concurrent_tasks": s.d.Tasks.MaxConcurrent(), "unread_notifications": s.d.Inbox.UnreadCount(),
-		"pending_approvals": countPending(s.d.Approvals), "latest_event_seq": s.d.Bus.LatestSeq(),
+		"max_concurrent_tasks": s.d.Tasks.MaxConcurrent(), "unread_notifications": s.d.Inbox.UnreadCount(c.Request.Context()),
+		"pending_approvals": countPending(s.d.Approvals), "latest_event_seq": s.d.Bus.LatestSeq(c.Request.Context()),
 		"connected_clients": s.d.Bus.SubscriberCount(),
 		"keep_awake": gin.H{"enabled": s.d.Config.Power.KeepAwake && power.Supported(),
 			"active": s.d.Power != nil && s.d.Power.Active()},
@@ -172,7 +173,7 @@ func (s *Server) listTasks(c *gin.Context) {
 		for i, t := range ts {
 			ids[i] = t.ID
 		}
-		if replies, err := s.d.Inbox.LastReplies(ids, lastReplyMaxRunes); err != nil {
+		if replies, err := s.d.Inbox.LastReplies(c.Request.Context(), ids, lastReplyMaxRunes); err != nil {
 			if s.d.Log != nil {
 				s.d.Log.Warn("last replies for the task list", "err", err)
 			}
@@ -206,12 +207,12 @@ func (s *Server) getTask(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	notes, _ := s.d.Inbox.List(notification.Filter{TaskID: t.ID, Limit: 50})
+	notes, _ := s.d.Inbox.List(c.Request.Context(), notification.Filter{TaskID: t.ID, Limit: 50})
 	approvals, _ := s.d.Approvals.List("", t.ID, 50)
 	use, _ := s.d.Usage.ForTask(t.ID)
-	events, _ := s.d.Bus.List(event.Query{TaskID: t.ID, Limit: 200})
-	resp := gin.H{"task": taskRowDTO(t), "notifications": notificationRowsDTO(notes), "approvals": approvalRowsDTO(approvals),
-		"usage": usageRowsDTO(use), "events": eventRowsDTO(events)}
+	events, _ := s.d.Bus.List(c.Request.Context(), event.Query{TaskID: t.ID, Limit: 200})
+	resp := gin.H{"task": taskRowDTO(t), "notifications": mapAll(notes, toNotificationDTO), "approvals": approvalRowsDTO(approvals),
+		"usage": usageRowsDTO(use), "events": mapAll(events, toEventDTO)}
 	if t.SessionID != "" {
 		if live, err := s.d.Tasks.LiveSession(t.SessionID); err == nil {
 			resp["session"] = sessionStatusRowDTO(live)
@@ -445,34 +446,34 @@ func (s *Server) listEvents(c *gin.Context) {
 	if t := c.Query("type"); t != "" {
 		types = strings.Split(t, ",")
 	}
-	evs, err := s.d.Bus.List(event.Query{SinceSeq: since, TaskID: c.Query("task_id"), SessionID: c.Query("session_id"), Types: types, Limit: limit})
+	evs, err := s.d.Bus.List(c.Request.Context(), event.Query{SinceSeq: since, TaskID: c.Query("task_id"), SessionID: c.Query("session_id"), Types: types, Limit: limit})
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"events": eventRowsDTO(evs), "latest_seq": s.d.Bus.LatestSeq()})
+	c.JSON(http.StatusOK, gin.H{"events": mapAll(evs, toEventDTO), "latest_seq": s.d.Bus.LatestSeq(c.Request.Context())})
 }
 
 func (s *Server) listNotifications(c *gin.Context) {
 	since, _ := strconv.ParseInt(c.DefaultQuery("since", "0"), 10, 64)
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
-	ns, err := s.d.Inbox.List(notification.Filter{UnreadOnly: c.Query("unread") == "1", Type: c.Query("type"),
+	ns, err := s.d.Inbox.List(c.Request.Context(), notification.Filter{UnreadOnly: c.Query("unread") == "1", Type: c.Query("type"),
 		Severity: c.Query("severity"), TaskID: c.Query("task_id"), SinceSeq: since, Limit: limit})
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	items, err := s.inboxState(ns)
+	items, err := s.inboxState(c.Request.Context(), ns)
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"notifications": items, "unread": s.d.Inbox.UnreadCount()})
+	c.JSON(http.StatusOK, gin.H{"notifications": items, "unread": s.d.Inbox.UnreadCount(c.Request.Context())})
 }
 
 // inboxState loads the current state of the listed items' approvals and tasks (one batch
 // query each) and attaches it.
-func (s *Server) inboxState(ns []storage.Notification) ([]inboxItem, error) {
+func (s *Server) inboxState(ctx context.Context, ns []domain.Notification) ([]inboxItem, error) {
 	var approvalIDs, taskIDs []string
 	seenTask := map[string]bool{}
 	for _, n := range ns {
@@ -492,7 +493,7 @@ func (s *Server) inboxState(ns []storage.Notification) ([]inboxItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	latest, err := s.d.Inbox.LatestSeqs(taskIDs)
+	latest, err := s.d.Inbox.LatestSeqs(ctx, taskIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -500,16 +501,16 @@ func (s *Server) inboxState(ns []storage.Notification) ([]inboxItem, error) {
 }
 
 func (s *Server) readNotification(c *gin.Context) {
-	n, err := s.d.Inbox.MarkRead(c.Param("id"))
+	n, err := s.d.Inbox.MarkRead(writeCtx(c), c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, notificationRowDTO(n))
+	c.JSON(http.StatusOK, toNotificationDTO(n))
 }
 
 func (s *Server) readAll(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"marked": s.d.Inbox.MarkAllRead(c.Query("task_id"))})
+	c.JSON(http.StatusOK, gin.H{"marked": s.d.Inbox.MarkAllRead(writeCtx(c), c.Query("task_id"))})
 }
 
 func (s *Server) listApprovals(c *gin.Context) {

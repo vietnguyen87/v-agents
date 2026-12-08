@@ -14,7 +14,6 @@ import (
 	"github.com/gorilla/websocket"
 
 	"personal-ai-workspace/internal/config"
-	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
@@ -35,7 +34,7 @@ func authRouter(t *testing.T) (http.Handler, *security.TokenStore, func() []stor
 	cfg.Events.HeartbeatIntervalSeconds = 30
 	tokens := security.NewTokenStore(db, 10, time.Minute)
 	audit := security.NewAuditor(db, log)
-	h := NewRouter(Deps{Config: cfg, Log: log, Tokens: tokens, Audit: audit, Bus: event.NewBus(db, log),
+	h := NewRouter(Deps{Config: cfg, Log: log, Tokens: tokens, Audit: audit, Bus: testBus(db, log),
 		WebFS: fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}})
 	rows := func() []storage.AuditLog {
 		var out []storage.AuditLog

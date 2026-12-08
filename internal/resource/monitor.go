@@ -167,7 +167,7 @@ func (m *Monitor) check(s Snapshot) []string {
 			if c.value >= 98 {
 				sev = event.SevCritical
 			}
-			m.bus.Publish(event.Event{Type: event.HostThreshold, Source: "resource-monitor", Severity: sev,
+			m.bus.Publish(context.Background(), event.Draft{Type: event.HostThreshold, Source: "resource-monitor", Severity: sev,
 				Message: fmt.Sprintf("%s usage %.1f%% is above the %.0f%% threshold", c.name, c.value, c.th),
 				Payload: map[string]any{"metric": c.name, "value": c.value, "threshold": c.th}})
 		}

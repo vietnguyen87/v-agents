@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
@@ -17,7 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/notification/webpush"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
@@ -36,14 +37,14 @@ func pushRouter(t *testing.T, enabled bool) (*gin.Engine, *gorm.DB, string) {
 	for _, id := range []string{"tok-a", "tok-b"} {
 		db.Create(&storage.ClientToken{ID: id, Name: id, TokenHash: "h-" + id, CreatedAt: time.Now().UTC()})
 	}
-	subs := notification.NewSubscriptionStore(db)
+	subs := testSubs(db)
 	d := Deps{Audit: security.NewAuditor(db, log), PushSubs: subs}
 	if enabled {
-		key, err := notification.LoadOrCreateKey(db)
+		key, err := webpush.LoadOrCreateKey(context.Background(), sqlite.NewVAPIDKeyRepo(db))
 		if err != nil {
 			t.Fatal(err)
 		}
-		d.Push = notification.NewWebPush(key, "https://host.ts.net", false, subs, nil, log)
+		d.Push = webpush.New(key, "https://host.ts.net", false, subs, nil, log)
 	}
 	serverKey := ""
 	if d.Push != nil {
@@ -91,7 +92,7 @@ func browserKeys() ([]byte, []byte) {
 
 func TestPushDisabled(t *testing.T) {
 	r, db, _ := pushRouter(t, false)
-	subs := notification.NewSubscriptionStore(db)
+	subs := testSubs(db)
 	p, auth := browserKeys()
 	if code, out := call(r, "tok-a", "GET", "/push", ""); code != 200 || out["enabled"] != false || out["public_key"] != nil {
 		t.Fatalf("info: %d %v", code, out)
@@ -103,7 +104,7 @@ func TestPushDisabled(t *testing.T) {
 		t.Fatalf("test while disabled: %d", code)
 	}
 	// Turning alerts off on the phone must still work: a row left from when push was on is removed.
-	if err := subs.Upsert("tok-a", appleEndpoint, p, auth, "old"); err != nil {
+	if err := subs.Upsert(context.Background(), "tok-a", appleEndpoint, p, auth, "old"); err != nil {
 		t.Fatal(err)
 	}
 	if code, out := call(r, "tok-a", "POST", "/push/subscriptions/delete", `{"endpoint":"`+appleEndpoint+`"}`); code != 200 || out["deleted"] != true {
