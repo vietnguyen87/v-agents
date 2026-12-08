@@ -1,0 +1,22 @@
+{
+  "body": {
+    "action": "AskUserQuestion",
+    "created_at": "<time>",
+    "decided_at": "<time>",
+    "decision_note": "answered from the phone",
+    "expires_at": "<time>",
+    "id": "<string>",
+    "inbox_fit": false,
+    "input_cut": false,
+    "provider": "claude",
+    "reason": "",
+    "risk_level": "low",
+    "session_id": "sess-wait",
+    "status": "answered",
+    "target": "Which test first?",
+    "target_shown": "Which test first?",
+    "task_id": "task-wait",
+    "tool_input": "{\"questions\":[{\"options\":[{\"label\":\"login\"},{\"label\":\"signup\"}],\"question\":\"Which test first?\"}]}"
+  },
+  "status": 200
+}

@@ -1,0 +1,30 @@
+{
+  "body": {
+    "checks": [
+      {
+        "check": "go build ./...",
+        "duration_ms": 4210,
+        "exit_code": 1,
+        "kind": "build",
+        "observed_at": "2026-01-02T03:14:05Z",
+        "output_tail": "undefined: foo",
+        "result": "fail",
+        "session_id": "sess-done",
+        "stale": null
+      },
+      {
+        "check": "go test ./...",
+        "duration_ms": 900,
+        "exit_code": 0,
+        "kind": "test",
+        "observed_at": "2026-01-02T03:12:05Z",
+        "result": "pass",
+        "session_id": "sess-done",
+        "stale": null
+      }
+    ],
+    "session_id": "sess-done",
+    "session_live": false
+  },
+  "status": 200
+}

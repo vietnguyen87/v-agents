@@ -1,0 +1,20 @@
+{
+  "body": {
+    "allowed_roots": [
+      "/golden/repos"
+    ],
+    "default_base_ref": "main",
+    "default_isolation": "worktree",
+    "repositories": [
+      {
+        "created_at": "2026-01-02T03:04:05Z",
+        "default_branch": "main",
+        "id": "repo-1",
+        "isolation": "none",
+        "name": "app",
+        "path": "/golden/repos/app"
+      }
+    ]
+  },
+  "status": 200
+}

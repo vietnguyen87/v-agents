@@ -1,0 +1,122 @@
+{
+  "body": {
+    "commands": [
+      {
+        "description": "Cancel a task and stop its agent.",
+        "examples": [
+          "cancel task 1a2b3c4d",
+          "hủy task 1a2b3c4d"
+        ],
+        "name": "cancel_task",
+        "params": [
+          {
+            "description": "task ID or its first 8 characters",
+            "name": "task_id",
+            "required": true,
+            "type": "task_id"
+          }
+        ],
+        "permission": "write"
+      },
+      {
+        "description": "Read-only repository health check.",
+        "examples": [
+          "doctor api-server",
+          "kiểm tra repo api-server"
+        ],
+        "name": "doctor",
+        "params": [
+          {
+            "description": "registered repository name (default: all)",
+            "name": "repo",
+            "required": false,
+            "type": "repo"
+          }
+        ],
+        "permission": "read"
+      },
+      {
+        "description": "Check host availability and resources.",
+        "examples": [
+          "how is the host doing?",
+          "tình trạng máy chủ"
+        ],
+        "name": "host_status",
+        "params": null,
+        "permission": "read"
+      },
+      {
+        "description": "List active tasks.",
+        "examples": [
+          "what is running?",
+          "danh sách task đang chạy"
+        ],
+        "name": "list_tasks",
+        "params": null,
+        "permission": "read"
+      },
+      {
+        "description": "Open a task's managed terminal session.",
+        "examples": [
+          "open terminal for 1a2b3c4d",
+          "mở phiên 1a2b3c4d"
+        ],
+        "name": "open_session",
+        "params": [
+          {
+            "description": "task ID or its first 8 characters",
+            "name": "task_id",
+            "required": true,
+            "type": "task_id"
+          }
+        ],
+        "permission": "read"
+      },
+      {
+        "description": "Start a created task.",
+        "examples": [
+          "start task 1a2b3c4d",
+          "bắt đầu task 1a2b3c4d"
+        ],
+        "name": "start_task",
+        "params": [
+          {
+            "description": "task ID or its first 8 characters",
+            "name": "task_id",
+            "required": true,
+            "type": "task_id"
+          }
+        ],
+        "permission": "write"
+      },
+      {
+        "description": "Inspect one task.",
+        "examples": [
+          "status of task 1a2b3c4d",
+          "trạng thái task 1a2b3c4d"
+        ],
+        "name": "task_status",
+        "params": [
+          {
+            "description": "task ID or its first 8 characters",
+            "name": "task_id",
+            "required": true,
+            "type": "task_id"
+          }
+        ],
+        "permission": "read"
+      },
+      {
+        "description": "Show provider-reported agent usage and cost.",
+        "examples": [
+          "how much did agents cost today?",
+          "chi phí sử dụng hôm nay"
+        ],
+        "name": "usage",
+        "params": null,
+        "permission": "read"
+      }
+    ]
+  },
+  "status": 200
+}

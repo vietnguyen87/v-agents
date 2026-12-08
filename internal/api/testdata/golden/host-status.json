@@ -1,0 +1,35 @@
+{
+  "body": {
+    "active_sessions": 0,
+    "available": true,
+    "bind_address": "",
+    "connected_clients": 0,
+    "hostname": "",
+    "keep_awake": {
+      "active": false,
+      "enabled": false
+    },
+    "last_heartbeat": "0001-01-01T00:00:00Z",
+    "latest_event_seq": 6,
+    "loopback_only": false,
+    "max_concurrent_tasks": 3,
+    "pending_approvals": 2,
+    "running_tasks": 0,
+    "server_time": "<time>",
+    "started_at": "2026-01-02T03:04:05Z",
+    "tasks": {
+      "COMPLETED": 1,
+      "WAITING_FOR_INPUT": 1
+    },
+    "tls": false,
+    "tmux": {
+      "available": false,
+      "socket": "golden",
+      "version": "tmux not found: install tmux to run managed agent sessions"
+    },
+    "unread_notifications": 3,
+    "uptime_seconds": "<number>",
+    "version": "golden"
+  },
+  "status": 200
+}

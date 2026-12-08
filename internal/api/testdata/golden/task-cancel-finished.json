@@ -1,0 +1,6 @@
+{
+  "body": {
+    "error": "operation not allowed in the task's current state: task is already COMPLETED"
+  },
+  "status": 409
+}

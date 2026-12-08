@@ -1,0 +1,6 @@
+{
+  "body": {
+    "error": "unknown command \"nope\""
+  },
+  "status": 404
+}

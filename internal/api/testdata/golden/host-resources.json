@@ -1,0 +1,73 @@
+{
+  "body": {
+    "current": {
+      "active_sessions": 0,
+      "arch": "",
+      "cpu_cores": 0,
+      "cpu_percent": 0,
+      "disk_path": "",
+      "disk_percent": 0,
+      "disk_total_bytes": 0,
+      "disk_used_bytes": 0,
+      "exceeded": null,
+      "hostname": "",
+      "load1": 0,
+      "mem_percent": 0,
+      "mem_total_bytes": 0,
+      "mem_used_bytes": 0,
+      "os": "",
+      "running_tasks": 0,
+      "sampled_at": "0001-01-01T00:00:00Z",
+      "thresholds": {
+        "cpu_percent": 0,
+        "disk_percent": 0,
+        "memory_percent": 0
+      }
+    },
+    "history": [
+      {
+        "active_sessions": 1,
+        "cpu_percent": 12.5,
+        "created_at": "<time>",
+        "disk_percent": 70.1,
+        "id": 1,
+        "load1": 1.25,
+        "mem_percent": 61.2,
+        "running_tasks": 1
+      },
+      {
+        "active_sessions": 1,
+        "cpu_percent": 40,
+        "created_at": "<time>",
+        "disk_percent": 70.1,
+        "id": 2,
+        "load1": 1.25,
+        "mem_percent": 61.2,
+        "running_tasks": 2
+      }
+    ],
+    "usage": [
+      {
+        "cache_creation_tokens": 100,
+        "cache_read_tokens": 5000,
+        "cost_complete": true,
+        "input_tokens": 1200,
+        "output_tokens": 340,
+        "provider": "claude",
+        "reported_cost_usd": 0.42,
+        "tasks": 1
+      },
+      {
+        "cache_creation_tokens": 0,
+        "cache_read_tokens": 0,
+        "cost_complete": false,
+        "input_tokens": 800,
+        "output_tokens": 90,
+        "provider": "codex",
+        "reported_cost_usd": null,
+        "tasks": 1
+      }
+    ]
+  },
+  "status": 200
+}

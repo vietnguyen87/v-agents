@@ -1,0 +1,32 @@
+{
+  "body": {
+    "notifications": [
+      {
+        "actions": "[{\"id\":\"open_task\",\"label\":\"Open task\"}]",
+        "approval_id": "",
+        "created_at": "2026-01-02T03:13:05Z",
+        "detail": "",
+        "event_id": "ev-5",
+        "event_seq": 5,
+        "id": "note-5",
+        "message": "Completed",
+        "open": false,
+        "read_at": null,
+        "session_id": "sess-done",
+        "severity": "info",
+        "source": "codex",
+        "task": {
+          "mode": "interactive",
+          "repo_path": "/golden/repos/app",
+          "repository_id": "repo-1",
+          "status": "COMPLETED",
+          "working_dir": "/golden/gone/task-done"
+        },
+        "task_id": "task-done",
+        "type": "agent.completed"
+      }
+    ],
+    "unread": 3
+  },
+  "status": 200
+}

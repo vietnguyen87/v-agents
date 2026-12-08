@@ -1,0 +1,22 @@
+{
+  "body": {
+    "action": "Bash",
+    "created_at": "<time>",
+    "decided_at": "<time>",
+    "decision_note": "looks safe",
+    "expires_at": "<time>",
+    "id": "<string>",
+    "inbox_fit": true,
+    "input_cut": false,
+    "provider": "claude",
+    "reason": "",
+    "risk_level": "medium",
+    "session_id": "sess-wait",
+    "status": "approved",
+    "target": "go vet ./...",
+    "target_shown": "go vet ./...",
+    "task_id": "task-wait",
+    "tool_input": "{\"command\":\"go vet ./...\"}"
+  },
+  "status": 200
+}

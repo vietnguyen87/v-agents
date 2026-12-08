@@ -1,0 +1,16 @@
+{
+  "body": {
+    "history": [
+      {
+        "args": "{}",
+        "command": "status",
+        "created_at": "2026-01-02T03:15:05Z",
+        "id": 1,
+        "input": "status",
+        "result": "{\"message\":\"2 tasks\"}",
+        "status": "ok"
+      }
+    ]
+  },
+  "status": 200
+}

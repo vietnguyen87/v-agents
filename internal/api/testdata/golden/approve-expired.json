@@ -1,0 +1,6 @@
+{
+  "body": {
+    "error": "approval request has expired; answer the prompt in the terminal"
+  },
+  "status": 410
+}

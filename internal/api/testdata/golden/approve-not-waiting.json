@@ -1,0 +1,6 @@
+{
+  "body": {
+    "error": "the agent is no longer waiting for this approval; answer the prompt in the terminal"
+  },
+  "status": 409
+}
