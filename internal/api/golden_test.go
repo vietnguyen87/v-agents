@@ -53,6 +53,7 @@ type goldenServer struct {
 	h         http.Handler
 	token     string
 	approvals *approval.Manager
+	db        *gorm.DB // for case setups that need extra rows
 }
 
 // newGoldenServer wires the real modules on an empty database, seeds fixed rows and
@@ -98,7 +99,7 @@ func newGoldenServer(t *testing.T) goldenServer {
 	h := NewRouter(Deps{Log: log, Tokens: tokens, Audit: audit, Bus: bus, Inbox: inbox, Approvals: approvals,
 		Tasks: tasks, Providers: agent.NewRegistry(), Workspace: ws, Monitor: monitor, Usage: use,
 		Commands: commands, Tmux: tmux, Version: "golden", StartedAt: goldenT0})
-	return goldenServer{h: h, token: secret, approvals: approvals}
+	return goldenServer{h: h, token: secret, approvals: approvals, db: db}
 }
 
 func seedRow(t *testing.T, db *gorm.DB, v any) {
@@ -207,7 +208,7 @@ func seedGolden(t *testing.T, db *gorm.DB, inbox *notification.Inbox) {
 
 type goldenCase struct {
 	name, method, path, body string
-	// setup runs on the fresh server and may return a path that replaces path.
+	// setup runs on the fresh server; a non-empty result replaces path.
 	setup func(t *testing.T, s goldenServer) string
 	// volatile value paths, blanked before comparison: "a.*.b:kind", where "*" is every
 	// array element and kind (time, string, number) is checked before blanking.
@@ -246,6 +247,20 @@ func TestGoldenResponses(t *testing.T) {
 		{name: "notification-read", method: post, path: "/api/v1/notifications/note-4/read",
 			volatile: []string{"body.read_at:time"}},
 		{name: "notifications-read-all", method: post, path: "/api/v1/notifications/read-all"},
+		// Command results carry module records in "data".
+		{name: "command-list-tasks", method: post, path: "/api/v1/commands/execute", body: `{"command":"list_tasks"}`},
+		// Commands address tasks by UUID (prefix), so this one gets a task of its own.
+		{name: "command-open-session", method: post, path: "/api/v1/commands/execute",
+			body: `{"command":"open_session","args":{"task_id":"abcdef12"}}`,
+			setup: func(t *testing.T, s goldenServer) string {
+				seedRow(t, s.db, &storage.Task{ID: "abcdef12-0000-4000-8000-000000000001", Title: "Hex task", Provider: "claude",
+					Category: "coding", Mode: agent.ModeInteractive, Status: storage.StatusRunning, SessionID: "sess-hex",
+					CreatedAt: goldenAt(20), UpdatedAt: goldenAt(20), LastActivityAt: goldenAt(20)})
+				seedRow(t, s.db, &storage.AgentSession{ID: "sess-hex", TaskID: "abcdef12-0000-4000-8000-000000000001",
+					Provider: "claude", TmuxSession: "golden-abcdef12", WorkingDir: "/golden/repos/app",
+					State: storage.SessionActive, LogPath: "/golden/logs/sess-hex.log", CreatedAt: goldenAt(20), UpdatedAt: goldenAt(21)})
+				return ""
+			}},
 		{name: "approve", method: post, body: `{"task_id":"task-wait","note":"looks safe"}`,
 			setup: func(t *testing.T, s goldenServer) string {
 				rec, _, err := s.approvals.Create(approval.Request{TaskID: "task-wait", SessionID: "sess-wait",
@@ -289,7 +304,9 @@ func TestGoldenResponses(t *testing.T) {
 			srv := newGoldenServer(t)
 			path := c.path
 			if c.setup != nil {
-				path = c.setup(t, srv)
+				if p := c.setup(t, srv); p != "" {
+					path = p
+				}
 			}
 			req := httptest.NewRequest(c.method, path, strings.NewReader(c.body))
 			req.Host = "127.0.0.1:8080"

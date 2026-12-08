@@ -68,7 +68,7 @@ func (s *Server) hostResources(c *gin.Context) {
 		return
 	}
 	totals, _ := s.d.Usage.Summary(time.Time{})
-	c.JSON(http.StatusOK, gin.H{"current": s.d.Monitor.Last(), "history": hist, "usage": totals})
+	c.JSON(http.StatusOK, gin.H{"current": s.d.Monitor.Last(), "history": hostMetricRowsDTO(hist), "usage": totals})
 }
 
 func (s *Server) setThresholds(c *gin.Context) {
@@ -129,12 +129,12 @@ func (s *Server) listRepos(c *gin.Context) {
 	// Each repository carries the isolation a task gets when it does not choose, so the
 	// new-task form can preselect it.
 	type repoView struct {
-		storage.Repository
+		repositoryDTO
 		Isolation string `json:"isolation"`
 	}
 	out := make([]repoView, len(repos))
 	for i, r := range repos {
-		out[i] = repoView{r, s.d.Tasks.DefaultIsolation(r.Name)}
+		out[i] = repoView{repositoryRowDTO(r), s.d.Tasks.DefaultIsolation(r.Name)}
 	}
 	c.JSON(http.StatusOK, gin.H{"repositories": out, "allowed_roots": s.d.Workspace.Guard().Roots(),
 		"default_isolation": s.d.Tasks.DefaultIsolation(""), "default_base_ref": s.d.Tasks.DefaultBaseRef()})
@@ -155,7 +155,7 @@ func (s *Server) addRepo(c *gin.Context) {
 		return
 	}
 	s.d.Audit.Record(actor(c), "repository.add", repo.ID, repo.Path)
-	c.JSON(http.StatusCreated, repo)
+	c.JSON(http.StatusCreated, repositoryRowDTO(repo))
 }
 
 func (s *Server) listTasks(c *gin.Context) {
@@ -164,7 +164,7 @@ func (s *Server) listTasks(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	resp := gin.H{"tasks": ts}
+	resp := gin.H{"tasks": taskRowsDTO(ts)}
 	// The agent's last reply per task lets the Work cards show it without another request.
 	// A failure here must not fail the list: the cards then show no reply.
 	if s.d.Inbox != nil {
@@ -197,7 +197,7 @@ func (s *Server) createTask(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, t)
+	c.JSON(http.StatusCreated, taskRowDTO(t))
 }
 
 func (s *Server) getTask(c *gin.Context) {
@@ -210,10 +210,11 @@ func (s *Server) getTask(c *gin.Context) {
 	approvals, _ := s.d.Approvals.List("", t.ID, 50)
 	use, _ := s.d.Usage.ForTask(t.ID)
 	events, _ := s.d.Bus.List(event.Query{TaskID: t.ID, Limit: 200})
-	resp := gin.H{"task": t, "notifications": notes, "approvals": approvals, "usage": use, "events": events}
+	resp := gin.H{"task": taskRowDTO(t), "notifications": notificationRowsDTO(notes), "approvals": approvalRowsDTO(approvals),
+		"usage": usageRowsDTO(use), "events": eventRowsDTO(events)}
 	if t.SessionID != "" {
 		if live, err := s.d.Tasks.LiveSession(t.SessionID); err == nil {
-			resp["session"] = live
+			resp["session"] = sessionStatusRowDTO(live)
 		}
 	}
 	c.JSON(http.StatusOK, resp)
@@ -248,26 +249,26 @@ func (s *Server) taskChecks(c *gin.Context) {
 	c.JSON(http.StatusOK, l)
 }
 
-func (s *Server) taskAction(c *gin.Context, fn func(id, actor string) (any, error)) {
+func (s *Server) taskAction(c *gin.Context, fn func(id, actor string) (storage.Task, error)) {
 	t, err := fn(c.Param("id"), actor(c))
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, t)
+	c.JSON(http.StatusOK, taskRowDTO(t))
 }
 
 func (s *Server) startTask(c *gin.Context) {
-	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Start(id, a) })
+	s.taskAction(c, func(id, a string) (storage.Task, error) { return s.d.Tasks.Start(id, a) })
 }
 func (s *Server) cancelTask(c *gin.Context) {
-	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Cancel(id, a) })
+	s.taskAction(c, func(id, a string) (storage.Task, error) { return s.d.Tasks.Cancel(id, a) })
 }
 func (s *Server) completeTask(c *gin.Context) {
-	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Complete(id, a) })
+	s.taskAction(c, func(id, a string) (storage.Task, error) { return s.d.Tasks.Complete(id, a) })
 }
 func (s *Server) resumeTask(c *gin.Context) {
-	s.taskAction(c, func(id, a string) (any, error) { return s.d.Tasks.Resume(id, a) })
+	s.taskAction(c, func(id, a string) (storage.Task, error) { return s.d.Tasks.Resume(id, a) })
 }
 
 // archiveTask accepts an optional body {remove_worktree, loss_hash}; without one, a
@@ -282,7 +283,7 @@ func (s *Server) archiveTask(c *gin.Context) {
 		worktreeFail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, res)
+	c.JSON(http.StatusOK, taskResultRowDTO(res))
 }
 
 func (s *Server) taskWorktree(c *gin.Context) {
@@ -306,7 +307,7 @@ func (s *Server) removeTaskWorktree(c *gin.Context) {
 		worktreeFail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, res)
+	c.JSON(http.StatusOK, taskResultRowDTO(res))
 }
 
 // worktreeFail answers a refused removal with 409 and the current preview, so the client
@@ -344,7 +345,7 @@ func (s *Server) listSessions(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"sessions": ss})
+	c.JSON(http.StatusOK, gin.H{"sessions": sessionRowsDTO(ss)})
 }
 
 func (s *Server) getSession(c *gin.Context) {
@@ -353,7 +354,7 @@ func (s *Server) getSession(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, live)
+	c.JSON(http.StatusOK, sessionStatusRowDTO(live))
 }
 
 func (s *Server) sessionOutput(c *gin.Context) {
@@ -449,7 +450,7 @@ func (s *Server) listEvents(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"events": evs, "latest_seq": s.d.Bus.LatestSeq()})
+	c.JSON(http.StatusOK, gin.H{"events": eventRowsDTO(evs), "latest_seq": s.d.Bus.LatestSeq()})
 }
 
 func (s *Server) listNotifications(c *gin.Context) {
@@ -504,7 +505,7 @@ func (s *Server) readNotification(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, n)
+	c.JSON(http.StatusOK, notificationRowDTO(n))
 }
 
 func (s *Server) readAll(c *gin.Context) {
@@ -517,7 +518,7 @@ func (s *Server) listApprovals(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"approvals": as})
+	c.JSON(http.StatusOK, gin.H{"approvals": approvalRowsDTO(as)})
 }
 
 func (s *Server) decide(c *gin.Context, approve bool) {
@@ -537,7 +538,7 @@ func (s *Server) decide(c *gin.Context, approve bool) {
 		return
 	}
 	s.d.Audit.Record(actor(c), "approval."+verdict, rec.ID, approval.Describe(rec))
-	c.JSON(http.StatusOK, rec)
+	c.JSON(http.StatusOK, approvalRowDTO(rec))
 }
 
 // answer delivers the user's answers to an agent question (Claude's AskUserQuestion),
@@ -558,7 +559,7 @@ func (s *Server) answer(c *gin.Context) {
 		return
 	}
 	s.d.Audit.Record(actor(c), "approval.answer", rec.ID, approval.Describe(rec))
-	c.JSON(http.StatusOK, rec)
+	c.JSON(http.StatusOK, approvalRowDTO(rec))
 }
 
 func (s *Server) approve(c *gin.Context) { s.decide(c, true) }
@@ -603,7 +604,7 @@ func (s *Server) commandHistory(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"history": h})
+	c.JSON(http.StatusOK, gin.H{"history": commandHistoryRowsDTO(h)})
 }
 
 func (s *Server) usageSummary(c *gin.Context) {
@@ -622,7 +623,7 @@ func (s *Server) auditLog(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"audit": l})
+	c.JSON(http.StatusOK, gin.H{"audit": auditRowsDTO(l)})
 }
 
 // hook receives provider hook events from agent processes on this host.

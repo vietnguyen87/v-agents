@@ -22,6 +22,7 @@ import (
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/agent/hookclient"
 	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/session"
@@ -32,34 +33,11 @@ import (
 
 var (
 	ErrNotFound         = errors.New("task not found")
-	ErrInvalidState     = errors.New("operation not allowed in the task's current state")
+	ErrInvalidState     = domain.ErrInvalidState
 	ErrHookUnauthorized = errors.New("hook token does not match the task")
 	// ErrNotWaiting means a reply arrived for a task that is no longer waiting for input.
 	ErrNotWaiting = fmt.Errorf("%w: the task is no longer waiting for your input", ErrInvalidState)
 )
-
-// transitions is the lifecycle state machine. Resume re-enters RUNNING from a
-// finished state.
-var transitions = map[storage.TaskStatus][]storage.TaskStatus{
-	storage.StatusCreated:            {storage.StatusQueued, storage.StatusRunning, storage.StatusCancelled, storage.StatusFailed},
-	storage.StatusQueued:             {storage.StatusRunning, storage.StatusCancelled, storage.StatusFailed},
-	storage.StatusRunning:            {storage.StatusWaitingForInput, storage.StatusWaitingForApproval, storage.StatusCompleted, storage.StatusFailed, storage.StatusCancelled},
-	storage.StatusWaitingForInput:    {storage.StatusRunning, storage.StatusWaitingForApproval, storage.StatusCompleted, storage.StatusFailed, storage.StatusCancelled},
-	storage.StatusWaitingForApproval: {storage.StatusRunning, storage.StatusWaitingForInput, storage.StatusCompleted, storage.StatusFailed, storage.StatusCancelled},
-	storage.StatusCompleted:          {storage.StatusRunning},
-	storage.StatusFailed:             {storage.StatusRunning},
-	storage.StatusCancelled:          {storage.StatusRunning},
-}
-
-// CanTransition reports whether from -> to is a legal lifecycle step.
-func CanTransition(from, to storage.TaskStatus) bool {
-	for _, s := range transitions[from] {
-		if s == to {
-			return true
-		}
-	}
-	return false
-}
 
 // Options configures the manager.
 type Options struct {
@@ -339,16 +317,16 @@ func (m *Manager) transitionLocked(t *storage.Task, to storage.TaskStatus, reaso
 	if t.Status == to && extra == nil {
 		return nil
 	}
-	if t.Status != to && !CanTransition(t.Status, to) {
-		return fmt.Errorf("%w: %s -> %s", ErrInvalidState, t.Status, to)
+	tr, err := domain.Task(*t).TransitionTo(to, reason, time.Now().UTC())
+	if err != nil {
+		return err
 	}
-	now := time.Now().UTC()
-	updates := map[string]any{"status": to, "status_reason": reason, "updated_at": now, "last_activity_at": now}
+	updates := map[string]any{"status": tr.To, "status_reason": tr.Reason, "updated_at": tr.At, "last_activity_at": tr.At}
 	for k, v := range extra {
 		updates[k] = v
 	}
-	if to.Terminal() {
-		updates["finished_at"] = now
+	if tr.Finished != nil {
+		updates["finished_at"] = *tr.Finished
 		m.hooked.Delete(t.SessionID)
 		m.prompts.Delete(t.SessionID)
 	}

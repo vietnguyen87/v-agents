@@ -9,7 +9,6 @@ import (
 
 	"personal-ai-workspace/internal/config"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/storage"
 )
 
 // Stream protocol (JSON text frames):
@@ -29,12 +28,12 @@ type wsIn struct {
 }
 
 type wsOut struct {
-	Type      string         `json:"type"`
-	Event     *storage.Event `json:"event,omitempty"`
-	LatestSeq int64          `json:"latest_seq,omitempty"`
-	Time      *time.Time     `json:"time,omitempty"`
-	Client    string         `json:"client,omitempty"`
-	Error     string         `json:"error,omitempty"`
+	Type      string     `json:"type"`
+	Event     *eventDTO  `json:"event,omitempty"`
+	LatestSeq int64      `json:"latest_seq,omitempty"`
+	Time      *time.Time `json:"time,omitempty"`
+	Client    string     `json:"client,omitempty"`
+	Error     string     `json:"error,omitempty"`
 }
 
 func (s *Server) stream(c *gin.Context) {
@@ -102,7 +101,8 @@ func (s *Server) stream(c *gin.Context) {
 				return false
 			}
 			for i := range evs {
-				if err := write(wsOut{Type: "event", Event: &evs[i]}); err != nil {
+				dto := eventRowDTO(evs[i])
+				if err := write(wsOut{Type: "event", Event: &dto}); err != nil {
 					return false
 				}
 				cursor = evs[i].Seq
@@ -126,7 +126,8 @@ func (s *Server) stream(c *gin.Context) {
 			if ev.Seq <= cursor {
 				continue // already sent during replay
 			}
-			if err := write(wsOut{Type: "event", Event: &ev}); err != nil {
+			dto := eventRowDTO(ev)
+			if err := write(wsOut{Type: "event", Event: &dto}); err != nil {
 				return
 			}
 			cursor = ev.Seq

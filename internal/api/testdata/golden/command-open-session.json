@@ -1,0 +1,33 @@
+{
+  "body": {
+    "args": {
+      "task_id": "abcdef12"
+    },
+    "command": "open_session",
+    "data": {
+      "alive": false,
+      "attach_command": "tmux -L golden attach -t golden-abcdef12",
+      "attached_clients": 0,
+      "created_at": "2026-01-02T03:24:05Z",
+      "ended_at": null,
+      "exists": false,
+      "id": "sess-hex",
+      "log_path": "/golden/logs/sess-hex.log",
+      "provider": "claude",
+      "provider_session_id": "",
+      "state": "active",
+      "task_id": "abcdef12-0000-4000-8000-000000000001",
+      "tmux_session": "golden-abcdef12",
+      "updated_at": "2026-01-02T03:25:05Z",
+      "working_dir": "/golden/repos/app"
+    },
+    "navigate": {
+      "session_id": "sess-hex",
+      "tab": "terminal",
+      "task_id": "abcdef12-0000-4000-8000-000000000001"
+    },
+    "needs_confirmation": false,
+    "text": "Opening terminal · SSH: tmux -L golden attach -t golden-abcdef12"
+  },
+  "status": 200
+}

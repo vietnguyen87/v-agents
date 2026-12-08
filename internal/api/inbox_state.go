@@ -11,7 +11,7 @@ import (
 // inboxItem is a stored notification (a snapshot of the moment it happened) plus what is true
 // about it now, so the web app shows the Inbox from one request.
 type inboxItem struct {
-	storage.Notification
+	notificationDTO
 	// Open: the item still needs the user (answer the approval, the startup screen or the reply).
 	Open bool `json:"open"`
 	// Outcome is set only on an item that needed the user and no longer does: how it ended.
@@ -52,7 +52,7 @@ func inboxItems(ns []storage.Notification, approvals map[string]storage.Approval
 	tasks map[string]storage.Task, latest map[string]notification.Latest) []inboxItem {
 	out := make([]inboxItem, len(ns))
 	for i, n := range ns {
-		it := inboxItem{Notification: n}
+		it := inboxItem{notificationDTO: notificationRowDTO(n)}
 		t, hasTask := tasks[n.TaskID]
 		if hasTask {
 			it.Task = &taskRef{Status: t.Status, Mode: t.Mode, RepositoryID: t.RepositoryID, RepoPath: t.RepoPath, WorkingDir: t.WorkingDir}

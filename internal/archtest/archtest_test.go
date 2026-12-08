@@ -179,3 +179,17 @@ func contains(l []string, s string) bool {
 	}
 	return false
 }
+
+// TestDomainImportsOnlyStdlib keeps the domain package at the centre: it may use the
+// standard library, nothing from this module or third parties.
+func TestDomainImportsOnlyStdlib(t *testing.T) {
+	out, err := exec.Command("go", "list", "-f", `{{join .Imports "\n"}}`, module+"internal/domain").Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	for _, imp := range strings.Fields(string(out)) {
+		if first, _, _ := strings.Cut(imp, "/"); strings.Contains(first, ".") || strings.HasPrefix(imp, module) {
+			t.Errorf("internal/domain imports %s: the domain may only import the standard library", imp)
+		}
+	}
+}

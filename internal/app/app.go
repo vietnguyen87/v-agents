@@ -27,6 +27,7 @@ import (
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/command"
 	"personal-ai-workspace/internal/config"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/power"
@@ -45,6 +46,8 @@ type App struct {
 	Cfg       config.Config
 	Log       *slog.Logger
 	DB        *gorm.DB
+	Tx        domain.TxRunner // one write transaction per use case, carried in ctx
+	Clock     domain.Clock
 	Tokens    *security.TokenStore
 	Audit     *security.Auditor
 	Bus       *event.Bus
@@ -82,7 +85,8 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	a := &App{Cfg: cfg, Log: log, DB: db, StartedAt: time.Now().UTC(), Version: opt.Version}
+	a := &App{Cfg: cfg, Log: log, DB: db, Tx: sqlite.NewTxRunner(db), Clock: domain.SystemClock, Version: opt.Version}
+	a.StartedAt = a.Clock()
 	a.Tokens = security.NewTokenStore(db, cfg.Auth.MaxFailedAttempts, config.Seconds(cfg.Auth.LockoutSeconds))
 	a.Audit = security.NewAuditor(db, log)
 	a.Bus = event.NewBus(db, log)
