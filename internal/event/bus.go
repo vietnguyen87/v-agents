@@ -98,10 +98,13 @@ var holdTimeout = time.Second // var: tests shorten it
 // NewBus returns a bus that delivers from the seq after the newest stored event.
 func NewBus(store Store, tx domain.TxRunner, now domain.Clock, log *slog.Logger) *Bus {
 	b := &Bus{store: store, tx: tx, now: now, log: log, subs: map[*Subscriber]struct{}{}, held: map[int64]domain.Event{}}
-	if latest, err := store.LatestSeq(context.Background()); err == nil {
-		b.next = latest + 1
-	} else {
+	// With no stored event (a new database, or retention removed them all) the next seq is
+	// unknown: the counter keeps rising past deleted events, so delivery starts at the first
+	// event delivered.
+	if latest, err := store.LatestSeq(context.Background()); err != nil {
 		log.Warn("reading the latest event seq failed; live order starts at the first event", "err", err)
+	} else if latest > 0 {
+		b.next = latest + 1
 	}
 	return b
 }

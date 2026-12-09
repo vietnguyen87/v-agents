@@ -236,18 +236,32 @@ func drain(sub *Subscriber) []int64 {
 
 // Commit callbacks can reach delivery out of seq order; subscribers still see seq order.
 func TestDeliverHoldsEventsUntilEarlierSeq(t *testing.T) {
+	store := &memStore{events: []domain.Event{{Seq: 1}}}
+	b := NewBus(store, &memTx{store: store}, func() time.Time { return t0 }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sub := b.Subscribe()
+	defer b.Unsubscribe(sub)
+	b.deliver(domain.Event{Seq: 4})
+	b.deliver(domain.Event{Seq: 3})
+	if got := drain(sub); len(got) != 0 {
+		t.Fatalf("delivered %v before seq 2", got)
+	}
+	b.deliver(domain.Event{Seq: 2})
+	b.deliver(domain.Event{Seq: 5})
+	if got := drain(sub); !slices.Equal(got, []int64{2, 3, 4, 5}) {
+		t.Fatalf("delivered %v, want 2 3 4 5", got)
+	}
+}
+
+// With no stored event the next seq is unknown (the counter keeps rising past events that
+// retention deleted): delivery starts at the first event delivered, without a wait.
+func TestDeliverStartsAtTheFirstEventWhenNoneIsStored(t *testing.T) {
 	b, _, _ := newBus()
 	sub := b.Subscribe()
 	defer b.Unsubscribe(sub)
-	b.deliver(domain.Event{Seq: 3})
-	b.deliver(domain.Event{Seq: 2})
-	if got := drain(sub); len(got) != 0 {
-		t.Fatalf("delivered %v before seq 1", got)
-	}
-	b.deliver(domain.Event{Seq: 1})
-	b.deliver(domain.Event{Seq: 4})
-	if got := drain(sub); !slices.Equal(got, []int64{1, 2, 3, 4}) {
-		t.Fatalf("delivered %v, want 1 2 3 4", got)
+	b.deliver(domain.Event{Seq: 501})
+	b.deliver(domain.Event{Seq: 502})
+	if got := drain(sub); !slices.Equal(got, []int64{501, 502}) {
+		t.Fatalf("delivered %v, want 501 502 at once", got)
 	}
 }
 
