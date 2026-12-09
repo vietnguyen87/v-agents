@@ -7,6 +7,7 @@
 //	hostd notify-test                     send a sample message to notifications.webhook_url
 //	hostd --self-test FILE.json           scripted end-to-end check in a sandbox
 //	hostd --screenshot FILE.png           render the dashboard from a sandbox run
+//	hostd --sandbox-serve                 test sandbox for the browser suite (mock agent by default); prints {url, token, repo}
 //
 // Internal subcommands used inside managed tmux sessions: run-agent, hook, mock-agent.
 package main
@@ -47,6 +48,13 @@ func main() {
 func run(args []string) int {
 	// Top-level check options (used by Craft Anything and CI).
 	for i, a := range args {
+		if a == "--sandbox-serve" {
+			if err := selftest.Serve(executable(), version, mobile.FS()); err != nil {
+				fmt.Fprintln(os.Stderr, "hostd:", err)
+				return 1
+			}
+			return 0
+		}
 		if (a == "--screenshot" || a == "--self-test") && i+1 < len(args) {
 			exe := executable()
 			var err error

@@ -13,8 +13,13 @@ import (
 	"personal-ai-workspace/internal/selftest"
 )
 
+// buildHostd builds the real binary for the tests here. They take about a minute together,
+// so `go test -short` (the fast gate tier) skips them.
 func buildHostd(t *testing.T) string {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("end-to-end: skipped with -short")
+	}
 	for _, bin := range []string{"tmux", "git"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skipf("%s not installed", bin)
@@ -33,7 +38,8 @@ func buildHostd(t *testing.T) string {
 // duplicate/mismatch rejection, command validation and confirmation, WebSocket
 // replay and reconnect without duplicates, two concurrent tasks with worktree
 // isolation, daemon restart with session re-attachment, lost-session detection,
-// cancellation, host status and dashboard rendering.
+// cancellation, host status and the server-side dashboard image (drawn in Go,
+// not the web app; the browser suite in tests/browser drives the web app).
 func TestEndToEndWorkflow(t *testing.T) {
 	exe := buildHostd(t)
 	report := filepath.Join(t.TempDir(), "report.json")
@@ -59,6 +65,8 @@ func TestEndToEndWorkflow(t *testing.T) {
 	}
 }
 
+// TestScreenshotRendersPNG checks hostd draws its server-side dashboard image; it does
+// not load the web app.
 func TestScreenshotRendersPNG(t *testing.T) {
 	exe := buildHostd(t)
 	png := filepath.Join(t.TempDir(), "shot.png")
