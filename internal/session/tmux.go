@@ -8,10 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"personal-ai-workspace/internal/terminal"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"personal-ai-workspace/internal/terminal"
 )
 
 // SocketName is the dedicated tmux server (-L) used for managed sessions, so the

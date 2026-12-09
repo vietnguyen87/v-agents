@@ -8,8 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"personal-ai-workspace/internal/terminal"
 	"syscall"
+
+	"personal-ai-workspace/internal/terminal"
 )
 
 // RunSpec is the body of `hostd run-agent`: it reads and deletes the spec, runs the
