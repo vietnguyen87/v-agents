@@ -166,8 +166,12 @@ hostd backup --out FILE                 consistent database copy
 hostd restore --from FILE               restore (stop hostd first)
 hostd notify-test                       send a sample alert to notifications.webhook_url
 hostd --self-test report.json           sandboxed end-to-end check (mock agent)
-hostd --screenshot shot.png             render the Work tab from a sandbox run
+hostd --screenshot shot.png             draw hostd's dashboard image from a sandbox run (not the web app)
+hostd --sandbox-serve                   test sandbox for the browser suite (mock agent by default)
 ```
+
+Quality gate: `scripts/gate.sh fast` before a commit, `scripts/gate.sh full` (what CI runs) before a push;
+see [Testing](docs/testing.md).
 
 ## Documentation
 

@@ -548,6 +548,15 @@ answers "does anything need me" without opening anything:
   ([plan](../plans/261206-2210-inbox-item-state/plan.md)). Pagination left out: 30-day
   retention, about 16 items a day, about 47 KB per load; revisit above about 200 KB.
 
+- **Browser tests and a quality gate: done 2026-12-09.** No automated test ran the web app
+  before; the self-test's `hud` step only drew a dashboard image in Go, and now says so. Added:
+  - `hostd --sandbox-serve`: the self-test sandbox (mock agent by default), kept running for tests.
+  - Five Playwright specs (WebKit, iPhone preset): connect, approve, question, reply, new task.
+  Each was checked against the bug it guards (`a2d2016`, `cfa5915`, `8d1d487`).
+  - `scripts/gate.sh fast|full` and a GitHub Actions workflow running `full` on push and PR.
+  - iOS-only paths stay on the iPhone checklist ([testing](testing.md#browser-playwright),
+  [plan](../plans/261209-1329-browser-e2e-gate/plan.md)).
+
 ### Closed (won't do)
 
 - **#10** Bubble Tea desktop TUI: tmux and the web app already cover the desktop.
