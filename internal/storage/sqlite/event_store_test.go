@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -143,4 +144,45 @@ func count(t *testing.T, db *gorm.DB, model any) int64 {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// Concurrent publishers commit in seq order but run their delivery after the connection is
+// free, in any order (here other after-commit work registered first delays some of them);
+// a live subscriber still receives every event in seq order.
+func TestConcurrentPublishDeliversInSeqOrder(t *testing.T) {
+	db, b, _ := newBusAndInbox(t)
+	tx := NewTxRunner(db)
+	sub := b.Subscribe()
+	defer b.Unsubscribe(sub)
+	const publishers, each = 8, 25
+	var wg sync.WaitGroup
+	for range publishers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range each {
+				err := tx.WithinTx(context.Background(), func(ctx context.Context) error {
+					tx.AfterCommit(ctx, func() { time.Sleep(time.Duration(i%3) * time.Millisecond) })
+					_, err := b.Publish(ctx, event.Draft{Type: event.ToolCompleted, Source: "test"})
+					return err
+				})
+				if err != nil {
+					t.Error(err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	var last int64
+	for i := 0; i < publishers*each; i++ {
+		select {
+		case e := <-sub.C:
+			if e.Seq != last+1 {
+				t.Fatalf("delivered seq %d after %d", e.Seq, last)
+			}
+			last = e.Seq
+		case <-time.After(2 * time.Second):
+			t.Fatalf("got %d of %d events", i, publishers*each)
+		}
+	}
 }

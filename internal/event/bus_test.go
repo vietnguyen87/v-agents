@@ -220,3 +220,80 @@ func TestPruneUsesClock(t *testing.T) {
 		t.Fatalf("kept %+v, want only the event inside the window", store.events)
 	}
 }
+
+// drain returns the seqs waiting in sub.C.
+func drain(sub *Subscriber) []int64 {
+	var out []int64
+	for {
+		select {
+		case e := <-sub.C:
+			out = append(out, e.Seq)
+		default:
+			return out
+		}
+	}
+}
+
+// Commit callbacks can reach delivery out of seq order; subscribers still see seq order.
+func TestDeliverHoldsEventsUntilEarlierSeq(t *testing.T) {
+	b, _, _ := newBus()
+	sub := b.Subscribe()
+	defer b.Unsubscribe(sub)
+	b.deliver(domain.Event{Seq: 3})
+	b.deliver(domain.Event{Seq: 2})
+	if got := drain(sub); len(got) != 0 {
+		t.Fatalf("delivered %v before seq 1", got)
+	}
+	b.deliver(domain.Event{Seq: 1})
+	b.deliver(domain.Event{Seq: 4})
+	if got := drain(sub); !slices.Equal(got, []int64{1, 2, 3, 4}) {
+		t.Fatalf("delivered %v, want 1 2 3 4", got)
+	}
+}
+
+// A seq whose delivery never comes stalls the stream for holdTimeout only; if it shows up
+// later it is still delivered.
+func TestDeliverSkipsMissingSeqAfterTimeout(t *testing.T) {
+	old := holdTimeout
+	holdTimeout = 20 * time.Millisecond
+	defer func() { holdTimeout = old }()
+	b, _, _ := newBus()
+	sub := b.Subscribe()
+	defer b.Unsubscribe(sub)
+	b.deliver(domain.Event{Seq: 2})
+	b.deliver(domain.Event{Seq: 4})
+	select {
+	case e := <-sub.C:
+		if e.Seq != 2 {
+			t.Fatalf("first delivered seq %d, want 2", e.Seq)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("held event never delivered")
+	}
+	select {
+	case e := <-sub.C:
+		if e.Seq != 4 {
+			t.Fatalf("second delivered seq %d, want 4", e.Seq)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second gap never skipped")
+	}
+	b.deliver(domain.Event{Seq: 1})
+	b.deliver(domain.Event{Seq: 5})
+	if got := drain(sub); !slices.Equal(got, []int64{1, 5}) {
+		t.Fatalf("after skips delivered %v, want the late 1 then 5", got)
+	}
+}
+
+// The bus starts delivering after the newest stored event.
+func TestNewBusStartsAfterStoredEvents(t *testing.T) {
+	store := &memStore{events: []domain.Event{{Seq: 1}, {Seq: 2}}}
+	b := NewBus(store, &memTx{store: store}, func() time.Time { return t0 }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sub := b.Subscribe()
+	defer b.Unsubscribe(sub)
+	b.deliver(domain.Event{Seq: 4})
+	b.deliver(domain.Event{Seq: 3})
+	if got := drain(sub); !slices.Equal(got, []int64{3, 4}) {
+		t.Fatalf("delivered %v, want 3 4", got)
+	}
+}

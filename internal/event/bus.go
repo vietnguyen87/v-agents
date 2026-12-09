@@ -71,6 +71,12 @@ type Subscriber struct {
 // Bus stores and distributes events. Writes need no lock of their own: each publish is
 // one transaction, and transactions are serialised by the store (one connection), so
 // seq and session_seq stay monotonic.
+//
+// Live delivery runs after commit, once the connection is free, so two publishers can
+// reach it in the opposite order of their seqs. Subscribers drop events at or below
+// their cursor, so the bus delivers in seq order: an event that arrives ahead of an
+// earlier seq is held until that seq is delivered, or for holdTimeout at most (the
+// earlier event's delivery may never come, e.g. after a panic in its commit callbacks).
 type Bus struct {
 	store      Store
 	tx         domain.TxRunner
@@ -78,12 +84,26 @@ type Bus struct {
 	log        *slog.Logger
 	projectors []Projector
 
-	subMu sync.Mutex
+	subMu sync.Mutex // guards subs and the delivery order below
 	subs  map[*Subscriber]struct{}
+	next  int64                  // seq to deliver next; 0 until known
+	held  map[int64]domain.Event // committed events waiting for an earlier seq
+	skip  *time.Timer            // gives up waiting for the missing seq (armed while held is not empty)
+	gen   int                    // skip timer generation: a timer from an older generation does nothing
 }
 
+// holdTimeout bounds how long a committed event waits for an earlier seq to be delivered.
+var holdTimeout = time.Second // var: tests shorten it
+
+// NewBus returns a bus that delivers from the seq after the newest stored event.
 func NewBus(store Store, tx domain.TxRunner, now domain.Clock, log *slog.Logger) *Bus {
-	return &Bus{store: store, tx: tx, now: now, log: log, subs: map[*Subscriber]struct{}{}}
+	b := &Bus{store: store, tx: tx, now: now, log: log, subs: map[*Subscriber]struct{}{}, held: map[int64]domain.Event{}}
+	if latest, err := store.LatestSeq(context.Background()); err == nil {
+		b.next = latest + 1
+	} else {
+		log.Warn("reading the latest event seq failed; live order starts at the first event", "err", err)
+	}
+	return b
 }
 
 // AddProjector registers a projector. Register them all before the first Publish.
@@ -125,7 +145,7 @@ func (b *Bus) Publish(ctx context.Context, d Draft) (domain.Event, error) {
 			}
 		}
 		stored := rec
-		b.tx.AfterCommit(ctx, func() { b.fanout(stored) })
+		b.tx.AfterCommit(ctx, func() { b.deliver(stored) })
 		return nil
 	})
 	if err != nil {
@@ -135,9 +155,76 @@ func (b *Bus) Publish(ctx context.Context, d Draft) (domain.Event, error) {
 	return rec, nil
 }
 
-func (b *Bus) fanout(rec domain.Event) {
+// deliver fans rec out in seq order: it holds rec while an earlier seq is still missing,
+// and releases every held event that rec makes contiguous.
+func (b *Bus) deliver(rec domain.Event) {
 	b.subMu.Lock()
 	defer b.subMu.Unlock()
+	switch {
+	case b.next == 0 || rec.Seq == b.next:
+		b.fanoutLocked(rec)
+		b.next = rec.Seq + 1
+		b.releaseLocked()
+	case rec.Seq < b.next:
+		// Its turn was skipped after holdTimeout: late is better than never for
+		// subscribers without a cursor; the others drop it.
+		b.fanoutLocked(rec)
+	default:
+		b.held[rec.Seq] = rec
+		if b.skip == nil {
+			b.armSkipLocked()
+		}
+	}
+}
+
+func (b *Bus) armSkipLocked() {
+	b.gen++
+	gen := b.gen
+	b.skip = time.AfterFunc(holdTimeout, func() { b.skipMissing(gen) })
+}
+
+// releaseLocked delivers the held events that follow b.next without a gap, and re-arms
+// or stops the skip timer for what is left.
+func (b *Bus) releaseLocked() {
+	for {
+		rec, ok := b.held[b.next]
+		if !ok {
+			break
+		}
+		delete(b.held, b.next)
+		b.fanoutLocked(rec)
+		b.next++
+	}
+	if b.skip != nil {
+		b.skip.Stop()
+		b.skip = nil
+		b.gen++ // a timer that already fired and waits for the lock must not skip
+	}
+	if len(b.held) > 0 {
+		b.armSkipLocked()
+	}
+}
+
+// skipMissing stops waiting for the missing seq: delivery resumes at the oldest held event.
+func (b *Bus) skipMissing(gen int) {
+	b.subMu.Lock()
+	defer b.subMu.Unlock()
+	if gen != b.gen || len(b.held) == 0 {
+		return
+	}
+	b.skip = nil
+	first := int64(0)
+	for seq := range b.held {
+		if first == 0 || seq < first {
+			first = seq
+		}
+	}
+	b.log.Warn("event seq missing from live delivery; skipped", "from", b.next, "to", first-1)
+	b.next = first
+	b.releaseLocked()
+}
+
+func (b *Bus) fanoutLocked(rec domain.Event) {
 	for s := range b.subs {
 		select {
 		case s.C <- rec:
