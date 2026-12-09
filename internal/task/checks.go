@@ -27,8 +27,8 @@ const (
 // observeCommands records the check runs a hook reports: from the payload itself
 // (Claude-style PostToolUse/PostToolUseFailure) or from new lines of the provider's
 // transcript (Codex, on PostToolUse and Stop). Errors are logged, never returned.
-func (m *Manager) observeCommands(ctx context.Context, t domain.Task, hookEvent string, p map[string]any) {
-	prov, err := m.d.Providers.Get(t.Provider)
+func (h *HookHandler) observeCommands(ctx context.Context, t domain.Task, hookEvent string, p map[string]any) {
+	prov, err := h.d.Providers.Get(t.Provider)
 	if err != nil {
 		return
 	}
@@ -41,41 +41,41 @@ func (m *Manager) observeCommands(ctx context.Context, t domain.Task, hookEvent 
 	if tr, ok := prov.(agent.TranscriptCommandReader); ok && (hookEvent == "PostToolUse" || hookEvent == "Stop") {
 		path := agent.Str(p, "transcript_path")
 		if path == "" {
-			if v, ok := m.transcripts.Load(t.ID); ok {
+			if v, ok := h.transcripts.Load(t.ID); ok {
 				path = v.(string)
 			}
 		}
 		if path != "" {
-			runs = append(runs, m.readTranscriptRuns(t.ID, path, tr)...)
+			runs = append(runs, h.readTranscriptRuns(t.ID, path, tr)...)
 		}
 	}
-	m.recordCommandRuns(ctx, t, runs)
+	h.recordCommandRuns(ctx, t, runs)
 }
 
 // readTranscriptRuns reads the transcript lines added since the last read for this task.
-func (m *Manager) readTranscriptRuns(taskID, path string, tr agent.TranscriptCommandReader) []agent.CommandRun {
-	m.rolloutMu.Lock()
-	defer m.rolloutMu.Unlock()
-	if m.rolloutOffsets == nil {
-		m.rolloutOffsets = map[string]int64{}
+func (h *HookHandler) readTranscriptRuns(taskID, path string, tr agent.TranscriptCommandReader) []agent.CommandRun {
+	h.rolloutMu.Lock()
+	defer h.rolloutMu.Unlock()
+	if h.rolloutOffsets == nil {
+		h.rolloutOffsets = map[string]int64{}
 	}
 	key := taskID + "|" + path
-	from, ok := m.rolloutOffsets[key]
+	from, ok := h.rolloutOffsets[key]
 	if !ok {
 		from = -1
 	}
 	runs, next, err := tr.TranscriptCommandRuns(path, from)
 	if err != nil {
-		m.d.Log.Debug("transcript command read failed", "task", taskID, "err", err)
+		h.d.Log.Debug("transcript command read failed", "task", taskID, "err", err)
 		return nil
 	}
-	m.rolloutOffsets[key] = next
+	h.rolloutOffsets[key] = next
 	return runs
 }
 
 // recordCommandRuns stores the runs that are built-in checks, once per provider item, and
 // announces each new row with a check.recorded event.
-func (m *Manager) recordCommandRuns(ctx context.Context, t domain.Task, runs []agent.CommandRun) {
+func (h *HookHandler) recordCommandRuns(ctx context.Context, t domain.Task, runs []agent.CommandRun) {
 	if len(runs) == 0 {
 		return
 	}
@@ -98,7 +98,7 @@ func (m *Manager) recordCommandRuns(ctx context.Context, t domain.Task, runs []a
 		if r.Cwd != "" && !insideDir(workTree(), r.Cwd) {
 			continue
 		}
-		now := m.d.Now()
+		now := h.d.Now()
 		row := domain.CheckRun{ID: uuid.NewString(), TaskID: t.ID, SessionID: t.SessionID, Provider: t.Provider, Ref: r.Ref,
 			Kind: mt.Kind, CheckText: mt.Check, Result: domain.CheckUnknown, DurationMs: r.Duration.Milliseconds(),
 			ObservedAt: clampTime(r.FinishedAt, t.CreatedAt, now), CreatedAt: now}
@@ -118,18 +118,18 @@ func (m *Manager) recordCommandRuns(ctx context.Context, t domain.Task, runs []a
 		if age := now.Sub(r.FinishedAt); r.MatchesHook && age >= 0 && age <= hookMatchWindow && workTree() != "" {
 			row.RecordedHead, row.Fingerprint = fingerprintNow(dir)
 		}
-		stored, err := m.d.Checks.InsertNew(ctx, row)
+		stored, err := h.d.Checks.InsertNew(ctx, row)
 		if err != nil {
-			m.d.Log.Warn("check run not stored", "task", t.ID, "err", err)
+			h.d.Log.Warn("check run not stored", "task", t.ID, "err", err)
 			continue
 		}
 		if !stored {
 			continue // already stored from an earlier read
 		}
-		if err := m.d.Checks.KeepNewest(ctx, t.ID, maxCheckRows); err != nil {
-			m.d.Log.Warn("old check runs not pruned", "task", t.ID, "err", err)
+		if err := h.d.Checks.KeepNewest(ctx, t.ID, maxCheckRows); err != nil {
+			h.d.Log.Warn("old check runs not pruned", "task", t.ID, "err", err)
 		}
-		m.d.Events.Publish(ctx, event.Draft{Type: event.CheckRecorded, Source: t.Provider, Severity: event.SevInfo, TaskID: t.ID,
+		h.d.Events.Publish(ctx, event.Draft{Type: event.CheckRecorded, Source: t.Provider, Severity: event.SevInfo, TaskID: t.ID,
 			SessionID: t.SessionID, Message: t.Title + ": " + describeCheck(row),
 			Payload: map[string]any{"kind": row.Kind, "check": row.CheckText, "result": row.Result, "session_id": row.SessionID}})
 	}
@@ -231,18 +231,18 @@ type CheckList struct {
 // Checks returns the newest recorded run of each distinct check (by hostd's record time,
 // at most maxCheckList), each with a stale flag computed against the current work tree.
 // It works when the work tree is gone; then every stale flag is nil.
-func (m *Manager) Checks(ctx context.Context, id string) (CheckList, error) {
-	t, err := m.Get(ctx, id)
+func (lc *Lifecycle) Checks(ctx context.Context, id string) (CheckList, error) {
+	t, err := lc.Get(ctx, id)
 	if err != nil {
 		return CheckList{}, err
 	}
-	rows, err := m.d.Checks.Recent(ctx, id, maxCheckRows)
+	rows, err := lc.d.Checks.Recent(ctx, id, maxCheckRows)
 	if err != nil {
 		return CheckList{}, err
 	}
 	out := CheckList{SessionID: t.SessionID, Checks: []CheckResult{}}
 	if t.SessionID != "" {
-		if s, err := m.LiveSession(ctx, t.SessionID); err == nil {
+		if s, err := lc.LiveSession(ctx, t.SessionID); err == nil {
 			out.SessionLive = s.Alive
 		}
 	}

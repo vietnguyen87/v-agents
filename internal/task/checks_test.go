@@ -143,7 +143,7 @@ func TestRecordCommandRunsRules(t *testing.T) {
 	tk, _ := m.Get(context.Background(), "c")
 	now := time.Now().UTC()
 	zero := 0
-	m.recordCommandRuns(context.Background(), tk, []agent.CommandRun{
+	m.hooks.recordCommandRuns(context.Background(), tk, []agent.CommandRun{
 		{Ref: "future", Raw: "go test ./a", ExitCode: &zero, FinishedAt: now.Add(time.Hour), MatchesHook: true},
 		{Ref: "old", Raw: "go test ./b", ExitCode: &zero, FinishedAt: now.Add(-time.Minute), MatchesHook: true},
 		{Ref: "nomatch", Raw: "go test ./c", ExitCode: &zero, FinishedAt: now},
@@ -171,7 +171,7 @@ func TestRecordCommandRunsRules(t *testing.T) {
 	for i := range maxCheckRows + 5 {
 		many = append(many, agent.CommandRun{Ref: fmt.Sprintf("r%d", i), Raw: "go test ./...", ExitCode: &zero, FinishedAt: now})
 	}
-	m.recordCommandRuns(context.Background(), tk, many)
+	m.hooks.recordCommandRuns(context.Background(), tk, many)
 	if count := len(worldOf(m).checkRows("c")); count != maxCheckRows {
 		t.Fatalf("rows kept = %d", count)
 	}
@@ -214,7 +214,7 @@ func TestChecksListStaleAndGrouping(t *testing.T) {
 	tk, _ := m.Get(context.Background(), "c")
 	zero := 0
 	for i := range 7 {
-		m.recordCommandRuns(context.Background(), tk, []agent.CommandRun{{Ref: fmt.Sprintf("g%d", i), Raw: fmt.Sprintf("go test ./p%d", i), ExitCode: &zero}})
+		m.hooks.recordCommandRuns(context.Background(), tk, []agent.CommandRun{{Ref: fmt.Sprintf("g%d", i), Raw: fmt.Sprintf("go test ./p%d", i), ExitCode: &zero}})
 	}
 	worldOf(m).editChecks(func(c *domain.CheckRun) {
 		if c.Ref == "g0" {
@@ -261,7 +261,7 @@ func TestCodexRolloutRecordedOnStop(t *testing.T) {
 	os.WriteFile(path, []byte(body), 0o644)
 	hook(t, m, "codex", "Stop", map[string]any{"transcript_path": path})
 	hook(t, m, "codex", "Stop", map[string]any{"transcript_path": path}) // nothing new
-	delete(m.rolloutOffsets, "c|"+path)                                  // as after a hostd restart
+	delete(m.hooks.rolloutOffsets, "c|"+path)                            // as after a hostd restart
 	hook(t, m, "codex", "PostToolUse", map[string]any{"transcript_path": path, "tool_name": "exec"})
 	rows := checkRows(t, m)
 	if len(rows) != 2 || rows[0].Result != domain.CheckPass || rows[1].Result != domain.CheckFail || rows[1].OutputTail != "boom" {
