@@ -670,7 +670,8 @@ func (lc *Lifecycle) FindByPrefix(ctx context.Context, prefix string) (domain.Ta
 	}
 	ts, err := lc.d.Tasks.WithIDPrefix(ctx, prefix, 2)
 	if err != nil {
-		return domain.Task{}, err
+		lc.d.Log.Warn("task lookup by prefix failed", "prefix", prefix, "err", err)
+		return domain.Task{}, ErrUnavailable
 	}
 	switch len(ts) {
 	case 0:

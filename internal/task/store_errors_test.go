@@ -71,6 +71,20 @@ func TestScheduleWaitsForAReadableActiveCount(t *testing.T) {
 	}
 }
 
+// Chat commands resolve tasks by id prefix: a store failure there is "try again", not a
+// 400 carrying the database's error text.
+func TestFindByPrefixReportsAStoreFailure(t *testing.T) {
+	m := newTestManager(t)
+	tk := createTask(t, m, "x")
+	worldOf(m).failNext("tasks.WithIDPrefix", errLocked)
+	if _, err := m.FindByPrefix(context.Background(), tk.ID[:8]); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("store failure: %v, want ErrUnavailable", err)
+	}
+	if _, err := m.FindByPrefix(context.Background(), "ffffffff"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("no match: %v, want ErrNotFound", err)
+	}
+}
+
 // A task the monitor cannot read is skipped, not reported lost. This was already true
 // before ErrUnavailable; the test keeps it true.
 func TestPollSkipsATaskItCannotRead(t *testing.T) {
