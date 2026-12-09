@@ -472,6 +472,16 @@ of the agent's latest response); D, E and I are built and tested together.
   `claude -p --resume <session id>` in that session's folder, only when the folder is
   allowed. Here the global hook would have to be fail-open in every case (hostd stopped,
   binary moved) because it runs in sessions hostd did not start.
+  - Spike done 2026-12-07 ([report](../plans/reports/spike-261207-2323-adopt-outside-claude-sessions-report.md),
+  Claude Code 2.1.334). Need measured: in 8 days, 18 sessions started by hostd and 28 outside
+  it inside `allowed_repository_paths`, but 19 of the 28 are the `local.viet-brain.auto-review`
+  launchd job (`claude -p`, one prompt, entrypoint `sdk-cli`), so only 8 are interactive work
+  (4 `/cook`, 2 `/viet-review`, 1 brainstorm, 1 code question; 1 was empty). Resuming an open session under its own id is not refused
+  and silently splits the conversation, so adoption always uses
+  `--resume <id> --fork-session --session-id <hostd id>`; the task's hooks fire with hostd's id.
+  Listing reads transcripts (`~/.claude/projects`) and the open-process registry
+  (`~/.claude/sessions/<pid>.json`, pid + `procStart` for liveness), so no global hook is
+  needed. Codex not tested. Parked 2026-12-08 (trigger under "Suggested order").
 - **#8** Native Flutter app: OS keychain for the token (the web app keeps it in local storage) and a
  built-in SSH terminal. Low priority; item F is the cheaper answer to the token concern.
 - **#9** GitLab commands (pending_merge_requests, check_mr, review_mr, approve_mr, merge_mr) and the
@@ -573,6 +583,13 @@ with "No such file or directory" (seen in Codex logs on 2026-12-01).
 
 **Daily phone workflow (2026-12-07).** Do #Y next (done 2026-12-07), then the Claude Code spike for #2.
 Move #2 ahead if most sessions begin in an IDE or terminal and are missing from the phone.
+The spike (done 2026-12-07) found 8 interactive sessions outside hostd in allowed folders vs 18
+hostd tasks in 8 days (the other 19 outside sessions are the auto-review launchd job), so the
+"most sessions" condition does not hold. **#2 parked (user, 2026-12-08).** Revisit when
+interactive sessions outside hostd in allowed folders (entrypoint not `sdk-cli`) outnumber hostd
+tasks over 8 days, or when a long `/cook` session started in the IDE gets stuck waiting while
+the user is away. The spike report and the mockups (claude.ai/artifact/ANmjHtmxJ3eKK1t8BNGeNZ)
+are ready for that.
 Prioritize setup diagnostics when pairing or reconnect problems repeatedly block use.
 Use the current Go host and PWA for these items.
 
