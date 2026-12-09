@@ -5,7 +5,7 @@
 scripts/gate.sh fast   # go vet + go test -short ./... (end-to-end tests skip), ~10–20 s
 scripts/gate.sh full   # fast + go test ./tests/... + the browser suite, ~70 s
 ```
-CI (`.github/workflows/gate.yml`, `ubuntu-latest`) runs `full` on every push and pull request and
+CI (`.github/workflows/gate.yml`, `ubuntu-latest`) runs `full` on every pull request and every push to `main`, and
 uploads the Playwright report and traces when it fails. Plain `GOTOOLCHAIN=local go test ./...`
 still runs every Go suite.
 | Suite | Covers |
