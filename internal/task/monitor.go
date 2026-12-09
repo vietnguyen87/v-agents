@@ -19,8 +19,15 @@ type Monitor struct {
 }
 
 // Run polls agent sessions until ctx ends: it detects finished or vanished agent
-// processes and starts queued tasks when slots free up.
+// processes and starts queued tasks when slots free up. When AutoArchiveAfter is set it
+// also archives idle finished tasks, hourly, in its own goroutine so a slow git preview
+// never delays the session poll.
 func (mon *Monitor) Run(ctx context.Context) {
+	if mon.opt.AutoArchiveAfter > 0 {
+		archived := make(chan struct{})
+		go func() { defer close(archived); mon.archiveLoop(ctx) }()
+		defer func() { <-archived }() // shutdown waits for the task being archived, if any
+	}
 	tick := time.NewTicker(mon.opt.PollInterval)
 	defer tick.Stop()
 	for {
@@ -232,4 +239,92 @@ func (mon *Monitor) Recover(ctx context.Context) RecoveryReport {
 	mon.d.Log.Info("task recovery", "reattached", len(rep.Reattached), "finished", len(rep.Finished),
 		"unrecoverable", len(rep.Unrecoverable), "queued", rep.Queued, "expired_approvals", rep.ExpiredApprovals)
 	return rep
+}
+
+// autoArchiveEvery is how often idle finished tasks are looked for (a variable for tests).
+// One round looks at up to autoArchiveScan of them, least recently active first, and
+// archives at most autoArchiveBatch: tasks that must stay (losses, blockers) do not use up
+// the round, and the rest wait for the next one.
+var autoArchiveEvery = time.Hour
+
+const (
+	autoArchiveScan  = 200
+	autoArchiveBatch = 20
+)
+
+func (mon *Monitor) archiveLoop(ctx context.Context) {
+	tick := time.NewTicker(autoArchiveEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			mon.autoArchive(ctx)
+		}
+	}
+}
+
+// autoArchive archives finished, unarchived tasks with no activity for AutoArchiveAfter,
+// as the user `system`, by the rules of a plain Archive. A task is left exactly as it is
+// (not archived, no Inbox entry) when it still has a pending approval, or when removing its
+// worktree is blocked or would delete anything: only the user decides about a loss. Once
+// ctx ends no further task is started; the one in progress finishes its writes.
+func (mon *Monitor) autoArchive(ctx context.Context) {
+	if mon.opt.AutoArchiveAfter <= 0 {
+		return
+	}
+	cutoff := mon.d.Now().Add(-mon.opt.AutoArchiveAfter)
+	wctx := context.WithoutCancel(ctx)
+	ts, err := mon.d.Tasks.IdleFinished(wctx, cutoff, autoArchiveScan)
+	if err != nil {
+		mon.d.Log.Warn("auto-archive: listing idle tasks failed", "err", err)
+		return
+	}
+	archived, left := 0, 0
+	for _, t := range ts {
+		if ctx.Err() != nil || archived == autoArchiveBatch {
+			break
+		}
+		if why := mon.autoArchiveBlocker(wctx, t.ID, cutoff); why != "" {
+			mon.d.Log.Debug("auto-archive: task left as it is", "task", t.ID, "reason", why)
+			left++
+			continue
+		}
+		if _, err := mon.lc.Archive(wctx, t.ID, "system", ArchiveOptions{}); err != nil {
+			mon.d.Log.Warn("auto-archive failed", "task", t.ID, "err", err)
+			left++
+			continue
+		}
+		archived++
+	}
+	if archived+left > 0 {
+		mon.d.Log.Info("auto-archive", "archived", archived, "left", left)
+	}
+}
+
+// autoArchiveBlocker says why the task must not be archived automatically ("" when it
+// may be). It reads the task again: it may have been resumed since it was listed.
+func (mon *Monitor) autoArchiveBlocker(ctx context.Context, id string, cutoff time.Time) string {
+	t, err := mon.lc.Get(ctx, id)
+	switch {
+	case err != nil:
+		return "task read failed: " + err.Error()
+	case !t.Status.Terminal() || t.Archived || !t.LastActivityAt.Before(cutoff):
+		return "active again"
+	case mon.d.Approvals.PendingForTask(ctx, t.ID):
+		return "pending approval"
+	case !hasLiveWorktree(t):
+		return ""
+	}
+	p, err := mon.lc.WorktreePreview(ctx, t.ID)
+	switch {
+	case err != nil:
+		return "worktree preview failed: " + err.Error()
+	case len(p.Blockers) > 0:
+		return fmt.Sprintf("worktree removal blocked (%d)", len(p.Blockers))
+	case len(p.Losses) > 0:
+		return fmt.Sprintf("removing the worktree would delete files (%d)", len(p.Losses))
+	}
+	return ""
 }

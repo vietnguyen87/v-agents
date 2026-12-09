@@ -231,6 +231,14 @@ func (r memTasks) OldestQueued(ctx context.Context) (domain.Task, bool, error) {
 	return ts[0], true, nil
 }
 
+func (r memTasks) IdleFinished(ctx context.Context, before time.Time, limit int) ([]domain.Task, error) {
+	ts, err := r.where(ctx, "tasks.IdleFinished", func(t domain.Task) bool {
+		return t.Status.Terminal() && !t.Archived && t.LastActivityAt.Before(before)
+	})
+	sort.Slice(ts, func(i, j int) bool { return ts[i].LastActivityAt.Before(ts[j].LastActivityAt) })
+	return ts[:min(len(ts), limit)], err
+}
+
 // edit changes a stored task in one store call named op.
 func (r memTasks) edit(ctx context.Context, op, id string, f func(*domain.Task)) error {
 	return r.w.call(ctx, op, func() error {

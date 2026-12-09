@@ -95,6 +95,13 @@ func (r *TaskRepo) OldestQueued(ctx context.Context) (domain.Task, bool, error) 
 	return domain.Task(row), true, nil
 }
 
+func (r *TaskRepo) IdleFinished(ctx context.Context, before time.Time, limit int) ([]domain.Task, error) {
+	return r.find(conn(ctx, r.db).
+		Where("status IN ? AND archived = ? AND last_activity_at < ?",
+			[]domain.TaskStatus{domain.StatusCompleted, domain.StatusFailed, domain.StatusCancelled}, false, before.UTC()).
+		Order("last_activity_at ASC").Limit(limit))
+}
+
 func (r *TaskRepo) ApplyTransition(ctx context.Context, id string, tr domain.Transition, f task.TransitionFacts) (domain.Task, error) {
 	updates := map[string]any{"status": tr.To, "status_reason": tr.Reason, "updated_at": tr.At, "last_activity_at": tr.At}
 	if tr.Finished != nil {

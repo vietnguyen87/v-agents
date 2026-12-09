@@ -83,6 +83,9 @@ type WorkspaceConfig struct {
 	DefaultBaseRef string `yaml:"default_base_ref"`
 	// DefaultIsolation applies when a task does not choose: auto | worktree | none.
 	DefaultIsolation string `yaml:"default_isolation"`
+	// AutoArchiveAfterDays archives a finished task once it has had no activity for this
+	// many days, removing its worktree only when that deletes nothing. 0 turns it off.
+	AutoArchiveAfterDays int `yaml:"auto_archive_after_days"`
 	// Repositories holds per-repository settings, keyed by registered repository name.
 	Repositories map[string]RepositorySettings `yaml:"repositories"`
 }
@@ -192,7 +195,7 @@ func Default() Config {
 	return Config{
 		Server:    ServerConfig{BindAddress: "127.0.0.1", Port: 8080},
 		Storage:   StorageConfig{DataDir: dataDir},
-		Workspace: WorkspaceConfig{DefaultBaseRef: "origin/master", DefaultIsolation: "worktree"},
+		Workspace: WorkspaceConfig{DefaultBaseRef: "origin/master", DefaultIsolation: "worktree", AutoArchiveAfterDays: 7},
 		Auth:      AuthConfig{MaxFailedAttempts: 10, LockoutSeconds: 300},
 		Agents: AgentsConfig{
 			DefaultProvider:      "claude",
@@ -319,6 +322,9 @@ func (c Config) Validate() error {
 	}
 	if c.Agents.MaxConcurrentTasks < 1 {
 		return errors.New("agents.max_concurrent_tasks must be at least 1")
+	}
+	if c.Workspace.AutoArchiveAfterDays < 0 {
+		return errors.New("workspace.auto_archive_after_days must be 0 (off) or more")
 	}
 	if strings.TrimSpace(c.Tmux.SessionPrefix) == "" || strings.ContainsAny(c.Tmux.SessionPrefix, ":. ") {
 		return errors.New("tmux.session_prefix must be non-empty and contain no ':', '.' or spaces")

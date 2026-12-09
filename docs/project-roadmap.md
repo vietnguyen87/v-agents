@@ -149,7 +149,7 @@ of the agent's latest response); D, E and I are built and tested together.
  Existing items were not backfilled. Checked on the iPhone: opening a Codex task from Work
  took the count from 6 to 4 (its two items read together).
 
-- **#V Agent questions as buttons (added 2026-12-06).** **Built 2026-12-06; deploy and phone check pending.** When Claude asks the user to choose
+- **#V Agent questions as buttons (added 2026-12-06).** **Done: built 2026-12-06, deployed 2026-12-09 (`26a8686`); the phone check was waived by the user (covered by the browser suite and the `RealClaude` test).** When Claude asks the user to choose
  (`AskUserQuestion`), the interactive session shows a menu that today can only be answered
  with the arrow keys and Enter in the Terminal tab, the same kind of screen where a wrong
  Enter caused item H. Send the question and its options to the Inbox (and the alert) and
@@ -244,7 +244,7 @@ of the agent's latest response); D, E and I are built and tested together.
   - **Lock note (accepted 2026-12-03):** worktree creation, restore and the include copy run
   while the task manager's lock is held. Measure on `be-paylater`; revisit if status updates
   stall.
-- **#X Auto-archive Done tasks after N days (added 2026-12-06, proposed by the user).** Mark
+- ~~**#X Auto-archive Done tasks after N days (added 2026-12-06, proposed by the user).**~~ **Done 2026-12-09:** `workspace.auto_archive_after_days` (default 7, 0 = off), checked hourly by the monitor; on the live database (2026-12-09) the first round would archive 4 tasks, none with a worktree. Mark
  done keeps the worktree on purpose: the Changes view reads it and Resume continues in it.
  Removal waits for Archive, which nobody remembers once a task is off the Active list.
  hostd would archive a finished (COMPLETED, FAILED or CANCELLED), not-yet-archived task once it
@@ -596,9 +596,9 @@ Use the current Go host and PWA for these items.
 Previous sequencing (2026-12-06):
 
 Web Push (T, done 2026-12-05) → Q (done 2026-12-05) → U (done 2026-12-05) → R (done 2026-12-05)
-→ V (built 2026-12-06, deploy pending) → J → A → rest of G → 4 → F → N + L → spike for 2. Do W, S, O, P, M and 9 only
+→ V (done, deployed 2026-12-09) → J → A → rest of G → 4 → F → N + L → spike for 2. Do W, S, O, P, M and 9 only
 when the need shows up (W has a measurable trigger; O, M and 9 need GitLab or Jira in the app).
-X is small, depends on nothing and its questions are answered, so it can fill any free slot.
+X is small, depends on nothing and its questions are answered, so it can fill any free slot (done 2026-12-09).
 
 Changes on 2026-12-06 (Pygg Sync review, re-ranked on measured data, agreed with the user):
 how each item was judged — is the pain real (count in hostd's database 2026-11-29 to

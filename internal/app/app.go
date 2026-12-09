@@ -125,7 +125,8 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		MaxConcurrent: cfg.Agents.MaxConcurrentTasks, TasksDir: cfg.TasksDir(), SessionPrefix: cfg.Tmux.SessionPrefix,
 		HostdPath: opt.HostdPath, HookURL: a.HookURL(), DefaultProvider: cfg.Agents.DefaultProvider,
 		DefaultBaseRef: cfg.Workspace.DefaultBaseRef, DefaultIsolation: cfg.Workspace.DefaultIsolation,
-		RepoIsolation: repoIsolation(cfg, a.Workspace, log),
+		RepoIsolation:    repoIsolation(cfg, a.Workspace, log),
+		AutoArchiveAfter: time.Duration(cfg.Workspace.AutoArchiveAfterDays) * 24 * time.Hour,
 	})
 	a.Monitor.SetCounter(a.Tasks)
 	a.PushSubs = notification.NewSubscriptions(sqlite.NewPushSubscriptionRepo(db), a.Tx, a.Clock)

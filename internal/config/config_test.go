@@ -56,6 +56,8 @@ func TestRemoteExposureRules(t *testing.T) {
 		{"isolation none", "workspace: {default_isolation: none}", ""},
 		{"isolation unknown", "workspace: {default_isolation: always}", "default_isolation"},
 		{"repo isolation", "workspace: {repositories: {be-tix: {isolation: auto}}}", ""},
+		{"auto-archive off", "workspace: {auto_archive_after_days: 0}", ""},
+		{"auto-archive negative", "workspace: {auto_archive_after_days: -1}", "auto_archive_after_days"},
 		{"repo isolation unknown", "workspace: {repositories: {be-tix: {isolation: sometimes}}}", "repositories.be-tix.isolation"},
 		{"approval window within the hook wait", "approvals: {timeout_seconds: 7000}", ""},
 		{"approval window longer than the hook wait", "approvals: {timeout_seconds: 7201}", "at most 7000"},
@@ -103,6 +105,15 @@ func TestWorkspaceStartPointDefaults(t *testing.T) {
 	}
 	if cfg.Workspace.DefaultBaseRef != "origin/master" || cfg.Workspace.DefaultIsolation != "worktree" {
 		t.Fatalf("defaults: base ref %q, isolation %q", cfg.Workspace.DefaultBaseRef, cfg.Workspace.DefaultIsolation)
+	}
+	if cfg.Workspace.AutoArchiveAfterDays != 7 {
+		t.Fatalf("auto-archive default %d days, want 7", cfg.Workspace.AutoArchiveAfterDays)
+	}
+	// A config that sets 0 turns it off instead of falling back to the default.
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	os.WriteFile(p, []byte("workspace: {auto_archive_after_days: 0}"), 0o600)
+	if cfg, err := Load(p); err != nil || cfg.Workspace.AutoArchiveAfterDays != 0 {
+		t.Fatalf("explicit 0: %d %v", cfg.Workspace.AutoArchiveAfterDays, err)
 	}
 }
 
