@@ -27,7 +27,7 @@ func newWorktreeManager(t *testing.T, repo string) (*Manager, *event.Bus, *recIn
 	wtRoot, _ := filepath.EvalSymlinks(t.TempDir())
 	guard := security.NewPathGuard([]string{repo})
 	guard.AddRoot(wtRoot)
-	m.d.Worktrees = workspace.NewManager(&memRepoStore{}, guard, gitexec.New(), wtRoot)
+	m.d.Workspace = workspace.NewManager(&memRepoStore{}, guard, gitexec.New(), wtRoot)
 	m.d.Providers = newFakeProviders(&fakeProvider{id: "mock", resume: true})
 	runnerOf(m).startErr = errors.New("tmux not found")
 	return m, bus, inbox

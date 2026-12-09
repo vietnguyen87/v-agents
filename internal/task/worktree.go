@@ -31,7 +31,7 @@ func warningDetail(lines []string) string {
 // prepareWorktree copies the main checkout's .worktreeinclude files into a new (or
 // recreated) worktree. Problems never stop the launch: they become one worktree.warning.
 func (lc *Lifecycle) prepareWorktree(ctx context.Context, t domain.Task) {
-	res, err := lc.d.Worktrees.CopyIncluded(t.RepoPath, t.WorktreePath)
+	res, err := lc.d.Workspace.CopyIncluded(t.RepoPath, t.WorktreePath)
 	lines := res.Lines()
 	if err != nil {
 		lines = append([]string{workspace.IncludeFile + " — " + err.Error()}, lines...)
@@ -54,7 +54,7 @@ func (lc *Lifecycle) prepareWorktree(ctx context.Context, t domain.Task) {
 // with a "base_ref_missing" warning; a missing ref the user chose fails the launch.
 // Callers hold lc.mu: the fetch is bounded by workspace's fetch timeout.
 func (lc *Lifecycle) startPoint(ctx context.Context, t domain.Task) (commit string, warning *event.Draft, err error) {
-	ws := lc.d.Worktrees
+	ws := lc.d.Workspace
 	ref, chosen := t.BaseRef, t.BaseRef != ""
 	if !chosen {
 		ref = lc.opt.DefaultBaseRef
@@ -188,7 +188,7 @@ func (lc *Lifecycle) WorktreePreview(ctx context.Context, id string) (workspace.
 	if !t.Status.Terminal() {
 		return workspace.Preview{}, fmt.Errorf("%w: the agent is still active", ErrInvalidState)
 	}
-	return lc.d.Worktrees.PreviewRemoval(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit)
+	return lc.d.Workspace.PreviewRemoval(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit)
 }
 
 // Archive hides a finished task from the default list and settles its worktree: removed
@@ -316,7 +316,7 @@ func (lc *Lifecycle) settleWorktree(ctx context.Context, t domain.Task, archivin
 	if !confirmed {
 		hash = workspace.NoLossHash
 	}
-	res, p, err := lc.d.Worktrees.RemoveWorktree(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit, hash)
+	res, p, err := lc.d.Workspace.RemoveWorktree(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit, hash)
 	changed, blocked := errors.Is(err, workspace.ErrPreviewChanged), errors.Is(err, workspace.ErrRemovalBlocked)
 	switch {
 	case err == nil:
@@ -423,7 +423,7 @@ func (lc *Lifecycle) restoreWorktreeLocked(ctx context.Context, t *domain.Task) 
 	if _, err := os.Lstat(t.WorktreePath); !errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err := lc.d.Worktrees.RestoreWorktree(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit); err != nil {
+	if err := lc.d.Workspace.RestoreWorktree(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit); err != nil {
 		return fmt.Errorf("could not recreate the worktree: %w", err)
 	}
 	// Saved at once: the worktree exists again whatever happens to the launch.

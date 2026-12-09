@@ -119,7 +119,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 
 	a.Tasks = task.NewManager(task.Deps{
 		Tasks: sqlite.NewTaskRepo(db), Sessions: sqlite.NewAgentSessionRepo(db), Checks: sqlite.NewCheckRunRepo(db),
-		Tx: a.Tx, Now: a.Clock, Runner: a.Tmux, Worktrees: a.Workspace, Providers: a.Providers, Approvals: a.Approvals,
+		Tx: a.Tx, Now: a.Clock, Runner: a.Tmux, Workspace: a.Workspace, Providers: a.Providers, Approvals: a.Approvals,
 		Events: a.Bus, Audit: a.Audit, Usage: a.Usage, Inbox: a.Inbox, Log: log,
 	}, task.Options{
 		MaxConcurrent: cfg.Agents.MaxConcurrentTasks, TasksDir: cfg.TasksDir(), SessionPrefix: cfg.Tmux.SessionPrefix,

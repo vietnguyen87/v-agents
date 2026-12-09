@@ -29,7 +29,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 
 | Package | Role (spec §8) |
 |---|---|
-| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, archive and worktree removal (`worktree.go`), monitor loop, restart recovery, hook handling, check result recording (`checks.go`) |
+| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, archive and worktree removal (`worktree.go`), monitor loop, restart recovery, hook handling, check result recording (`checks.go`). Reaches the workspace through one `Workspace` port composed of `Repos`, `GitFacts`, `StartPoints`, `Diffs` and `Worktrees` (`ports.go`) |
 | `check` | Check classifier: recognises test, build and lint commands in a shell line, and whether their exit status is the check's (`classify.go`) |
 | `session` | Session Manager: tmux wrapper (dedicated socket), in-pane launcher (`run-agent`) |
 | `agent` + `agent/claude`, `agent/codex`, `agent/mock`, `agent/clibin` | Agent Adapter Registry and adapters; capabilities are explicit. `agent/clibin` runs a CLI's `--version` for the claude and codex adapters' `Detect` |

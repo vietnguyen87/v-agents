@@ -83,7 +83,7 @@ func (lc *Lifecycle) Create(ctx context.Context, req CreateRequest, actor string
 	}
 	req.BranchFrom = strings.TrimSpace(req.BranchFrom)
 
-	ws := lc.d.Worktrees
+	ws := lc.d.Workspace
 	var repoID, repoName, repoPath, dir string
 	if req.RepositoryID != "" {
 		repo, err := ws.FindRepository(ctx, req.RepositoryID)
@@ -280,7 +280,7 @@ func (lc *Lifecycle) launchLocked(ctx context.Context, t *domain.Task, resumeID 
 		return fail(err)
 	}
 	dir := t.WorkingDir
-	ws := lc.d.Worktrees
+	ws := lc.d.Workspace
 	if t.WorktreePath == "" && t.RepoPath != "" && lc.needsWorktree(ctx, *t) {
 		start, warning, err := lc.startPoint(ctx, *t)
 		if err != nil {

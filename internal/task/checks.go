@@ -83,7 +83,7 @@ func (h *HookHandler) recordCommandRuns(ctx context.Context, t domain.Task, runs
 	workTree := func() string {
 		if !resolved {
 			resolved = true
-			if tg, err := diffTarget(h.d.Worktrees, t); err == nil {
+			if tg, err := diffTarget(h.d.Workspace, t); err == nil {
 				dir = tg.dir
 			}
 		}
@@ -115,7 +115,7 @@ func (h *HookHandler) recordCommandRuns(ctx context.Context, t domain.Task, runs
 			row.OutputTail = lastRunes(security.Redact(r.Output), maxCheckTail)
 		}
 		if age := now.Sub(r.FinishedAt); r.MatchesHook && age >= 0 && age <= hookMatchWindow && workTree() != "" {
-			row.RecordedHead, row.Fingerprint = fingerprintNow(h.d.Worktrees, dir)
+			row.RecordedHead, row.Fingerprint = fingerprintNow(h.d.Workspace, dir)
 		}
 		stored, err := h.d.Checks.InsertNew(ctx, row)
 		if err != nil {
@@ -136,7 +136,10 @@ func (h *HookHandler) recordCommandRuns(ctx context.Context, t domain.Task, runs
 
 // fingerprintNow returns the work tree's head and fingerprint, or two empty strings when
 // they cannot be taken within the budget.
-func fingerprintNow(ws Worktrees, dir string) (string, string) {
+func fingerprintNow(ws interface {
+	GitFacts
+	Diffs
+}, dir string) (string, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), fingerprintBudget)
 	defer cancel()
 	var head string
@@ -254,7 +257,7 @@ func (lc *Lifecycle) Checks(ctx context.Context, id string) (CheckList, error) {
 		seen[key] = true
 		out.Checks = append(out.Checks, CheckResult{CheckRun: r})
 	}
-	tg, err := diffTarget(lc.d.Worktrees, t)
+	tg, err := diffTarget(lc.d.Workspace, t)
 	if err != nil {
 		return out, nil
 	}
@@ -269,7 +272,7 @@ func (lc *Lifecycle) Checks(ctx context.Context, id string) (CheckList, error) {
 		fp, done := current[c.RecordedHead]
 		if !done {
 			head := c.RecordedHead
-			if v, ok := bounded(ctx, func() (string, error) { return lc.d.Worktrees.Fingerprint(ctx, tg.dir, head) }); ok {
+			if v, ok := bounded(ctx, func() (string, error) { return lc.d.Workspace.Fingerprint(ctx, tg.dir, head) }); ok {
 				fp = &v
 			}
 			current[c.RecordedHead] = fp

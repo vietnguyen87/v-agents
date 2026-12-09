@@ -60,7 +60,7 @@ type Deps struct {
 	Tx        domain.TxRunner
 	Now       domain.Clock
 	Runner    SessionRunner
-	Worktrees Worktrees
+	Workspace Workspace
 	Providers Providers
 	Approvals Approvals
 	Events    Events
