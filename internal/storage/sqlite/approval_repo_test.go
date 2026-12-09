@@ -3,6 +3,8 @@ package sqlite
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -252,7 +254,7 @@ func TestApprovalRepoReportsDatabaseErrors(t *testing.T) {
 func TestApprovalManagerConcurrentDecideOverSQLite(t *testing.T) {
 	db, _ := openTx(t)
 	repo := NewApprovalRepo(db)
-	m := approval.NewManager(repo, func() time.Time { return approvalAt }, time.Minute)
+	m := approval.NewManager(repo, func() time.Time { return approvalAt }, time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	rec, wait, err := m.Create(context.Background(), approval.Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
 	if err != nil {
 		t.Fatal(err)

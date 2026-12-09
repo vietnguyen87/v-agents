@@ -36,7 +36,7 @@ func (r *hookedRepo) SetStatus(ctx context.Context, id string, from, to domain.A
 func useHookedApprovals(m *Manager, timeout time.Duration) *hookedRepo {
 	repo := &hookedRepo{Repository: sqlite.NewApprovalRepo(m.db), on: map[domain.ApprovalStatus]func() error{}}
 	start := time.Now().UTC()
-	m.approvals = approval.NewManager(repo, func() time.Time { return start }, timeout)
+	m.approvals = approval.NewManager(repo, func() time.Time { return start }, timeout, m.log)
 	return repo
 }
 

@@ -1,7 +1,9 @@
 package approval
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -79,6 +81,9 @@ func (r *memRepo) SetStatus(_ context.Context, id string, from, to domain.Approv
 func (r *memRepo) ExpireAllPending(_ context.Context, note string, at time.Time) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.setErr != nil { // a bulk status write fails like SetStatus
+		return 0, r.setErr
+	}
 	var n int64
 	for id, a := range r.rows {
 		if a.Status == domain.ApprovalPending {
@@ -160,9 +165,18 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-// newManager returns a Manager on an empty in-memory repository and a fake clock.
+// newManager returns a Manager on an empty in-memory repository and a fake clock. It
+// discards logs; newManagerWithLog keeps them.
 func newManager(timeout time.Duration) (*Manager, *memRepo, *fakeClock) {
+	m, repo, clock, _ := newManagerWithLog(timeout)
+	return m, repo, clock
+}
+
+// newManagerWithLog is newManager with the log output kept in a buffer.
+func newManagerWithLog(timeout time.Duration) (*Manager, *memRepo, *fakeClock, *bytes.Buffer) {
 	repo := newMemRepo()
 	clock := &fakeClock{t: time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)}
-	return NewManager(repo, clock.now, timeout), repo, clock
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	return NewManager(repo, clock.now, timeout, log), repo, clock, &logs
 }

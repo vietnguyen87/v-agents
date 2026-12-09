@@ -1,6 +1,7 @@
 package api
 
 import (
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -86,7 +87,7 @@ func testBus(db *gorm.DB, log *slog.Logger) *event.Bus {
 
 // testApprovals wires an approval Manager on db the way app does, with a one-minute timeout.
 func testApprovals(db *gorm.DB) *approval.Manager {
-	return approval.NewManager(sqlite.NewApprovalRepo(db), domain.SystemClock, time.Minute)
+	return approval.NewManager(sqlite.NewApprovalRepo(db), domain.SystemClock, time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 // testInbox wires an Inbox on db the way app does.

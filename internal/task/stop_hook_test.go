@@ -35,7 +35,7 @@ func newHookManager(t *testing.T) (*Manager, *event.Bus, *notification.Inbox) {
 	bus := event.NewBus(sqlite.NewEventStore(db), sqlite.NewTxRunner(db), domain.SystemClock, log)
 	inbox := notification.NewInbox(sqlite.NewNotificationRepo(db), domain.SystemClock, log)
 	bus.AddProjector(inbox.Project)
-	m := NewManager(db, bus, nil, nil, nil, approval.NewManager(sqlite.NewApprovalRepo(db), domain.SystemClock, time.Minute), usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock),
+	m := NewManager(db, bus, nil, nil, nil, approval.NewManager(sqlite.NewApprovalRepo(db), domain.SystemClock, time.Minute, log), usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock),
 		security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), inbox, log, Options{})
 	return m, bus, inbox
 }

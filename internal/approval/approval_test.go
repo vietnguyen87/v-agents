@@ -101,15 +101,20 @@ func TestDecisionWithoutWaiterExpires(t *testing.T) {
 }
 
 // The status is stored before the hook is signalled: when the store fails or another
-// decision already changed the row, the hook hears nothing.
+// decision already changed the row, the hook hears nothing. A store failure is reported
+// as unavailable (try again), with its cause in the log, not in the answer.
 func TestDeliverSignalsOnlyAfterTheStatusChanged(t *testing.T) {
-	m, repo, clock := newManager(time.Minute)
+	m, repo, clock, logs := newManagerWithLog(time.Minute)
 	rec, wait, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
 
-	boom := errors.New("disk full")
-	repo.setErr = boom
-	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true}); !errors.Is(err, boom) {
-		t.Fatalf("store failure: %v", err)
+	repo.setErr = errors.New("disk full")
+	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true}); !errors.Is(err, ErrUnavailable) ||
+		strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("store failure: %v, want ErrUnavailable without the cause", err)
+	}
+	if l := logs.String(); !strings.Contains(l, "level=WARN") || !strings.Contains(l, "approval: storing decision failed") ||
+		!strings.Contains(l, rec.ID) || !strings.Contains(l, "disk full") {
+		t.Fatalf("log = %q", l)
 	}
 	repo.setErr = nil
 	// Another decision wins between the read and the conditional update.
@@ -521,14 +526,20 @@ func TestPendingForTaskFollowsDecisions(t *testing.T) {
 	}
 }
 
-// A failed read of the request during a decision is refused as not found, and the request
-// is left pending.
-func TestDecideReadFailureReportsNotFound(t *testing.T) {
-	m, repo, _ := newManager(time.Minute)
+// A failed read of the request during a decision or an answer is refused as unavailable
+// (not as not found: the request exists), logged, and the request is left pending.
+func TestDecideReadFailureReportsUnavailable(t *testing.T) {
+	m, repo, _, logs := newManagerWithLog(time.Minute)
 	rec, wait, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
 	repo.getErr = errors.New("db locked")
-	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("decide on read failure: %v, want ErrNotFound", err)
+	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true}); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("decide on read failure: %v, want ErrUnavailable", err)
+	}
+	if _, err := m.Answer(ctx, rec.ID, "t1", map[string]string{"q": "a"}); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("answer on read failure: %v, want ErrUnavailable", err)
+	}
+	if l := logs.String(); !strings.Contains(l, "approval: reading request failed") || !strings.Contains(l, "db locked") {
+		t.Fatalf("log = %q", l)
 	}
 	select {
 	case d := <-wait:
@@ -538,6 +549,65 @@ func TestDecideReadFailureReportsNotFound(t *testing.T) {
 	repo.getErr = nil
 	if got := repo.get(rec.ID); got.Status != domain.ApprovalPending {
 		t.Fatalf("status = %s, want pending", got.Status)
+	}
+}
+
+// Store failures that callers cannot act on are logged as warnings instead of dropped,
+// each exactly once. Losing a race (another call already closed the request) is normal
+// and logs nothing.
+func TestDroppedStoreErrorsAreLogged(t *testing.T) {
+	m, repo, _, logs := newManagerWithLog(time.Minute)
+	open := func(cmd string) domain.ApprovalRequest {
+		rec, _, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": cmd}})
+		return rec
+	}
+
+	// Lost races on every closer: silent.
+	rec := open("ls")
+	if !m.Expire(ctx, rec.ID, "timeout") || m.Expire(ctx, rec.ID, "timeout") || m.AnsweredElsewhere(ctx, rec.ID, "gone") {
+		t.Fatal("a request must close exactly once")
+	}
+	m.CancelForTask(ctx, "t1", "cancelled")
+	m.CloseAnswered(ctx, "t1", "Bash", "ls", "terminal")
+	if logs.Len() != 0 {
+		t.Fatalf("a lost race was logged: %q", logs.String())
+	}
+
+	// Failed writes on pending requests.
+	cancelled, answered := open("pwd"), open("id")
+	repo.setErr = errors.New("disk full")
+	m.Expire(ctx, cancelled.ID, "timeout")
+	m.AnsweredElsewhere(ctx, cancelled.ID, "gone")
+	m.CloseAnswered(ctx, "t1", "Bash", "id", "terminal")
+	m.CancelForTask(ctx, "t1", "cancelled") // both still pending: two failed writes
+	m.ExpireAllPending(ctx, "restart")
+	repo.setErr = nil
+
+	// Failed reads.
+	repo.pendingErr = errors.New("db locked")
+	m.CancelForTask(ctx, "t1", "cancelled")
+	m.CloseAnswered(ctx, "t1", "Bash", "ls", "terminal")
+	m.PendingForTask(ctx, "t1")
+	repo.pendingErr = nil
+
+	want := map[string]int{
+		`msg="approval: marking request expired failed" id=` + cancelled.ID:                 1,
+		`msg="approval: marking request answered failed" id=` + cancelled.ID:                1,
+		`msg="approval: closing request answered in the terminal failed" id=` + answered.ID: 1,
+		`msg="approval: cancelling request failed" id=` + cancelled.ID:                      1,
+		`msg="approval: cancelling request failed" id=` + answered.ID:                       1,
+		`msg="approval: expiring all pending requests failed" err=`:                         1,
+		`msg="approval: listing pending requests failed" task=t1`:                           3,
+	}
+	total := 0
+	for line, n := range want {
+		if got := strings.Count(logs.String(), line); got != n {
+			t.Errorf("%q logged %d times, want %d", line, got, n)
+		}
+		total += n
+	}
+	if lines := strings.Count(logs.String(), "\n"); lines != total || strings.Count(logs.String(), "level=WARN") != total {
+		t.Errorf("%d lines, want %d warnings:\n%s", lines, total, logs.String())
 	}
 }
 

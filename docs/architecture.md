@@ -176,7 +176,8 @@ decision that wins the write as the hook's timer fires is still delivered: the h
 (`lateDecisionGrace`) for that signal. The hook releases its waiter when it stops listening, so a
 later decision finds no waiter and is refused. One window stays open: a decision that wins the write
 at the instant the hook disconnects is recorded as delivered, since hostd cannot tell whether the
-hook read it.
+hook read it. A database failure on these paths is logged as an `approval: … failed` warning in
+hostd's log; during a phone decision it answers `503` (nothing changed, try again).
 
 An agent question (Claude's `AskUserQuestion`) arrives the same way but is answered, not
 approved: the phone shows a question card (Inbox and task sheet), `POST …/answer` checks one

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,10 @@ var (
 	// "allow" that carries no answers, so it would be reported as delivered for nothing.
 	ErrAnswerRequired = errors.New("this is a question from the agent: choose an answer instead of approving")
 	ErrBadAnswer      = errors.New("invalid answer")
+	// ErrUnavailable means the request could not be read or its decision stored (e.g. the
+	// database is locked). Nothing changed and the hook was not told: trying again is safe.
+	// The cause is logged, not returned.
+	ErrUnavailable = errors.New("approval store unavailable; try again")
 )
 
 // AskUserQuestion is Claude's multiple-choice question tool. It reaches hostd as a
@@ -83,13 +88,22 @@ type Manager struct {
 	repo    Repository
 	now     domain.Clock
 	timeout time.Duration
+	log     *slog.Logger
 
 	mu      sync.Mutex
 	waiters map[string]chan Decision
 }
 
-func NewManager(repo Repository, now domain.Clock, timeout time.Duration) *Manager {
-	return &Manager{repo: repo, now: now, timeout: timeout, waiters: map[string]chan Decision{}}
+// NewManager returns a Manager on repo. Store failures that the caller cannot act on
+// (closing, cancelling, expiring) are logged as warnings on log.
+func NewManager(repo Repository, now domain.Clock, timeout time.Duration, log *slog.Logger) *Manager {
+	return &Manager{repo: repo, now: now, timeout: timeout, log: log, waiters: map[string]chan Decision{}}
+}
+
+// storeFailed logs a store error that would otherwise be dropped. Losing a race is not an
+// error and never reaches here.
+func (m *Manager) storeFailed(what string, err error, attrs ...any) {
+	m.log.Warn("approval: "+what+" failed", append(attrs, "err", err)...)
 }
 
 // Timeout is how long a request stays open.
@@ -143,7 +157,10 @@ func (m *Manager) AnsweredElsewhere(ctx context.Context, id, note string) bool {
 // if any, with no answer. A failed write counts as not pending, and the waiter is left to
 // whichever call did change the row.
 func (m *Manager) closeWaiting(ctx context.Context, id string, status domain.ApprovalStatus, note string) bool {
-	changed, _ := m.repo.SetStatus(ctx, id, domain.ApprovalPending, status, note, m.now())
+	changed, err := m.repo.SetStatus(ctx, id, domain.ApprovalPending, status, note, m.now())
+	if err != nil {
+		m.storeFailed("marking request "+string(status), err, "id", id)
+	}
 	if !changed {
 		return false
 	}
@@ -220,11 +237,14 @@ func (m *Manager) Answer(ctx context.Context, id, taskID string, answers map[str
 	return rec, err
 }
 
-// pending loads a request that can still take a decision. A failed read is reported as
-// not found.
+// pending loads a request that can still take a decision.
 func (m *Manager) pending(ctx context.Context, id, taskID string) (domain.ApprovalRequest, error) {
 	rec, ok, err := m.repo.Get(ctx, id)
-	if err != nil || !ok {
+	if err != nil {
+		m.storeFailed("reading request", err, "id", id)
+		return rec, ErrUnavailable
+	}
+	if !ok {
 		return rec, ErrNotFound
 	}
 	if taskID == "" || taskID != rec.TaskID {
@@ -258,7 +278,8 @@ func (m *Manager) deliver(ctx context.Context, rec *domain.ApprovalRequest, stat
 	now := m.now()
 	changed, err := m.repo.SetStatus(ctx, rec.ID, domain.ApprovalPending, status, truncate(note, 500), now)
 	if err != nil {
-		return err
+		m.storeFailed("storing decision", err, "id", rec.ID)
+		return ErrUnavailable
 	}
 	if !changed {
 		return ErrDuplicate // lost a race with another decision
@@ -275,15 +296,22 @@ func (m *Manager) deliver(ctx context.Context, rec *domain.ApprovalRequest, stat
 // first. Only one is closed, since one call answers one prompt. Its hook is released with
 // no answer. Returns the closed request, if any.
 func (m *Manager) CloseAnswered(ctx context.Context, taskID, action, target, note string) []domain.ApprovalRequest {
-	open, _ := m.repo.PendingForTask(ctx, taskID)
+	open, err := m.repo.PendingForTask(ctx, taskID)
+	if err != nil {
+		m.storeFailed("listing pending requests", err, "task", taskID)
+	}
 	action, target = truncate(action, 100), truncate(target, maxStored)
 	for _, rec := range open {
 		if rec.Action != action || rec.Target != target {
 			continue
 		}
 		now := m.now()
-		if changed, _ := m.repo.SetStatus(ctx, rec.ID, domain.ApprovalPending, domain.ApprovalAnswered, note, now); !changed {
-			return nil // decided meanwhile
+		changed, err := m.repo.SetStatus(ctx, rec.ID, domain.ApprovalPending, domain.ApprovalAnswered, note, now)
+		if err != nil {
+			m.storeFailed("closing request answered in the terminal", err, "id", rec.ID)
+		}
+		if !changed {
+			return nil // decided meanwhile, or the write failed
 		}
 		if ch, ok := m.takeWaiter(rec.ID); ok {
 			ch <- Decision{Settled: true}
@@ -352,9 +380,15 @@ func checkAnswers(qs []Question, answers map[string]string) (map[string]string, 
 
 // CancelForTask closes every pending request of a task (task cancelled or ended).
 func (m *Manager) CancelForTask(ctx context.Context, taskID, note string) {
-	pending, _ := m.repo.PendingForTask(ctx, taskID)
+	pending, err := m.repo.PendingForTask(ctx, taskID)
+	if err != nil {
+		m.storeFailed("listing pending requests", err, "task", taskID)
+	}
 	for _, p := range pending {
-		changed, _ := m.repo.SetStatus(ctx, p.ID, domain.ApprovalPending, domain.ApprovalCancelled, note, m.now())
+		changed, err := m.repo.SetStatus(ctx, p.ID, domain.ApprovalPending, domain.ApprovalCancelled, note, m.now())
+		if err != nil {
+			m.storeFailed("cancelling request", err, "id", p.ID)
+		}
 		if !changed {
 			continue // decided meanwhile: that call signals the hook
 		}
@@ -366,7 +400,10 @@ func (m *Manager) CancelForTask(ctx context.Context, taskID, note string) {
 
 // ExpireAllPending is used at startup: no hook from before a restart is still waiting.
 func (m *Manager) ExpireAllPending(ctx context.Context, note string) int64 {
-	n, _ := m.repo.ExpireAllPending(ctx, note, m.now())
+	n, err := m.repo.ExpireAllPending(ctx, note, m.now())
+	if err != nil {
+		m.storeFailed("expiring all pending requests", err)
+	}
 	return n
 }
 
@@ -403,6 +440,9 @@ func (m *Manager) ByIDs(ctx context.Context, ids []string) (map[string]domain.Ap
 // PendingForTask reports whether a task has an open structured approval. A failed read
 // counts as none.
 func (m *Manager) PendingForTask(ctx context.Context, taskID string) bool {
-	open, _ := m.repo.PendingForTask(ctx, taskID)
+	open, err := m.repo.PendingForTask(ctx, taskID)
+	if err != nil {
+		m.storeFailed("listing pending requests", err, "task", taskID)
+	}
 	return len(open) > 0
 }

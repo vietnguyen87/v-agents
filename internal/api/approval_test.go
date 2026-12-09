@@ -99,3 +99,33 @@ func TestApprovalAPIAnswer(t *testing.T) {
 		t.Fatalf("second answer: %d, want 409", code)
 	}
 }
+
+// When the database fails during a decision the phone gets 503 with a "try again"
+// message, not 404 (the request exists) and not the database's own error text.
+func TestApprovalAPIStoreFailureIsUnavailable(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvals := testApprovals(db)
+	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
+	r := gin.New()
+	r.POST("/approvals/:id/approve", s.approve)
+	r.POST("/approvals/:id/answer", s.answer)
+	rec, _, _ := approvals.Create(context.Background(), approval.Request{TaskID: "t1", Provider: "claude", Action: "Bash",
+		ToolInput: map[string]any{"command": "ls"}})
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.Close()
+	for _, path := range []string{"/approvals/" + rec.ID + "/approve", "/approvals/" + rec.ID + "/answer"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"task_id":"t1","answers":{"q":"a"}}`)))
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "try again") ||
+			strings.Contains(w.Body.String(), "closed") {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+}
