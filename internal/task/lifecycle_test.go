@@ -133,7 +133,7 @@ func TestLaunchFailureKeepsTheWorktree(t *testing.T) {
 		got.WorktreePath != filepath.Join(repo+"-worktrees", "launchfail-1") || got.Branch != "agent/launchfa" || got.WorkingDir != got.WorktreePath {
 		t.Fatalf("after the failed launch %+v", got)
 	}
-	if c := fakeWorktreesOf(m).created; !slices.Equal(c, []string{"launchfail-1"}) {
+	if c := fakeWorkspaceOf(m).created; !slices.Equal(c, []string{"launchfail-1"}) {
 		t.Fatalf("worktrees created %v", c)
 	}
 	for _, s := range worldOf(m).sessions {
@@ -231,7 +231,7 @@ func TestResumeRecreatesTheWorktreeFirst(t *testing.T) {
 	if _, err := m.Resume(context.Background(), tk.ID, "tester"); err != nil {
 		t.Fatal(err)
 	}
-	if r := fakeWorktreesOf(m).restored; !slices.Equal(r, []string{gone}) {
+	if r := fakeWorkspaceOf(m).restored; !slices.Equal(r, []string{gone}) {
 		t.Fatalf("restored %v", r)
 	}
 	if got := worldOf(m).task(tk.ID); got.WorktreeRemovedAt != nil || got.Status != domain.StatusRunning {

@@ -91,7 +91,7 @@ func newGoldenServer(t *testing.T) goldenServer {
 		MaxConcurrent: 3, SessionPrefix: "golden", DefaultBaseRef: "main", DefaultIsolation: "worktree",
 		RepoIsolation: map[string]string{"app": "none"},
 	}, func(d *task.Deps) {
-		d.Runner, d.Worktrees, d.Approvals, d.Usage, d.Audit, d.Inbox, d.Events = tmux, ws, approvals, use, audit, inbox, bus
+		d.Runner, d.Workspace, d.Approvals, d.Usage, d.Audit, d.Inbox, d.Events = tmux, ws, approvals, use, audit, inbox, bus
 	})
 	commands := command.NewRegistry(sqlite.NewCommandHistoryRepo(db), bus, audit, domain.SystemClock)
 	command.RegisterBuiltins(commands, command.Deps{Tasks: tasks, Usage: use, Monitor: monitor, Workspace: ws})

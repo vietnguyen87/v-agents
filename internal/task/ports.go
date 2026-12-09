@@ -113,36 +113,58 @@ type SessionRunner interface {
 	AttachCommand(name string) string
 }
 
-// Worktrees is the workspace: registered repositories, the folder boundary, the git
-// facts a launch needs, and task worktrees.
-type Worktrees interface {
+// Workspace is everything task needs from the workspace module, split by what each use
+// case needs: Create resolves Repos and GitFacts, a launch picks StartPoints and makes
+// Worktrees, the diff and check views read GitFacts and Diffs.
+type Workspace interface {
+	Repos
+	GitFacts
+	StartPoints
+	Diffs
+	Worktrees
+}
+
+// Repos are the registered repositories and the folder boundary.
+type Repos interface {
 	FindRepository(ctx context.Context, idOrName string) (domain.Repository, error)
 	// CheckPath resolves p and refuses it outside the allowed folders.
 	CheckPath(p string) (string, error)
+}
 
+// GitFacts reads facts about a folder's git state; it changes nothing (see the workspace
+// methods of the same names). HeadOrEmptyTree, with Diffs.Fingerprint, tells whether a
+// recorded check is stale.
+type GitFacts interface {
 	IsGitRepo(dir string) bool
 	Toplevel(dir string) (string, error)
 	CurrentBranch(dir string) string
 	HeadCommit(dir string) (string, error)
 	EmptyTree(dir string) string
-	// StartRef, FetchRef, ResolveStart and RefUpdated resolve a worktree start point
-	// (see the workspace functions of the same names).
+	ObjectExists(dir, rev string) bool
+	BranchStart(dir, branch string) (string, error)
+	HeadOrEmptyTree(dir string) string
+}
+
+// StartPoints resolve where a new or restored worktree starts (see the workspace
+// functions of the same names).
+type StartPoints interface {
 	StartRef(repo, ref string) (resolve, remote, branch string, err error)
 	FetchRef(repo, remote, branch string) error
 	ResolveStart(repo, ref string) (string, error)
 	RefUpdated(repo, ref string) string
+}
 
-	// ObjectExists, BranchStart, Changes, FindChange and FilePatch read a task's diff;
-	// HeadOrEmptyTree and Fingerprint tell whether a recorded check is stale (see the
-	// workspace methods of the same names).
-	ObjectExists(dir, rev string) bool
-	BranchStart(dir, branch string) (string, error)
+// Diffs read a task's changes against its base; Fingerprint tells whether a recorded
+// check is stale (see the workspace methods of the same names).
+type Diffs interface {
 	Changes(dir, base string) (files []workspace.FileChange, truncated bool, err error)
 	FindChange(dir, base, path string) (workspace.FileChange, error)
 	FilePatch(dir, base string, f workspace.FileChange) (patch string, binary, truncated bool, err error)
-	HeadOrEmptyTree(dir string) string
 	Fingerprint(ctx context.Context, dir, head string) (string, error)
+}
 
+// Worktrees create, restore and remove task worktrees.
+type Worktrees interface {
 	CreateWorktree(repoPath, taskID, start string) (path, branch string, err error)
 	RestoreWorktree(repo, wtPath, branch, base string) error
 	CopyIncluded(repoPath, worktreePath string) (workspace.IncludeResult, error)
@@ -198,4 +220,5 @@ var (
 	_ Auditor   = (*security.Auditor)(nil)
 	_ Providers = (*agent.Registry)(nil)
 	_ Events    = (*event.Bus)(nil)
+	_ Workspace = (*workspace.Manager)(nil)
 )

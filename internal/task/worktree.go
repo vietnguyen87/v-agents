@@ -31,7 +31,7 @@ func warningDetail(lines []string) string {
 // prepareWorktree copies the main checkout's .worktreeinclude files into a new (or
 // recreated) worktree. Problems never stop the launch: they become one worktree.warning.
 func (lc *Lifecycle) prepareWorktree(ctx context.Context, t domain.Task) {
-	res, err := lc.d.Worktrees.CopyIncluded(t.RepoPath, t.WorktreePath)
+	res, err := lc.d.Workspace.CopyIncluded(t.RepoPath, t.WorktreePath)
 	lines := res.Lines()
 	if err != nil {
 		lines = append([]string{workspace.IncludeFile + " — " + err.Error()}, lines...)
@@ -54,7 +54,7 @@ func (lc *Lifecycle) prepareWorktree(ctx context.Context, t domain.Task) {
 // with a "base_ref_missing" warning; a missing ref the user chose fails the launch.
 // Callers hold lc.mu: the fetch is bounded by workspace's fetch timeout.
 func (lc *Lifecycle) startPoint(ctx context.Context, t domain.Task) (commit string, warning *event.Draft, err error) {
-	ws := lc.d.Worktrees
+	ws := lc.d.Workspace
 	ref, chosen := t.BaseRef, t.BaseRef != ""
 	if !chosen {
 		ref = lc.opt.DefaultBaseRef
@@ -188,7 +188,7 @@ func (lc *Lifecycle) WorktreePreview(ctx context.Context, id string) (workspace.
 	if !t.Status.Terminal() {
 		return workspace.Preview{}, fmt.Errorf("%w: the agent is still active", ErrInvalidState)
 	}
-	return lc.d.Worktrees.PreviewRemoval(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit)
+	return lc.d.Workspace.PreviewRemoval(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit)
 }
 
 // Archive hides a finished task from the default list and settles its worktree: removed
@@ -247,8 +247,8 @@ func (lc *Lifecycle) Archive(ctx context.Context, id, actor string, opt ArchiveO
 	if out.KeptReason != "" {
 		lc.warnKept(ctx, t, out, p)
 	}
-	t, _ = lc.Get(ctx, id)
-	return TaskResult{Task: t, Worktree: &out}, nil
+	t.Archived, t.WorktreeRemovedAt = true, removedAt
+	return TaskResult{Task: lc.reread(ctx, t), Worktree: &out}, nil
 }
 
 // RemoveWorktree removes the worktree a finished task kept, under the same rules as
@@ -287,10 +287,20 @@ func (lc *Lifecycle) RemoveWorktree(ctx context.Context, id, actor, lossHash str
 		if err := lc.d.Tasks.SetWorktreeRemovedAt(ctx, t.ID, &now); err != nil {
 			return TaskResult{Task: t}, err
 		}
+		t.WorktreeRemovedAt = &now
 	}
 	lc.d.Audit.Record(ctx, actor, "task.worktree_remove", t.ID, outcomeAudit(out, p))
-	t, _ = lc.Get(ctx, id)
-	return TaskResult{Task: t, Worktree: &out}, nil
+	return TaskResult{Task: lc.reread(ctx, t), Worktree: &out}, nil
+}
+
+// reread returns the stored task after a change that already committed. When the read
+// fails (Get logs it) it returns known, the caller's copy with the change applied, and
+// no error: reporting a failure would invite a retry of a change that is already done.
+func (lc *Lifecycle) reread(ctx context.Context, known domain.Task) domain.Task {
+	if t, err := lc.Get(ctx, known.ID); err == nil {
+		return t
+	}
+	return known
 }
 
 // settleWorktree decides and carries out what happens to the task's worktree, with one
@@ -306,7 +316,7 @@ func (lc *Lifecycle) settleWorktree(ctx context.Context, t domain.Task, archivin
 	if !confirmed {
 		hash = workspace.NoLossHash
 	}
-	res, p, err := lc.d.Worktrees.RemoveWorktree(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit, hash)
+	res, p, err := lc.d.Workspace.RemoveWorktree(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit, hash)
 	changed, blocked := errors.Is(err, workspace.ErrPreviewChanged), errors.Is(err, workspace.ErrRemovalBlocked)
 	switch {
 	case err == nil:
@@ -413,7 +423,7 @@ func (lc *Lifecycle) restoreWorktreeLocked(ctx context.Context, t *domain.Task) 
 	if _, err := os.Lstat(t.WorktreePath); !errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err := lc.d.Worktrees.RestoreWorktree(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit); err != nil {
+	if err := lc.d.Workspace.RestoreWorktree(t.RepoPath, t.WorktreePath, t.Branch, t.BaseCommit); err != nil {
 		return fmt.Errorf("could not recreate the worktree: %w", err)
 	}
 	// Saved at once: the worktree exists again whatever happens to the launch.

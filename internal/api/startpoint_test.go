@@ -52,7 +52,7 @@ func TestRepositoriesAndBranchFrom(t *testing.T) {
 	reg.Register(&mock.Provider{HostdPath: os.Args[0]})
 	tasks := testTasks(db, log, task.Options{
 		DefaultBaseRef: "origin/master", DefaultIsolation: "worktree", RepoIsolation: map[string]string{"web": "auto"}},
-		func(d *task.Deps) { d.Providers, d.Worktrees = reg, ws })
+		func(d *task.Deps) { d.Providers, d.Workspace = reg, ws })
 
 	s := &Server{d: Deps{Tasks: tasks, Workspace: ws}}
 	r := gin.New()

@@ -29,7 +29,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 
 | Package | Role (spec §8) |
 |---|---|
-| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, archive and worktree removal (`worktree.go`), monitor loop, restart recovery, hook handling, check result recording (`checks.go`) |
+| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, archive and worktree removal (`worktree.go`), monitor loop, restart recovery, hook handling, check result recording (`checks.go`). Reaches the workspace through one `Workspace` port composed of `Repos`, `GitFacts`, `StartPoints`, `Diffs` and `Worktrees` (`ports.go`) |
 | `check` | Check classifier: recognises test, build and lint commands in a shell line, and whether their exit status is the check's (`classify.go`) |
 | `session` | Session Manager: tmux wrapper (dedicated socket), in-pane launcher (`run-agent`) |
 | `agent` + `agent/claude`, `agent/codex`, `agent/mock`, `agent/clibin` | Agent Adapter Registry and adapters; capabilities are explicit. `agent/clibin` runs a CLI's `--version` for the claude and codex adapters' `Detect` |
@@ -38,7 +38,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 | `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser, confirmation tokens. Reaches storage and other modules through `command/ports.go` (`HistoryRepository`, `Events`, `Auditor`, narrow `Tasks`, `Usage`, `Host`, `Repositories`) |
 | `approval` | Permission Manager: risk classification (`risk.go`), requests, validation, expiry, in-memory waiters and delivery to waiting provider hooks. Storage through `approval.Repository` (`ports.go`; SQLite adapter `storage/sqlite/approval_repo.go`); time from `domain.Clock` |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
-| `notification` | Rules only: Inbox entries derived from important events (`inbox.go`), subscription rules (`subscriptions.go`), the alert loop (`alerts.go`) and message composition (`compose.go`). Delivery is behind `notification.Sender`: Web Push to subscribed phones (`notification/webpush/`, which also holds the VAPID key), Teams webhook as fallback (`notification/webhook/`) |
+| `notification` | Rules only: Inbox entries derived from important events (`inbox.go`), whether an Inbox item is still open and how it ended (`item_state.go`; `api` only loads the approvals, tasks and latest seqs it needs), subscription rules (`subscriptions.go`), the alert loop (`alerts.go`) and message composition (`compose.go`). Delivery is behind `notification.Sender`: Web Push to subscribed phones (`notification/webpush/`, which also holds the VAPID key), Teams webhook as fallback (`notification/webhook/`) |
 | `resource` | Resource Monitor: thresholds, alert cooldown, history retention. Reads the host through `resource.Sampler`, storage through `MetricRepository` (`ports.go`) |
 | `sysmetrics` | Host sampler: CPU, memory, disk and load via gopsutil; implements `resource.Sampler`. Also `HostInfo` (`ssh-keygen` fingerprints of the SSH host keys) for `api.HostInfo` |
 | `usage` | Usage Tracker: provider-reported tokens/cost only; storage through `usage.Repository` (`ports.go`) |

@@ -22,7 +22,7 @@ func newCheckManager(t *testing.T, provider string) (*Manager, *event.Bus, *recI
 	t.Helper()
 	m, bus, inbox := newHookManager(t)
 	m.d.Providers = newFakeProviders(&claude.Provider{}, &codex.Provider{})
-	m.d.Worktrees = realGit()
+	m.d.Workspace = realGit()
 	repo, base := repoWithCommit(t)
 	addHookTask(t, m, "c", domain.StatusRunning)
 	worldOf(m).editTask("c", func(tk *domain.Task) { tk.WorkingDir, tk.BaseCommit, tk.Provider = repo, base, provider })

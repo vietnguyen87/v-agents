@@ -83,7 +83,7 @@ func (lc *Lifecycle) Create(ctx context.Context, req CreateRequest, actor string
 	}
 	req.BranchFrom = strings.TrimSpace(req.BranchFrom)
 
-	ws := lc.d.Worktrees
+	ws := lc.d.Workspace
 	var repoID, repoName, repoPath, dir string
 	if req.RepositoryID != "" {
 		repo, err := ws.FindRepository(ctx, req.RepositoryID)
@@ -243,8 +243,12 @@ func (lc *Lifecycle) Start(ctx context.Context, id, actor string) (domain.Task, 
 	if ok, why := lc.d.Providers.Detect(prov); !ok {
 		return t, fmt.Errorf("provider %s is not available: %s", t.Provider, why)
 	}
+	active, err := lc.activeCount(ctx)
+	if err != nil {
+		return t, err
+	}
 	lc.d.Audit.Record(ctx, actor, "task.start", t.ID, "")
-	if lc.activeCount(ctx) >= int64(lc.opt.MaxConcurrent) {
+	if active >= int64(lc.opt.MaxConcurrent) {
 		err := lc.transitionLocked(ctx, &t, domain.StatusQueued, fmt.Sprintf("waiting for a free slot (max %d concurrent tasks)", lc.opt.MaxConcurrent), TransitionFacts{})
 		return t, err
 	}
@@ -276,7 +280,7 @@ func (lc *Lifecycle) launchLocked(ctx context.Context, t *domain.Task, resumeID 
 		return fail(err)
 	}
 	dir := t.WorkingDir
-	ws := lc.d.Worktrees
+	ws := lc.d.Workspace
 	if t.WorktreePath == "" && t.RepoPath != "" && lc.needsWorktree(ctx, *t) {
 		start, warning, err := lc.startPoint(ctx, *t)
 		if err != nil {
@@ -496,7 +500,11 @@ func (lc *Lifecycle) Resume(ctx context.Context, id, actor string) (domain.Task,
 	if ok, why := lc.d.Providers.Detect(prov); !ok {
 		return t, fmt.Errorf("provider %s is not available: %s", t.Provider, why)
 	}
-	if lc.activeCount(ctx) >= int64(lc.opt.MaxConcurrent) {
+	active, err := lc.activeCount(ctx)
+	if err != nil {
+		return t, err
+	}
+	if active >= int64(lc.opt.MaxConcurrent) {
 		return t, fmt.Errorf("all %d task slots are busy; try again when a task finishes", lc.opt.MaxConcurrent)
 	}
 	if old, err := lc.Session(ctx, t.SessionID); err == nil {
@@ -662,7 +670,8 @@ func (lc *Lifecycle) FindByPrefix(ctx context.Context, prefix string) (domain.Ta
 	}
 	ts, err := lc.d.Tasks.WithIDPrefix(ctx, prefix, 2)
 	if err != nil {
-		return domain.Task{}, err
+		lc.d.Log.Warn("task lookup by prefix failed", "prefix", prefix, "err", err)
+		return domain.Task{}, ErrUnavailable
 	}
 	switch len(ts) {
 	case 0:
@@ -689,8 +698,12 @@ func (lc *Lifecycle) ActiveSessionCount() int {
 	return n
 }
 
-// RunningTaskCount counts tasks occupying an execution slot.
-func (lc *Lifecycle) RunningTaskCount() int { return int(lc.activeCount(context.Background())) }
+// RunningTaskCount counts tasks occupying an execution slot, for display and keeping the
+// Mac awake; 0 when the count cannot be read (activeCount logs it).
+func (lc *Lifecycle) RunningTaskCount() int {
+	n, _ := lc.activeCount(context.Background())
+	return int(n)
+}
 
 // MaxConcurrent is the configured slot count.
 func (lc *Lifecycle) MaxConcurrent() int { return lc.opt.MaxConcurrent }

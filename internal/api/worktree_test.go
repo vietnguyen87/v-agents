@@ -50,7 +50,7 @@ func TestWorktreeEndpoints(t *testing.T) {
 	gitCmd(t, repo, "config", "core.excludesFile", excl)
 	wtRoot, _ := filepath.EvalSymlinks(t.TempDir())
 	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{repo, wtRoot}), gitexec.New(), wtRoot)
-	tasks := testTasks(db, log, task.Options{}, func(d *task.Deps) { d.Worktrees = ws })
+	tasks := testTasks(db, log, task.Options{}, func(d *task.Deps) { d.Workspace = ws })
 	now := time.Now().UTC()
 	add := func(id string, worktree bool) string {
 		tk := domain.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,

@@ -41,13 +41,14 @@ type world struct {
 	approvals map[string]domain.ApprovalRequest
 	audits    []auditEntry
 	fail      map[string]error // store call -> error it returns once
+	skip      map[string]int   // store call -> successful calls left before fail applies
 }
 
 type auditEntry struct{ Actor, Action, Target, Detail string }
 
 func newWorld() *world {
 	return &world{tasks: map[string]domain.Task{}, sessions: map[string]domain.AgentSession{},
-		approvals: map[string]domain.ApprovalRequest{}, fail: map[string]error{}}
+		approvals: map[string]domain.ApprovalRequest{}, fail: map[string]error{}, skip: map[string]int{}}
 }
 
 type txKey struct{}
@@ -67,6 +68,10 @@ func (w *world) call(ctx context.Context, op string, fn func() error) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.fail[op]; err != nil {
+		if w.skip[op] > 0 {
+			w.skip[op]--
+			return fn()
+		}
 		delete(w.fail, op)
 		return err
 	}
@@ -74,9 +79,12 @@ func (w *world) call(ctx context.Context, op string, fn func() error) error {
 }
 
 // failNext makes the next store call named op return err.
-func (w *world) failNext(op string, err error) {
+func (w *world) failNext(op string, err error) { w.failAfter(op, 0, err) }
+
+// failAfter lets n store calls named op succeed, then makes the next one return err.
+func (w *world) failAfter(op string, n int, err error) {
 	w.mu.Lock()
-	w.fail[op] = err
+	w.fail[op], w.skip[op] = err, n
 	w.mu.Unlock()
 }
 
@@ -734,65 +742,65 @@ func (f *fakeProviders) Detect(p agent.Provider) (bool, string) {
 	return true, "test"
 }
 
-// fakeWorktrees implements Worktrees for tasks outside git: every folder is allowed and
+// fakeWorkspace implements Workspace for tasks outside git: every folder is allowed and
 // none is a repository. Worktree calls are recorded and succeed.
-type fakeWorktrees struct {
+type fakeWorkspace struct {
 	mu       sync.Mutex
 	created  []string // task ids
 	restored []string // worktree paths
 }
 
-func (f *fakeWorktrees) FindRepository(_ context.Context, idOrName string) (domain.Repository, error) {
+func (f *fakeWorkspace) FindRepository(_ context.Context, idOrName string) (domain.Repository, error) {
 	return domain.Repository{}, fmt.Errorf("repository %q not found", idOrName)
 }
 
-func (f *fakeWorktrees) CheckPath(p string) (string, error) { return filepath.Abs(p) }
-func (f *fakeWorktrees) IsGitRepo(string) bool              { return false }
-func (f *fakeWorktrees) Toplevel(string) (string, error) {
+func (f *fakeWorkspace) CheckPath(p string) (string, error) { return filepath.Abs(p) }
+func (f *fakeWorkspace) IsGitRepo(string) bool              { return false }
+func (f *fakeWorkspace) Toplevel(string) (string, error) {
 	return "", errors.New("not a git repository")
 }
-func (f *fakeWorktrees) CurrentBranch(string) string       { return "" }
-func (f *fakeWorktrees) HeadCommit(string) (string, error) { return "", errors.New("no commit") }
-func (f *fakeWorktrees) EmptyTree(string) string           { return "" }
-func (f *fakeWorktrees) RefUpdated(string, string) string  { return "" }
-func (f *fakeWorktrees) FetchRef(string, string, string) error {
+func (f *fakeWorkspace) CurrentBranch(string) string       { return "" }
+func (f *fakeWorkspace) HeadCommit(string) (string, error) { return "", errors.New("no commit") }
+func (f *fakeWorkspace) EmptyTree(string) string           { return "" }
+func (f *fakeWorkspace) RefUpdated(string, string) string  { return "" }
+func (f *fakeWorkspace) FetchRef(string, string, string) error {
 	return nil
 }
 
-func (f *fakeWorktrees) StartRef(_, ref string) (string, string, string, error) {
+func (f *fakeWorkspace) StartRef(_, ref string) (string, string, string, error) {
 	return ref, "", "", nil
 }
-func (f *fakeWorktrees) ResolveStart(_, ref string) (string, error) { return ref, nil }
+func (f *fakeWorkspace) ResolveStart(_, ref string) (string, error) { return ref, nil }
 
-func (f *fakeWorktrees) CreateWorktree(repoPath, taskID, _ string) (string, string, error) {
+func (f *fakeWorkspace) CreateWorktree(repoPath, taskID, _ string) (string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.created = append(f.created, taskID)
 	return filepath.Join(repoPath+"-worktrees", taskID), "agent/" + taskID[:min(8, len(taskID))], nil
 }
 
-func (f *fakeWorktrees) RestoreWorktree(_, wtPath, _, _ string) error {
+func (f *fakeWorkspace) RestoreWorktree(_, wtPath, _, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.restored = append(f.restored, wtPath)
 	return nil
 }
 
-func (f *fakeWorktrees) ObjectExists(string, string) bool { return false }
-func (f *fakeWorktrees) BranchStart(string, string) (string, error) {
+func (f *fakeWorkspace) ObjectExists(string, string) bool { return false }
+func (f *fakeWorkspace) BranchStart(string, string) (string, error) {
 	return "", errors.New("not a git repository")
 }
-func (f *fakeWorktrees) Changes(string, string) ([]workspace.FileChange, bool, error) {
+func (f *fakeWorkspace) Changes(string, string) ([]workspace.FileChange, bool, error) {
 	return nil, false, errors.New("not a git repository")
 }
-func (f *fakeWorktrees) FindChange(string, string, string) (workspace.FileChange, error) {
+func (f *fakeWorkspace) FindChange(string, string, string) (workspace.FileChange, error) {
 	return workspace.FileChange{}, errors.New("not a git repository")
 }
-func (f *fakeWorktrees) FilePatch(string, string, workspace.FileChange) (string, bool, bool, error) {
+func (f *fakeWorkspace) FilePatch(string, string, workspace.FileChange) (string, bool, bool, error) {
 	return "", false, false, errors.New("not a git repository")
 }
-func (f *fakeWorktrees) HeadOrEmptyTree(string) string { return "" }
-func (f *fakeWorktrees) Fingerprint(context.Context, string, string) (string, error) {
+func (f *fakeWorkspace) HeadOrEmptyTree(string) string { return "" }
+func (f *fakeWorkspace) Fingerprint(context.Context, string, string) (string, error) {
 	return "", errors.New("not a git repository")
 }
 
@@ -802,15 +810,15 @@ func realGit() *workspace.Manager {
 	return workspace.NewManager(&memRepoStore{}, security.NewPathGuard([]string{os.TempDir()}), gitexec.New(), "")
 }
 
-func (f *fakeWorktrees) CopyIncluded(string, string) (workspace.IncludeResult, error) {
+func (f *fakeWorkspace) CopyIncluded(string, string) (workspace.IncludeResult, error) {
 	return workspace.IncludeResult{}, nil
 }
 
-func (f *fakeWorktrees) PreviewRemoval(string, string, string, string) (workspace.Preview, error) {
+func (f *fakeWorkspace) PreviewRemoval(string, string, string, string) (workspace.Preview, error) {
 	return workspace.Preview{}, nil
 }
 
-func (f *fakeWorktrees) RemoveWorktree(string, string, string, string, string) (workspace.RemoveResult, workspace.Preview, error) {
+func (f *fakeWorkspace) RemoveWorktree(string, string, string, string, string) (workspace.RemoveResult, workspace.Preview, error) {
 	return workspace.RemoveResult{}, workspace.Preview{}, nil
 }
 
@@ -876,7 +884,7 @@ func newTestManager(t *testing.T, edit ...func(*Deps, *Options)) *Manager {
 	tx := memTx{w}
 	d := Deps{
 		Tasks: memTasks{w}, Sessions: memSessions{w}, Checks: memChecks{w}, Tx: tx, Now: domain.SystemClock,
-		Runner: newFakeRunner(), Worktrees: &fakeWorktrees{},
+		Runner: newFakeRunner(), Workspace: &fakeWorkspace{},
 		Providers: newFakeProviders(&fakeProvider{id: "claude", resume: true}, &fakeProvider{id: "codex", resume: true}),
 		Approvals: approval.NewManager(memApprovals{w}, domain.SystemClock, time.Minute, log),
 		Events:    event.NewBus(memEvents{w}, tx, domain.SystemClock, log),
@@ -897,9 +905,9 @@ func busOf(m *Manager) *event.Bus               { return m.d.Events.(*event.Bus)
 func runnerOf(m *Manager) *fakeRunner           { return m.d.Runner.(*fakeRunner) }
 func approvalsOf(m *Manager) *approval.Manager  { return m.d.Approvals.(*approval.Manager) }
 func inboxOf(m *Manager) *recInbox              { return m.d.Inbox.(*recInbox) }
-func wsOf(m *Manager) *workspace.Manager        { return m.d.Worktrees.(*workspace.Manager) }
+func wsOf(m *Manager) *workspace.Manager        { return m.d.Workspace.(*workspace.Manager) }
 func providersOf(m *Manager) *fakeProviders     { return m.d.Providers.(*fakeProviders) }
-func fakeWorktreesOf(m *Manager) *fakeWorktrees { return m.d.Worktrees.(*fakeWorktrees) }
+func fakeWorkspaceOf(m *Manager) *fakeWorkspace { return m.d.Workspace.(*fakeWorkspace) }
 
 // putTask stores t as it is.
 func (w *world) putTask(t domain.Task) {

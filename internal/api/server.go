@@ -334,7 +334,7 @@ func fail(c *gin.Context, err error) {
 		code = http.StatusUnauthorized
 	case errors.Is(err, agent.ErrUnsupported):
 		code = http.StatusNotImplemented
-	case errors.Is(err, approval.ErrUnavailable):
+	case errors.Is(err, approval.ErrUnavailable), errors.Is(err, task.ErrUnavailable):
 		code = http.StatusServiceUnavailable
 	}
 	c.AbortWithStatusJSON(code, gin.H{"error": security.Redact(err.Error())})

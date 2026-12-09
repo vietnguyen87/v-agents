@@ -47,11 +47,11 @@ func (lc *Lifecycle) Diff(ctx context.Context, id string) (TaskDiff, error) {
 	if err != nil {
 		return TaskDiff{}, err
 	}
-	tg, err := diffTarget(lc.d.Worktrees, t)
+	tg, err := diffTarget(lc.d.Workspace, t)
 	if err != nil {
 		return TaskDiff{}, err
 	}
-	files, truncated, err := lc.d.Worktrees.Changes(tg.dir, tg.base)
+	files, truncated, err := lc.d.Workspace.Changes(tg.dir, tg.base)
 	if err != nil {
 		return TaskDiff{}, err
 	}
@@ -77,15 +77,15 @@ func (lc *Lifecycle) DiffFile(ctx context.Context, id, path string) (FileDiff, e
 	if err != nil {
 		return FileDiff{}, err
 	}
-	tg, err := diffTarget(lc.d.Worktrees, t)
+	tg, err := diffTarget(lc.d.Workspace, t)
 	if err != nil {
 		return FileDiff{}, err
 	}
-	f, err := lc.d.Worktrees.FindChange(tg.dir, tg.base, path)
+	f, err := lc.d.Workspace.FindChange(tg.dir, tg.base, path)
 	if err != nil {
 		return FileDiff{}, err
 	}
-	patch, binary, truncated, err := lc.d.Worktrees.FilePatch(tg.dir, tg.base, f)
+	patch, binary, truncated, err := lc.d.Workspace.FilePatch(tg.dir, tg.base, f)
 	return FileDiff{Path: f.Path, Patch: patch, Binary: binary, Truncated: truncated}, err
 }
 
@@ -94,7 +94,7 @@ type target struct{ dir, base, source, note string }
 // diffTarget resolves the work tree root and the base of a task's diff: the commit recorded
 // at the task's first launch, else (older worktree tasks) the commit its branch was created
 // at, else the current HEAD. A recorded base that no longer exists falls through, with a note.
-func diffTarget(ws Worktrees, t domain.Task) (target, error) {
+func diffTarget(ws GitFacts, t domain.Task) (target, error) {
 	if t.WorkingDir == "" {
 		return target{}, fmt.Errorf("%w: the task has no working directory", ErrInvalidState)
 	}
