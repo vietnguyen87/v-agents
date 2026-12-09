@@ -194,7 +194,7 @@ func (m *Manager) collectUsage(t storage.Task, s storage.AgentSession) {
 	if err != nil || u == nil {
 		return
 	}
-	if err := m.usage.Record(t.ID, t.Provider, s.ID, u); err == nil {
+	if err := m.usage.Record(context.Background(), t.ID, t.Provider, s.ID, u); err == nil {
 		m.bus.Publish(context.Background(), event.Draft{Type: event.UsageUpdated, Source: t.Provider, TaskID: t.ID, SessionID: s.ID,
 			Message: fmt.Sprintf("%s usage: %d in / %d out tokens", t.Title, u.InputTokens, u.OutputTokens)})
 	}

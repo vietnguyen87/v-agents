@@ -1,6 +1,7 @@
 package command
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,7 +30,7 @@ func RegisterBuiltins(r *Registry, d Deps) {
 	r.Register(Command{Name: "usage", Permission: PermRead, Description: "Show provider-reported agent usage and cost.",
 		Examples: []string{"how much did agents cost today?", "chi phí sử dụng hôm nay"},
 		Handler: func(c Context) (Result, error) {
-			totals, err := d.Usage.Summary(time.Time{})
+			totals, err := d.Usage.Summary(context.Background(), time.Time{})
 			if err != nil {
 				return Result{}, err
 			}

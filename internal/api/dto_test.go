@@ -84,7 +84,7 @@ func TestDTOJSONMatchesRows(t *testing.T) {
 		},
 		"usage": func() (any, any) {
 			r := filled[storage.AgentUsage]()
-			return r, usageRowsDTO([]storage.AgentUsage{r})[0]
+			return r, toAgentUsageDTO(domain.AgentUsage(r))
 		},
 		"metric": func() (any, any) {
 			r := filled[storage.HostMetric]()

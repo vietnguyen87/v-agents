@@ -37,10 +37,6 @@ func approvalRowDTO(a storage.ApprovalRequest) approvalDTO {
 
 func approvalRowsDTO(as []storage.ApprovalRequest) []approvalDTO { return mapAll(as, approvalRowDTO) }
 
-func usageRowsDTO(us []storage.AgentUsage) []agentUsageDTO {
-	return mapAll(us, func(u storage.AgentUsage) agentUsageDTO { return toAgentUsageDTO(domain.AgentUsage(u)) })
-}
-
 func hostMetricRowsDTO(ms []storage.HostMetric) []hostMetricDTO {
 	return mapAll(ms, func(m storage.HostMetric) hostMetricDTO { return toHostMetricDTO(domain.HostMetric(m)) })
 }

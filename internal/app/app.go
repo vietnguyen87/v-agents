@@ -95,7 +95,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	a.Inbox = notification.NewInbox(sqlite.NewNotificationRepo(db), a.Clock, log)
 	a.Bus.AddProjector(a.Inbox.Project)
 	a.Approvals = approval.NewManager(db, config.Seconds(cfg.Approvals.TimeoutSeconds))
-	a.Usage = usage.NewTracker(db)
+	a.Usage = usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock)
 	a.Tmux = &session.Tmux{Path: cfg.Tmux.Path, Socket: cfg.Tmux.SocketName, Width: cfg.Tmux.Width, Height: cfg.Tmux.Height, HistoryLimit: cfg.Tmux.HistoryLimit}
 
 	guard := security.NewPathGuard(cfg.Workspace.AllowedRepositoryPaths)

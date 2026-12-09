@@ -80,7 +80,7 @@ func newGoldenServer(t *testing.T) goldenServer {
 	bus := testBus(db, log)
 	inbox := testInbox(db, log)
 	approvals := approval.NewManager(db, time.Minute)
-	use := usage.NewTracker(db)
+	use := usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock)
 	audit := security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log)
 	tokens := security.NewTokenStore(sqlite.NewTokenRepo(db), domain.SystemClock, 5, time.Minute)
 	ws := workspace.NewManager(db, security.NewPathGuard([]string{"/golden/repos"}), "/golden/worktrees")

@@ -60,7 +60,6 @@ var allowlist = map[string][]string{
 		"github.com/shirou/gopsutil/v4/load", "github.com/shirou/gopsutil/v4/mem", "gorm.io/gorm"},
 	"internal/task": {"gorm.io/gorm", "gorm.io/gorm/clause", module + "internal/agent/hookclient",
 		module + "internal/session"},
-	"internal/usage":     {"gorm.io/gorm", "gorm.io/gorm/clause"},
 	"internal/workspace": {"gorm.io/gorm", "os/exec"},
 }
 

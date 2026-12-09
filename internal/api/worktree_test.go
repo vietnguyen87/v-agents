@@ -53,7 +53,7 @@ func TestWorktreeEndpoints(t *testing.T) {
 	wtRoot, _ := filepath.EvalSymlinks(t.TempDir())
 	ws := workspace.NewManager(db, security.NewPathGuard([]string{repo, wtRoot}), wtRoot)
 	tasks := task.NewManager(db, testBus(db, log), agent.NewRegistry(), nil, ws, approval.NewManager(db, time.Minute),
-		usage.NewTracker(db), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
+		usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
 	now := time.Now().UTC()
 	add := func(id string, worktree bool) string {
 		tk := storage.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,

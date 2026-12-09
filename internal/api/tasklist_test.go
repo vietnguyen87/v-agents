@@ -34,7 +34,7 @@ func TestListTasksIncludesLastReplies(t *testing.T) {
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tasks := task.NewManager(db, testBus(db, log), nil, nil, nil, approval.NewManager(db, time.Minute),
-		usage.NewTracker(db), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
+		usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
 	inbox := testInbox(db, log)
 	now := time.Now().UTC()
 	for id, st := range map[string]storage.TaskStatus{"run": storage.StatusRunning, "wait": storage.StatusWaitingForInput} {

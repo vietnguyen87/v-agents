@@ -68,7 +68,7 @@ func (s *Server) hostResources(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	totals, _ := s.d.Usage.Summary(time.Time{})
+	totals, _ := s.d.Usage.Summary(c.Request.Context(), time.Time{})
 	c.JSON(http.StatusOK, gin.H{"current": s.d.Monitor.Last(), "history": hostMetricRowsDTO(hist), "usage": totals})
 }
 
@@ -209,10 +209,10 @@ func (s *Server) getTask(c *gin.Context) {
 	}
 	notes, _ := s.d.Inbox.List(c.Request.Context(), notification.Filter{TaskID: t.ID, Limit: 50})
 	approvals, _ := s.d.Approvals.List("", t.ID, 50)
-	use, _ := s.d.Usage.ForTask(t.ID)
+	use, _ := s.d.Usage.ForTask(c.Request.Context(), t.ID)
 	events, _ := s.d.Bus.List(c.Request.Context(), event.Query{TaskID: t.ID, Limit: 200})
 	resp := gin.H{"task": taskRowDTO(t), "notifications": mapAll(notes, toNotificationDTO), "approvals": approvalRowsDTO(approvals),
-		"usage": usageRowsDTO(use), "events": mapAll(events, toEventDTO)}
+		"usage": mapAll(use, toAgentUsageDTO), "events": mapAll(events, toEventDTO)}
 	if t.SessionID != "" {
 		if live, err := s.d.Tasks.LiveSession(t.SessionID); err == nil {
 			resp["session"] = sessionStatusRowDTO(live)
@@ -609,7 +609,7 @@ func (s *Server) commandHistory(c *gin.Context) {
 }
 
 func (s *Server) usageSummary(c *gin.Context) {
-	totals, err := s.d.Usage.Summary(time.Time{})
+	totals, err := s.d.Usage.Summary(c.Request.Context(), time.Time{})
 	if err != nil {
 		fail(c, err)
 		return
