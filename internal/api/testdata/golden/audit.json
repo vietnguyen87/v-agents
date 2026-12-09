@@ -1,0 +1,23 @@
+{
+  "body": {
+    "audit": [
+      {
+        "action": "approval.approve",
+        "actor": "phone#0000c11e",
+        "created_at": "2026-01-02T03:12:05Z",
+        "detail": "Edit go.mod",
+        "id": 2,
+        "target": "appr-2"
+      },
+      {
+        "action": "task.create",
+        "actor": "phone#0000c11e",
+        "created_at": "2026-01-02T03:05:05Z",
+        "detail": "claude",
+        "id": 1,
+        "target": "task-wait"
+      }
+    ]
+  },
+  "status": 200
+}

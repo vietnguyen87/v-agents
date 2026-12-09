@@ -1,0 +1,20 @@
+{
+  "body": {
+    "alive": false,
+    "attach_command": "tmux -L golden attach -t golden-task-wait",
+    "attached_clients": 0,
+    "created_at": "2026-01-02T03:06:05Z",
+    "ended_at": null,
+    "exists": false,
+    "id": "sess-wait",
+    "log_path": "/golden/logs/sess-wait.log",
+    "provider": "claude",
+    "provider_session_id": "prov-wait",
+    "state": "active",
+    "task_id": "task-wait",
+    "tmux_session": "golden-task-wait",
+    "updated_at": "2026-01-02T03:16:05Z",
+    "working_dir": "/golden/worktrees/task-wait"
+  },
+  "status": 200
+}

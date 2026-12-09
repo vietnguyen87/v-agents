@@ -68,7 +68,7 @@ func TestServeForwardsAttentionEventsToWebhook(t *testing.T) {
 	go func() { done <- a.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	a.Bus.Publish(event.Event{Type: event.AgentCompleted, TaskID: "t1", Message: "ignored"})
+	a.Bus.Publish(context.Background(), event.Draft{Type: event.AgentCompleted, TaskID: "t1", Message: "ignored"})
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		mu.Lock()
 		for _, g := range got {

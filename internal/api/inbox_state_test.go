@@ -16,12 +16,9 @@ import (
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/notification"
-	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
 )
 
 // TestListNotificationsAttachesState checks that each Inbox item says whether it still needs
@@ -34,9 +31,8 @@ func TestListNotificationsAttachesState(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	approvals := approval.NewManager(db, time.Minute)
-	tasks := task.NewManager(db, event.NewBus(db, log), nil, nil, nil, approvals,
-		usage.NewTracker(db), security.NewAuditor(db, log), log, task.Options{})
+	approvals := testApprovals(db)
+	tasks := testTasks(db, log, task.Options{}, func(d *task.Deps) { d.Approvals = approvals })
 	now := time.Now().UTC()
 
 	for id, st := range map[string]storage.TaskStatus{
@@ -79,7 +75,7 @@ func TestListNotificationsAttachesState(t *testing.T) {
 			TaskID: n.task, ApprovalID: n.appr, Message: n.typ, Actions: "[]", CreatedAt: now})
 	}
 
-	s := &Server{d: Deps{Tasks: tasks, Approvals: approvals, Inbox: notification.NewInbox(db), Log: log}}
+	s := &Server{d: Deps{Tasks: tasks, Approvals: approvals, Inbox: testInbox(db, log), Log: log}}
 	r := gin.New()
 	r.GET("/notifications", s.listNotifications)
 	get := func(q string) map[int64]inboxItem {
@@ -153,9 +149,8 @@ func TestInboxCarriesOpenQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	approvals := approval.NewManager(db, time.Minute)
-	tasks := task.NewManager(db, event.NewBus(db, log), nil, nil, nil, approvals,
-		usage.NewTracker(db), security.NewAuditor(db, log), log, task.Options{})
+	approvals := testApprovals(db)
+	tasks := testTasks(db, log, task.Options{}, func(d *task.Deps) { d.Approvals = approvals })
 	now := time.Now().UTC()
 	db.Create(&storage.Task{ID: "q", Title: "q", Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
 		Status: storage.StatusWaitingForApproval, CreatedAt: now, UpdatedAt: now, LastActivityAt: now})
@@ -172,7 +167,7 @@ func TestInboxCarriesOpenQuestion(t *testing.T) {
 		db.Create(&storage.Notification{ID: appr, EventSeq: int64(i + 1), EventID: appr, Type: event.AgentPermission,
 			Severity: "warning", TaskID: "q", ApprovalID: appr, Message: "q", Actions: "[]", CreatedAt: now})
 	}
-	s := &Server{d: Deps{Tasks: tasks, Approvals: approvals, Inbox: notification.NewInbox(db), Log: log}}
+	s := &Server{d: Deps{Tasks: tasks, Approvals: approvals, Inbox: testInbox(db, log), Log: log}}
 	r := gin.New()
 	r.GET("/notifications", s.listNotifications)
 	w := httptest.NewRecorder()

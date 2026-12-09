@@ -12,7 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/notification/webpush"
 )
 
 // maxEndpointLen bounds a push endpoint; real ones are a few hundred bytes.
@@ -45,7 +45,7 @@ func bindPush(c *gin.Context, strict bool) (pushBody, bool) {
 		return req, false
 	}
 	if strict {
-		if err := notification.AllowedEndpoint(req.Endpoint); err != nil {
+		if err := webpush.AllowedEndpoint(req.Endpoint); err != nil {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return req, false
 		}
@@ -113,7 +113,7 @@ func (s *Server) pushStatus(c *gin.Context) {
 	if !ok {
 		return
 	}
-	row, found, err := s.d.PushSubs.Owned(tokenID(c), req.Endpoint)
+	row, found, err := s.d.PushSubs.Owned(c.Request.Context(), tokenID(c), req.Endpoint)
 	if err != nil {
 		fail(c, err)
 		return
@@ -151,11 +151,11 @@ func (s *Server) pushSubscribe(c *gin.Context) {
 			"code": "key_changed"})
 		return
 	}
-	if err := s.d.PushSubs.Upsert(tokenID(c), req.Endpoint, p256dh, auth, s.d.Push.KeyHash()); err != nil {
+	if err := s.d.PushSubs.Upsert(writeCtx(c), tokenID(c), req.Endpoint, p256dh, auth, s.d.Push.KeyHash()); err != nil {
 		fail(c, err)
 		return
 	}
-	s.d.Audit.Record(actor(c), "push.subscribe", pushHost(req.Endpoint), "")
+	s.d.Audit.Record(c.Request.Context(), actor(c), "push.subscribe", pushHost(req.Endpoint), "")
 	c.JSON(http.StatusOK, gin.H{"subscribed": true})
 }
 
@@ -165,13 +165,13 @@ func (s *Server) pushUnsubscribe(c *gin.Context) {
 	if !ok {
 		return
 	}
-	deleted, err := s.d.PushSubs.DeleteOwned(tokenID(c), req.Endpoint)
+	deleted, err := s.d.PushSubs.DeleteOwned(writeCtx(c), tokenID(c), req.Endpoint)
 	if err != nil {
 		fail(c, err)
 		return
 	}
 	if deleted {
-		s.d.Audit.Record(actor(c), "push.unsubscribe", pushHost(req.Endpoint), "")
+		s.d.Audit.Record(c.Request.Context(), actor(c), "push.unsubscribe", pushHost(req.Endpoint), "")
 	}
 	c.JSON(http.StatusOK, gin.H{"deleted": deleted})
 }
@@ -185,7 +185,7 @@ func (s *Server) pushTest(c *gin.Context) {
 	if !ok {
 		return
 	}
-	sub, found, err := s.d.PushSubs.OwnedSub(tokenID(c), req.Endpoint)
+	sub, found, err := s.d.PushSubs.OwnedSub(c.Request.Context(), tokenID(c), req.Endpoint)
 	if err != nil {
 		fail(c, err)
 		return
@@ -201,6 +201,6 @@ func (s *Server) pushTest(c *gin.Context) {
 	if err != nil {
 		detail, msg = err.Error(), err.Error()
 	}
-	s.d.Audit.Record(actor(c), "push.test", pushHost(req.Endpoint), detail)
+	s.d.Audit.Record(c.Request.Context(), actor(c), "push.test", pushHost(req.Endpoint), detail)
 	c.JSON(http.StatusOK, gin.H{"ok": err == nil, "error": msg})
 }

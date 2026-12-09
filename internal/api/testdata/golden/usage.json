@@ -1,0 +1,28 @@
+{
+  "body": {
+    "note": "Only provider-reported numbers are shown. Costs are not estimated when a provider does not report them.",
+    "providers": [
+      {
+        "cache_creation_tokens": 100,
+        "cache_read_tokens": 5000,
+        "cost_complete": true,
+        "input_tokens": 1200,
+        "output_tokens": 340,
+        "provider": "claude",
+        "reported_cost_usd": 0.42,
+        "tasks": 1
+      },
+      {
+        "cache_creation_tokens": 0,
+        "cache_read_tokens": 0,
+        "cost_complete": false,
+        "input_tokens": 800,
+        "output_tokens": 90,
+        "provider": "codex",
+        "reported_cost_usd": null,
+        "tasks": 1
+      }
+    ]
+  },
+  "status": 200
+}

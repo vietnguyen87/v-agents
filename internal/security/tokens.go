@@ -3,6 +3,7 @@
 package security
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -15,9 +16,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/domain"
 )
 
 // TokenPrefix marks client tokens so they are easy to recognise and redact.
@@ -63,7 +63,8 @@ func EqualHash(a, b string) bool {
 
 // TokenStore issues, verifies, rotates and revokes single-user client tokens.
 type TokenStore struct {
-	db *gorm.DB
+	repo TokenRepository
+	now  domain.Clock
 
 	mu       sync.Mutex
 	failures map[string]*failure
@@ -78,59 +79,55 @@ type failure struct {
 	until time.Time // locked until
 }
 
-func NewTokenStore(db *gorm.DB, maxFailedAttempts int, lockout time.Duration) *TokenStore {
-	return &TokenStore{db: db, failures: map[string]*failure{}, maxFail: maxFailedAttempts, lockout: lockout}
+func NewTokenStore(repo TokenRepository, now domain.Clock, maxFailedAttempts int, lockout time.Duration) *TokenStore {
+	return &TokenStore{repo: repo, now: now, failures: map[string]*failure{}, maxFail: maxFailedAttempts, lockout: lockout}
 }
 
 // Create issues a new token for a named client and returns the plaintext once.
-func (s *TokenStore) Create(name string) (storage.ClientToken, string, error) {
+func (s *TokenStore) Create(ctx context.Context, name string) (domain.ClientToken, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 64 {
-		return storage.ClientToken{}, "", errors.New("client name must be 1-64 characters")
+		return domain.ClientToken{}, "", errors.New("client name must be 1-64 characters")
 	}
 	secret := NewSecret(TokenPrefix)
-	rec := storage.ClientToken{ID: uuid.NewString(), Name: name, TokenHash: HashSecret(secret), CreatedAt: time.Now().UTC()}
-	if err := s.db.Create(&rec).Error; err != nil {
+	rec := domain.ClientToken{ID: uuid.NewString(), Name: name, TokenHash: HashSecret(secret), CreatedAt: s.now()}
+	if err := s.repo.Insert(ctx, rec); err != nil {
 		return rec, "", err
 	}
 	return rec, secret, nil
 }
 
-// Count returns the number of non-revoked tokens.
-func (s *TokenStore) Count() int64 {
-	var n int64
-	s.db.Model(&storage.ClientToken{}).Where("revoked_at IS NULL").Count(&n)
+// Count returns the number of non-revoked tokens, 0 when they cannot be counted.
+func (s *TokenStore) Count(ctx context.Context) int64 {
+	n, _ := s.repo.CountActive(ctx)
 	return n
 }
 
-func (s *TokenStore) List() ([]storage.ClientToken, error) {
-	var out []storage.ClientToken
-	return out, s.db.Order("created_at").Find(&out).Error
-}
+func (s *TokenStore) List(ctx context.Context) ([]domain.ClientToken, error) { return s.repo.List(ctx) }
 
 // Revoke disables a token immediately.
-func (s *TokenStore) Revoke(id string) error {
-	res := s.db.Model(&storage.ClientToken{}).Where("id = ? AND revoked_at IS NULL", id).Update("revoked_at", time.Now().UTC())
-	if res.Error != nil {
-		return res.Error
+func (s *TokenStore) Revoke(ctx context.Context, id string) error {
+	changed, err := s.repo.Revoke(ctx, id, s.now())
+	if err != nil {
+		return err
 	}
-	if res.RowsAffected == 0 {
+	if !changed {
 		return errors.New("token not found or already revoked")
 	}
 	return nil
 }
 
 // Rotate revokes a token and issues a replacement with the same name.
-func (s *TokenStore) Rotate(id string) (storage.ClientToken, string, error) {
-	var old storage.ClientToken
-	if err := s.db.First(&old, "id = ? AND revoked_at IS NULL", id).Error; err != nil {
+func (s *TokenStore) Rotate(ctx context.Context, id string) (domain.ClientToken, string, error) {
+	old, ok, err := s.repo.ActiveByID(ctx, id)
+	if err != nil || !ok {
 		return old, "", errors.New("token not found or already revoked")
 	}
-	rec, secret, err := s.Create(old.Name)
+	rec, secret, err := s.Create(ctx, old.Name)
 	if err != nil {
 		return rec, "", err
 	}
-	return rec, secret, s.Revoke(id)
+	return rec, secret, s.Revoke(ctx, id)
 }
 
 // Verify checks a presented token. A valid, unrevoked token is always accepted: callers
@@ -138,18 +135,25 @@ func (s *TokenStore) Rotate(id string) (storage.ClientToken, string, error) {
 // every local process, so locking out an address must never lock out the phone. remote
 // identifies the caller for counting bad tokens; while an address is locked out, its bad
 // tokens get ErrLockedOut (malformed ones without a database lookup).
-func (s *TokenStore) Verify(secret, remote string) (storage.ClientToken, error) {
+func (s *TokenStore) Verify(ctx context.Context, secret, remote string) (domain.ClientToken, error) {
 	wellFormed := strings.HasPrefix(secret, TokenPrefix) && len(secret) <= 128
 	if !wellFormed && s.lockedOut(remote) {
-		return storage.ClientToken{}, &AuthError{Err: ErrLockedOut}
+		return domain.ClientToken{}, &AuthError{Err: ErrLockedOut}
 	}
-	var rec storage.ClientToken
-	if !wellFormed || s.db.First(&rec, "token_hash = ? AND revoked_at IS NULL", HashSecret(secret)).Error != nil {
-		return storage.ClientToken{}, s.fail(remote)
+	if !wellFormed {
+		return domain.ClientToken{}, s.fail(remote)
 	}
-	now := time.Now().UTC()
+	// The lookup ignores the caller's cancellation: a client that goes away mid-request
+	// (the phone app navigating or going to the background) must not turn its valid token
+	// into a counted, audited failure. Other storage errors still count, as before.
+	ctx = context.WithoutCancel(ctx)
+	rec, ok, err := s.repo.ActiveByHash(ctx, HashSecret(secret))
+	if err != nil || !ok {
+		return domain.ClientToken{}, s.fail(remote)
+	}
+	now := s.now()
 	if rec.LastUsedAt == nil || now.Sub(*rec.LastUsedAt) > time.Minute {
-		s.db.Model(&rec).Update("last_used_at", now)
+		_ = s.repo.TouchLastUsed(ctx, rec.ID, now) // best effort: the token is valid either way
 	}
 	return rec, nil
 }
@@ -158,14 +162,14 @@ func (s *TokenStore) lockedOut(remote string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f := s.failures[remote]
-	return f != nil && time.Now().Before(f.until)
+	return f != nil && s.now().Before(f.until)
 }
 
 // fail counts a bad token and says whether it is worth an audit row.
 func (s *TokenStore) fail(remote string) *AuthError {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now()
+	now := s.now()
 	f := s.failures[remote]
 	if f == nil {
 		f = &failure{}

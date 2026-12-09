@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -9,11 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage/sqlite"
 )
@@ -26,8 +27,8 @@ func TestApprovalAPIRefusesCutInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approvals := approval.NewManager(db, time.Minute)
-	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(db, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
+	approvals := testApprovals(db)
+	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
 	r := gin.New()
 	r.GET("/approvals", s.listApprovals)
 	r.POST("/approvals/:id/approve", s.approve)
@@ -38,7 +39,7 @@ func TestApprovalAPIRefusesCutInput(t *testing.T) {
 		return w.Code, w.Body.String()
 	}
 
-	rec, _, _ := approvals.Create(approval.Request{TaskID: "t1", Provider: "claude", Action: "Bash",
+	rec, _, _ := approvals.Create(context.Background(), approval.Request{TaskID: "t1", Provider: "claude", Action: "Bash",
 		ToolInput: map[string]any{"command": strings.Repeat("x", 9000)}})
 	code, body := call(http.MethodGet, "/approvals", "")
 	var list struct {
@@ -65,8 +66,8 @@ func TestApprovalAPIAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approvals := approval.NewManager(db, time.Minute)
-	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(db, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
+	approvals := testApprovals(db)
+	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
 	r := gin.New()
 	r.POST("/approvals/:id/approve", s.approve)
 	r.POST("/approvals/:id/answer", s.answer)
@@ -75,7 +76,7 @@ func TestApprovalAPIAnswer(t *testing.T) {
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
 		return w.Code, w.Body.String()
 	}
-	rec, wait, _ := approvals.Create(approval.Request{TaskID: "t1", Provider: "claude", Action: approval.AskUserQuestion,
+	rec, wait, _ := approvals.Create(context.Background(), approval.Request{TaskID: "t1", Provider: "claude", Action: approval.AskUserQuestion,
 		ToolInput: map[string]any{"questions": []any{map[string]any{"question": "Which?", "options": []any{map[string]any{"label": "A"}}}}}})
 	if code, body := call("/approvals/"+rec.ID+"/approve", `{"task_id":"t1"}`); code != http.StatusConflict ||
 		!strings.Contains(body, "choose an answer") {
@@ -96,5 +97,35 @@ func TestApprovalAPIAnswer(t *testing.T) {
 	}
 	if code, _ := call("/approvals/"+rec.ID+"/answer", `{"task_id":"t1","answers":{"Which?":"A"}}`); code != http.StatusConflict {
 		t.Fatalf("second answer: %d, want 409", code)
+	}
+}
+
+// When the database fails during a decision the phone gets 503 with a "try again"
+// message, not 404 (the request exists) and not the database's own error text.
+func TestApprovalAPIStoreFailureIsUnavailable(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvals := testApprovals(db)
+	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
+	r := gin.New()
+	r.POST("/approvals/:id/approve", s.approve)
+	r.POST("/approvals/:id/answer", s.answer)
+	rec, _, _ := approvals.Create(context.Background(), approval.Request{TaskID: "t1", Provider: "claude", Action: "Bash",
+		ToolInput: map[string]any{"command": "ls"}})
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.Close()
+	for _, path := range []string{"/approvals/" + rec.ID + "/approve", "/approvals/" + rec.ID + "/answer"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"task_id":"t1","answers":{"q":"a"}}`)))
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "try again") ||
+			strings.Contains(w.Body.String(), "closed") {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
 	}
 }

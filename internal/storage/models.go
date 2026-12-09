@@ -1,32 +1,28 @@
-// Package storage defines the persisted records shared by the domain modules.
-// The schema itself lives in the migrations package; these structs map onto it.
+// Package storage defines the persisted rows. The schema itself lives in the migrations
+// package; these structs map onto it. Each row has the same fields, in the same order, as
+// its domain type, so domain.Task(row) converts it.
 package storage
 
-import "time"
+import (
+	"time"
 
-// TaskStatus is a task lifecycle state. The task manager owns all transitions.
-type TaskStatus string
-
-const (
-	StatusCreated            TaskStatus = "CREATED"
-	StatusQueued             TaskStatus = "QUEUED"
-	StatusRunning            TaskStatus = "RUNNING"
-	StatusWaitingForInput    TaskStatus = "WAITING_FOR_INPUT"
-	StatusWaitingForApproval TaskStatus = "WAITING_FOR_APPROVAL"
-	StatusCompleted          TaskStatus = "COMPLETED"
-	StatusFailed             TaskStatus = "FAILED"
-	StatusCancelled          TaskStatus = "CANCELLED"
+	"personal-ai-workspace/internal/domain"
 )
 
-// Terminal reports whether no agent process is expected to be running.
-func (s TaskStatus) Terminal() bool {
-	return s == StatusCompleted || s == StatusFailed || s == StatusCancelled
-}
+// Status types are the domain's; these aliases keep existing callers compiling until the
+// modules use package domain directly.
+type TaskStatus = domain.TaskStatus
 
-// Active reports whether the task currently occupies an execution slot.
-func (s TaskStatus) Active() bool {
-	return s == StatusRunning || s == StatusWaitingForInput || s == StatusWaitingForApproval
-}
+const (
+	StatusCreated            = domain.StatusCreated
+	StatusQueued             = domain.StatusQueued
+	StatusRunning            = domain.StatusRunning
+	StatusWaitingForInput    = domain.StatusWaitingForInput
+	StatusWaitingForApproval = domain.StatusWaitingForApproval
+	StatusCompleted          = domain.StatusCompleted
+	StatusFailed             = domain.StatusFailed
+	StatusCancelled          = domain.StatusCancelled
+)
 
 type ClientToken struct {
 	ID         string     `gorm:"primaryKey" json:"id"`
@@ -76,15 +72,13 @@ type Task struct {
 	LastActivityAt    time.Time  `json:"last_activity_at"`
 }
 
-// SessionState is the runtime state of a managed terminal session, independent of
-// whether any client is attached to it.
-type SessionState string
+type SessionState = domain.SessionState
 
 const (
-	SessionActive SessionState = "active" // tmux session exists and the agent pane is alive
-	SessionExited SessionState = "exited" // tmux session kept, agent process finished
-	SessionEnded  SessionState = "ended"  // tmux session removed
-	SessionLost   SessionState = "lost"   // expected session not found during reconciliation
+	SessionActive = domain.SessionActive
+	SessionExited = domain.SessionExited
+	SessionEnded  = domain.SessionEnded
+	SessionLost   = domain.SessionLost
 )
 
 type AgentSession struct {
@@ -132,18 +126,15 @@ type Notification struct {
 	CreatedAt  time.Time  `json:"created_at"`
 }
 
-// ApprovalStatus values. Only "pending" requests accept a decision.
-type ApprovalStatus string
+type ApprovalStatus = domain.ApprovalStatus
 
 const (
-	ApprovalPending   ApprovalStatus = "pending"
-	ApprovalApproved  ApprovalStatus = "approved"
-	ApprovalRejected  ApprovalStatus = "rejected"
-	ApprovalExpired   ApprovalStatus = "expired"
-	ApprovalCancelled ApprovalStatus = "cancelled"
-	// ApprovalAnswered: an agent question answered from the phone, or any request the user
-	// answered in the agent's own terminal prompt before the phone did.
-	ApprovalAnswered ApprovalStatus = "answered"
+	ApprovalPending   = domain.ApprovalPending
+	ApprovalApproved  = domain.ApprovalApproved
+	ApprovalRejected  = domain.ApprovalRejected
+	ApprovalExpired   = domain.ApprovalExpired
+	ApprovalCancelled = domain.ApprovalCancelled
+	ApprovalAnswered  = domain.ApprovalAnswered
 )
 
 type ApprovalRequest struct {
@@ -262,8 +253,26 @@ type CheckRun struct {
 
 // Check run results.
 const (
-	CheckPass        = "pass"
-	CheckFail        = "fail"
-	CheckUnknown     = "unknown"
-	CheckInterrupted = "interrupted"
+	CheckPass        = domain.CheckPass
+	CheckFail        = domain.CheckFail
+	CheckUnknown     = domain.CheckUnknown
+	CheckInterrupted = domain.CheckInterrupted
+)
+
+// Each row converts to its domain type: the build breaks when their fields drift apart.
+var (
+	_ = domain.ClientToken(ClientToken{})
+	_ = domain.Repository(Repository{})
+	_ = domain.Task(Task{})
+	_ = domain.AgentSession(AgentSession{})
+	_ = domain.Event(Event{})
+	_ = domain.Notification(Notification{})
+	_ = domain.ApprovalRequest(ApprovalRequest{})
+	_ = domain.CommandHistory(CommandHistory{})
+	_ = domain.HostMetric(HostMetric{})
+	_ = domain.AgentUsage(AgentUsage{})
+	_ = domain.PushSubscription(PushSubscription{})
+	_ = domain.ApplicationSetting(ApplicationSetting{})
+	_ = domain.AuditLog(AuditLog{})
+	_ = domain.CheckRun(CheckRun{})
 )

@@ -6,20 +6,33 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"personal-ai-workspace/internal/terminal"
 	"strings"
 	"testing"
 	"time"
 )
 
 // newTestTmux starts an isolated tmux server (own -L socket) with one session
-// running a long sleep, and kills the server when the test ends.
+// running a long sleep, and kills the server when the test ends. Each test gets its
+// own socket: a server killed by the previous test may still be exiting, and a new
+// client on its socket then fails with "server exited unexpectedly" (seen on Linux CI).
 func newTestTmux(t *testing.T) (*Tmux, string) {
 	t.Helper()
-	tm := &Tmux{Path: "tmux", Socket: fmt.Sprintf("pa-test-%d", os.Getpid()), Width: 120, Height: 40, HistoryLimit: 1000}
+	socket := fmt.Sprintf("pa-test-%d-%s", os.Getpid(), strings.ReplaceAll(t.Name(), "/", "-"))
+	tm := &Tmux{Path: "tmux", Socket: socket, Width: 120, Height: 40, HistoryLimit: 1000}
 	if ok, _ := tm.Available(); !ok {
 		t.Skip("tmux not installed")
 	}
-	t.Cleanup(func() { _, _ = tm.run("kill-server") })
+	t.Cleanup(func() {
+		_, _ = tm.run("kill-server")
+		// kill-server leaves the socket file behind ($TMUX_TMPDIR or /tmp, then tmux-<uid>).
+		dir := os.Getenv("TMUX_TMPDIR")
+		if dir == "" {
+			dir = "/tmp"
+		}
+		_ = os.Remove(filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), socket))
+	})
 	const name = "resize-test"
 	if err := tm.Start(name, t.TempDir(), []string{"sleep", "600"}); err != nil {
 		t.Fatalf("start session: %v", err)
@@ -92,7 +105,31 @@ func TestResizeRefusedWhileClientAttached(t *testing.T) {
 
 func TestResizeMissingSession(t *testing.T) {
 	tm, _ := newTestTmux(t)
-	if err := tm.Resize("no-such-session", 60, 20); !errors.Is(err, ErrNoSession) {
-		t.Fatalf("resize error = %v, want ErrNoSession", err)
+	if err := tm.Resize("no-such-session", 60, 20); !errors.Is(err, terminal.ErrNoSession) {
+		t.Fatalf("resize error = %v, want terminal.ErrNoSession", err)
+	}
+}
+
+// A screen captured with colours and passed through the cleaner keeps its rows,
+// blank ones included, which is what a closed session's saved screen relies on.
+func TestCapturedScreenSurvivesCleaning(t *testing.T) {
+	tm, _ := newTestTmux(t)
+	const name = "snapshot-test"
+	if err := tm.Start(name, t.TempDir(), []string{"sh", "-c", `printf '\033[31mred\033[0m\n\nthird row\n'; sleep 600`}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	var screen string
+	for i := 0; i < 50 && !strings.Contains(screen, "third row"); i++ {
+		time.Sleep(50 * time.Millisecond)
+		screen, _ = tm.Capture(name, 100, true)
+	}
+	if !strings.Contains(screen, "\x1b[31m") {
+		t.Fatalf("capture lost colours: %q", screen)
+	}
+	if got := terminal.CleanTerminalLog(screen, false); !strings.HasPrefix(got, "red\n\nthird row\n") {
+		t.Fatalf("plain: %q", got)
+	}
+	if got := terminal.CleanTerminalLog(screen, true); !strings.Contains(got, "\x1b[31mred") {
+		t.Fatalf("ansi: %q", got)
 	}
 }

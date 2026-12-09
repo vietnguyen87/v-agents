@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,7 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"personal-ai-workspace/internal/config"
-	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
@@ -33,9 +34,9 @@ func authRouter(t *testing.T) (http.Handler, *security.TokenStore, func() []stor
 	cfg.Server.AllowedOrigins = []string{"https://dev.example:8443"}
 	cfg.Notifications.AppURL = "https://v-agents.tail1.ts.net"
 	cfg.Events.HeartbeatIntervalSeconds = 30
-	tokens := security.NewTokenStore(db, 10, time.Minute)
-	audit := security.NewAuditor(db, log)
-	h := NewRouter(Deps{Config: cfg, Log: log, Tokens: tokens, Audit: audit, Bus: event.NewBus(db, log),
+	tokens := security.NewTokenStore(sqlite.NewTokenRepo(db), domain.SystemClock, 10, time.Minute)
+	audit := security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log)
+	h := NewRouter(Deps{Config: cfg, Log: log, Tokens: tokens, Audit: audit, Bus: testBus(db, log),
 		WebFS: fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}})
 	rows := func() []storage.AuditLog {
 		var out []storage.AuditLog
@@ -49,7 +50,7 @@ func authRouter(t *testing.T) (http.Handler, *security.TokenStore, func() []stor
 // that rebinds its own DNS name to 127.0.0.1 cannot use the browser to reach hostd.
 func TestHostAllowList(t *testing.T) {
 	h, tokens, _ := authRouter(t)
-	_, secret, _ := tokens.Create("phone")
+	_, secret, _ := tokens.Create(context.Background(), "phone")
 	cases := []struct {
 		host string
 		want bool
@@ -87,7 +88,7 @@ func TestHostAllowList(t *testing.T) {
 // token (HTTP and WebSocket); bad tokens get 429 while locked; audit rows stay bounded.
 func TestLockoutKeepsValidTokensWorking(t *testing.T) {
 	h, tokens, rows := authRouter(t)
-	_, secret, _ := tokens.Create("phone")
+	_, secret, _ := tokens.Create(context.Background(), "phone")
 	get := func(token string) int {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/check", nil)
 		req.Host = "127.0.0.1:8090"

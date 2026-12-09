@@ -5,6 +5,7 @@
 package command
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,11 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"gorm.io/gorm"
-
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/storage"
 )
 
 // Param is one typed parameter of a command.
@@ -72,14 +71,14 @@ func (c Context) T(en, vi string) string {
 
 // Command is a registered tool: schema, permission, description and handler.
 type Command struct {
-	Name        string                        `json:"name"`
-	Description string                        `json:"description"`
-	Permission  string                        `json:"permission"`
-	Params      []Param                       `json:"params"`
-	Examples    []string                      `json:"examples"`
-	Handler     func(Context) (Result, error) `json:"-"`
+	Name        string                                         `json:"name"`
+	Description string                                         `json:"description"`
+	Permission  string                                         `json:"permission"`
+	Params      []Param                                        `json:"params"`
+	Examples    []string                                       `json:"examples"`
+	Handler     func(context.Context, Context) (Result, error) `json:"-"`
 	// Preview describes a write action before confirmation.
-	Preview func(Context) (string, error) `json:"-"`
+	Preview func(context.Context, Context) (string, error) `json:"-"`
 }
 
 var paramPatterns = map[string]*regexp.Regexp{
@@ -93,11 +92,15 @@ var (
 	ErrConfirmation   = errors.New("confirmation token is invalid, expired or does not match this command")
 )
 
+// confirmTTL is how long a confirmation token stays valid.
+const confirmTTL = 2 * time.Minute
+
 // Registry holds commands and pending confirmations.
 type Registry struct {
-	db    *gorm.DB
-	bus   *event.Bus
-	audit *security.Auditor
+	history HistoryRepository
+	events  Events
+	audit   Auditor
+	now     domain.Clock
 
 	mu       sync.Mutex
 	commands map[string]Command
@@ -109,8 +112,10 @@ type pendingConfirm struct {
 	expires time.Time
 }
 
-func NewRegistry(db *gorm.DB, bus *event.Bus, audit *security.Auditor) *Registry {
-	return &Registry{db: db, bus: bus, audit: audit, commands: map[string]Command{}, pending: map[string]pendingConfirm{}}
+// NewRegistry returns an empty registry. events and audit may be nil.
+func NewRegistry(history HistoryRepository, events Events, audit Auditor, now domain.Clock) *Registry {
+	return &Registry{history: history, events: events, audit: audit, now: now, commands: map[string]Command{},
+		pending: map[string]pendingConfirm{}}
 }
 
 func (r *Registry) Register(c Command) {
@@ -169,76 +174,82 @@ type ExecuteRequest struct {
 
 // Execute validates and runs a command. Write commands first return a
 // confirmation request; the client repeats the call with the token to proceed.
-func (r *Registry) Execute(req ExecuteRequest, actor string) (Result, error) {
+// History, audit and events record what already happened, so they are written even
+// when ctx is cancelled after the handler ran.
+func (r *Registry) Execute(ctx context.Context, req ExecuteRequest, actor string) (Result, error) {
+	rec := context.WithoutCancel(ctx)
 	if req.Args == nil {
 		req.Args = map[string]string{}
 	}
 	c, err := r.Validate(req.Command, req.Args)
 	if err != nil {
-		r.history(req, "rejected", err.Error())
+		r.record(rec, req, "rejected", err.Error())
 		return Result{}, err
 	}
-	ctx := Context{Args: req.Args, Language: req.Language, Actor: actor}
+	cc := Context{Args: req.Args, Language: req.Language, Actor: actor}
 	if c.Permission == PermWrite {
 		digest := digestOf(req.Command, req.Args)
 		if req.ConfirmToken == "" {
 			summary := c.Description
 			if c.Preview != nil {
-				s, err := c.Preview(ctx)
+				s, err := c.Preview(ctx, cc)
 				if err != nil {
-					r.history(req, "rejected", err.Error())
+					r.record(rec, req, "rejected", err.Error())
 					return Result{}, err
 				}
 				summary = s
 			}
 			token := security.NewSecret("cfm_")
 			r.mu.Lock()
-			r.pending[token] = pendingConfirm{digest: digest, expires: time.Now().Add(2 * time.Minute)}
+			r.pending[token] = pendingConfirm{digest: digest, expires: r.now().Add(confirmTTL)}
 			r.mu.Unlock()
-			r.history(req, "awaiting_confirmation", summary)
+			r.record(rec, req, "awaiting_confirmation", summary)
 			return Result{Command: c.Name, Args: req.Args, NeedsConfirmation: true, ConfirmToken: token,
-				Text: summary + "\n" + ctx.T("Confirm to proceed.", "Xác nhận để thực hiện.")}, nil
+				Text: summary + "\n" + cc.T("Confirm to proceed.", "Xác nhận để thực hiện.")}, nil
 		}
 		r.mu.Lock()
 		p, ok := r.pending[req.ConfirmToken]
 		delete(r.pending, req.ConfirmToken) // single use
 		r.mu.Unlock()
-		if !ok || p.digest != digest || time.Now().After(p.expires) {
-			r.history(req, "rejected", ErrConfirmation.Error())
+		if !ok || p.digest != digest || r.now().After(p.expires) {
+			r.record(rec, req, "rejected", ErrConfirmation.Error())
 			return Result{}, ErrConfirmation
 		}
 	}
-	res, err := c.Handler(ctx)
+	res, err := c.Handler(ctx, cc)
 	if err != nil {
-		r.history(req, "failed", err.Error())
+		r.record(rec, req, "failed", err.Error())
 		return Result{}, err
 	}
 	res.Command, res.Args = c.Name, req.Args
-	r.history(req, "ok", res.Text)
-	r.audit.Record(actor, "command."+c.Name, fmt.Sprint(req.Args), c.Permission)
-	if c.Name == "doctor" {
-		r.bus.Publish(event.Event{Type: event.ToolCompleted, Source: "command:" + c.Name, Message: firstLine(res.Text),
+	r.record(rec, req, "ok", res.Text)
+	if r.audit != nil {
+		r.audit.Record(rec, actor, "command."+c.Name, fmt.Sprint(req.Args), c.Permission)
+	}
+	if c.Name == "doctor" && r.events != nil {
+		r.events.Publish(rec, event.Draft{Type: event.ToolCompleted, Source: "command:" + c.Name, Message: firstLine(res.Text),
 			Payload: map[string]any{"command": c.Name, "args": req.Args}})
 	}
 	return res, nil
 }
 
-func (r *Registry) history(req ExecuteRequest, status, result string) {
+// record stores one history entry with secrets redacted and the result cut to 4000
+// bytes. A failed write never fails the command.
+func (r *Registry) record(ctx context.Context, req ExecuteRequest, status, result string) {
 	args, _ := json.Marshal(req.Args)
 	if len(result) > 4000 {
 		result = result[:4000]
 	}
-	r.db.Create(&storage.CommandHistory{Input: security.Redact(req.Input), Command: req.Command, Args: string(args),
-		Status: status, Result: security.Redact(result), CreatedAt: time.Now().UTC()})
+	_ = r.history.Insert(ctx, domain.CommandHistory{Input: security.Redact(req.Input), Command: req.Command, Args: string(args),
+		Status: status, Result: security.Redact(result), CreatedAt: r.now()})
 }
 
 // History returns recent command history, newest first.
-func (r *Registry) History(limit int) ([]storage.CommandHistory, error) {
+func (r *Registry) History(ctx context.Context, limit int) ([]domain.CommandHistory, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	var out []storage.CommandHistory
-	return out, r.db.Order("id DESC").Limit(limit).Find(&out).Error
+	return r.history.Recent(ctx, limit)
 }
 
 func digestOf(name string, args map[string]string) string {

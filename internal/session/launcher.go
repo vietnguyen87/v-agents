@@ -9,27 +9,9 @@ import (
 	"os/exec"
 	"os/signal"
 	"syscall"
+
+	"personal-ai-workspace/internal/terminal"
 )
-
-// LaunchSpec is written (mode 0600) by the daemon and read once by `hostd run-agent`
-// inside the tmux pane. Passing argv through a file avoids any shell quoting of
-// prompts or paths.
-type LaunchSpec struct {
-	Argv     []string          `json:"argv"`
-	Env      map[string]string `json:"env"`
-	Dir      string            `json:"dir"`
-	Headless bool              `json:"headless"`
-	LogPath  string            `json:"log_path"` // headless stdout copy (clean JSON lines)
-}
-
-// WriteSpec stores a spec privately.
-func WriteSpec(path string, s LaunchSpec) error {
-	raw, err := json.Marshal(s)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, raw, 0o600)
-}
 
 // RunSpec is the body of `hostd run-agent`: it reads and deletes the spec, runs the
 // agent attached to this terminal and returns the agent's exit code.
@@ -40,7 +22,7 @@ func RunSpec(path string) int {
 		return 127
 	}
 	_ = os.Remove(path) // the spec holds the hook token; keep it only in process memory
-	var s LaunchSpec
+	var s terminal.LaunchSpec
 	if err := json.Unmarshal(raw, &s); err != nil || len(s.Argv) == 0 {
 		fmt.Fprintln(os.Stderr, "run-agent: invalid launch spec")
 		return 127

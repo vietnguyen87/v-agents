@@ -13,13 +13,9 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
 )
 
 func TestTaskChecksEndpoint(t *testing.T) {
@@ -29,8 +25,7 @@ func TestTaskChecksEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	tasks := task.NewManager(db, event.NewBus(db, log), agent.NewRegistry(), nil, nil, approval.NewManager(db, time.Minute),
-		usage.NewTracker(db), security.NewAuditor(db, log), log, task.Options{})
+	tasks := testTasks(db, log, task.Options{})
 	now := time.Now().UTC()
 	db.Create(&storage.Task{ID: "t1", Title: "t1", Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
 		WorkingDir: filepath.Join(t.TempDir(), "gone"), SessionID: "s1", Status: storage.StatusCompleted,

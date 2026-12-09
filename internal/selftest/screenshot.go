@@ -1,6 +1,7 @@
 package selftest
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"os"
@@ -40,7 +41,7 @@ func Screenshot(path, exe, version string, web fs.FS) error {
 			return err
 		}
 	}
-	sb.App.Monitor.Sample()
+	sb.App.Monitor.Sample(context.Background())
 	img := snapshot.Render(collect(sb, "Sandbox run with the built-in mock agent (no AI provider contacted)"))
 	if dir := filepath.Dir(path); dir != "" {
 		os.MkdirAll(dir, 0o755)
@@ -54,8 +55,8 @@ func collect(sb *Sandbox, footer string) snapshot.Data {
 	snap := a.Monitor.Last()
 	d := snapshot.Data{Profile: "This host · localhost", Connected: true, CPU: snap.CPUPercent, Mem: snap.MemPercent, Disk: snap.DiskPercent,
 		Running: a.Tasks.RunningTaskCount(), Max: a.Tasks.MaxConcurrent(), Sessions: a.Tasks.ActiveSessionCount(),
-		Unread: int(a.Inbox.UnreadCount()), Footer: footer}
-	tasks, _ := a.Tasks.List(task.ListFilter{Limit: 6})
+		Unread: int(a.Inbox.UnreadCount(context.Background())), Footer: footer}
+	tasks, _ := a.Tasks.List(context.Background(), task.ListFilter{Limit: 6})
 	for _, t := range tasks {
 		where := t.WorkingDir
 		if t.WorktreePath != "" {
@@ -71,7 +72,7 @@ func collect(sb *Sandbox, footer string) snapshot.Data {
 			Meta1: fmt.Sprintf("%s · %s · %s · #%s", t.Provider, t.Category, t.Mode, t.ID[:8]),
 			Meta2: where + branch + " · " + ago(t.LastActivityAt)})
 	}
-	notes, _ := a.Inbox.List(notification.Filter{Limit: 2})
+	notes, _ := a.Inbox.List(context.Background(), notification.Filter{Limit: 2})
 	for _, n := range notes {
 		d.Notes = append(d.Notes, snapshot.NoteRow{Message: n.Message, Meta: n.Type + " · " + ago(n.CreatedAt), Severity: n.Severity})
 	}

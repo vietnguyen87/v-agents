@@ -33,19 +33,33 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 | `check` | Check classifier: recognises test, build and lint commands in a shell line, and whether their exit status is the check's (`classify.go`) |
 | `session` | Session Manager: tmux wrapper (dedicated socket), in-pane launcher (`run-agent`) |
 | `agent` + `agent/claude`, `agent/codex`, `agent/mock` | Agent Adapter Registry and adapters; capabilities are explicit |
-| `workspace` | Context Manager: repositories, git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly, category guidance, the hand-off instruction appended to every first prompt (format only, never parsed); read-only task diffs (`diff.go`); the shared hardened git runner (`gitrun.go`) |
-| `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser |
-| `approval` | Permission Manager: requests, validation, delivery to waiting provider hooks |
+| `workspace` | Context Manager: repositories (registry through `RepositoryStore`, `ports.go`; git commands still run here), git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly, category guidance, the hand-off instruction appended to every first prompt (format only, never parsed); read-only task diffs (`diff.go`); the shared hardened git runner (`gitrun.go`) |
+| `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser, confirmation tokens. Reaches storage and other modules through `command/ports.go` (`HistoryRepository`, `Events`, `Auditor`, narrow `Tasks`, `Usage`, `Host`, `Repositories`) |
+| `approval` | Permission Manager: risk classification (`risk.go`), requests, validation, expiry, in-memory waiters and delivery to waiting provider hooks. Storage through `approval.Repository` (`ports.go`; SQLite adapter `storage/sqlite/approval_repo.go`); time from `domain.Clock` |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
-| `notification` | Inbox derived from important events; the alert loop (`alerts.go`): Web Push to subscribed phones (`webpush*.go`, `subscriptions.go`), Teams webhook as fallback (`webhook.go`) |
-| `resource` | Resource Monitor: CPU/memory/disk/load, thresholds, history |
-| `usage` | Usage Tracker: provider-reported tokens/cost only |
+| `notification` | Rules only: Inbox entries derived from important events (`inbox.go`), subscription rules (`subscriptions.go`), the alert loop (`alerts.go`) and message composition (`compose.go`). Delivery is behind `notification.Sender`: Web Push to subscribed phones (`notification/webpush/`, which also holds the VAPID key), Teams webhook as fallback (`notification/webhook/`) |
+| `resource` | Resource Monitor: thresholds, alert cooldown, history retention. Reads the host through `resource.Sampler`, storage through `MetricRepository` (`ports.go`) |
+| `sysmetrics` | Host sampler: CPU, memory, disk and load via gopsutil; implements `resource.Sampler` |
+| `usage` | Usage Tracker: provider-reported tokens/cost only; storage through `usage.Repository` (`ports.go`) |
 | `power` | Keeps the Mac awake (`caffeinate`) while tasks are active |
-| `security` | Tokens, lockout, audit log, log redaction, filesystem boundaries |
-| `storage`, `storage/sqlite` | Records, SQLite open/migrate/backup/restore |
+| `security` | Tokens, lockout, audit log, log redaction, filesystem boundaries; storage through `TokenRepository` and `AuditRepository` (`ports.go`) |
+| `storage`, `storage/sqlite` | Records, SQLite open/migrate/backup/restore; adapters for module ports (`token_repo.go`, `audit_repo.go`, `usage_repo.go`, `metric_repo.go`, `repository_repo.go`, `command_history_repo.go`) |
 | `api` | HTTP/WebSocket translation only; no business rules |
 | `app` | Composition root and listeners |
 | `selftest`, `snapshot` | Sandboxed end-to-end check and dashboard rendering |
+
+### Ports, clocks and cancellation
+
+The modules that moved behind ports (`security`, `usage`, `resource`, `command`, `approval`, the workspace
+registry) keep their rules in the package. The composition root (`internal/app`, `cmd/hostd`) wires the adapters.
+
+- Lockout windows, the resource alert cooldown, confirmation-token expiry and approval expiry
+  (`approvals.timeout_seconds`) are measured on the injected `domain.Clock`. In production that is
+  `domain.SystemClock`: the wall clock in UTC, with no monotonic reading, so a system clock step shifts
+  these windows. Most are minutes long (approvals default to 300 s); this was accepted.
+- Audit entries, command history and the token lookup in `TokenStore.Verify` ignore request cancellation
+  (`context.WithoutCancel`). A client that disconnects cannot drop a record, and its valid token is not
+  counted as a failure.
 
 ## Agent execution
 
@@ -155,6 +169,16 @@ as `{"behavior":"allow"|"deny"}`. Claude shows its own prompt in the terminal **
 hook waits, and the first answer wins. With no answer in time, the hook returns nothing and
 the terminal prompt stays; the Inbox entry then offers "Open terminal".
 
+**Delivery rule.** Every call that closes a request (a decision, expiry, cancel, or an answer in
+the terminal) first changes its row from pending. Only the call that changed it takes the waiter
+and signals the hook: a decision value, a settled signal, or a closed channel for a cancel. A
+decision that wins the write as the hook's timer fires is still delivered: the hook waits up to 2 s
+(`lateDecisionGrace`) for that signal. The hook releases its waiter when it stops listening, so a
+later decision finds no waiter and is refused. One window stays open: a decision that wins the write
+at the instant the hook disconnects is recorded as delivered, since hostd cannot tell whether the
+hook read it. A database failure on these paths is logged as an `approval: … failed` warning in
+hostd's log; during a phone decision it answers `503` (nothing changed, try again).
+
 An agent question (Claude's `AskUserQuestion`) arrives the same way but is answered, not
 approved: the phone shows a question card (Inbox and task sheet), `POST …/answer` checks one
 answer per question, and the hook returns `allow` with `updatedInput {questions, answers}`
@@ -248,9 +272,12 @@ QUEUED tasks start when slots are free. Nothing is re-run automatically.
 
 ## Events
 
-`event.Bus.Publish` writes the event (global `seq`, per-session `session_seq`) and derived
-notification in one transaction, then fans out to subscribers. Slow subscribers are marked
-lagged and catch up from the database. See [api.md](api.md#websocket) for the protocol.
+`event.Bus.Publish` runs one transaction: it stores the event (global `seq`, per-session
+`session_seq`), then runs its projectors (`event.Projector`; the Inbox projector writes the
+derived notification). If any step fails, the event and its notification roll back. Live
+fan-out runs only after the outermost commit. Inside an outer transaction it waits for that
+commit and is dropped on rollback. Slow subscribers are marked lagged and catch up from the
+database. See [api.md](api.md#websocket) for the protocol.
 
 ## Alerts and Web Push
 
@@ -263,7 +290,7 @@ failed copy of local files into a worktree.
 event.Bus ── Alerts (one event at a time, in order)
                │  Compose: task title + fixed text; excerpt only where enabled
                ▼
-           WebPush.Deliver ── one goroutine per subscribed phone; one 15 s deadline per event
+           WebPush.Send ── one goroutine per subscribed phone; one 15 s deadline per event
                │  a phone accepted it? yes → done
                ▼  no (push off, no subscription, or every send failed)
            Webhook.Send ── Teams webhook, only when notifications.webhook_url is set
@@ -288,9 +315,10 @@ event.Bus ── Alerts (one event at a time, in order)
   owned by a client token (`token_id`, deleted with the token), `endpoint` unique, the device's
   keys, `key_hash` of the VAPID key it was made with, and the last delivery result.
 - The VAPID private key is stored as PEM in `application_settings` under `push.vapid_private_key`.
-  It is created on first start with push enabled.
-- `SubscriptionStore.Prune` deletes rows with another `key_hash`, or whose token is revoked or
-  missing. It runs at startup and before every send. A token keeps at most 10 rows; registering an
+  It is created on first start with push enabled (`webpush.LoadOrCreateKey`, stored through
+  `sqlite.VAPIDKeyRepo`).
+- `notification.Subscriptions.Prune` deletes rows with another `key_hash`, or whose token is revoked or
+  missing (SQL in `storage/sqlite/push_subscription_repo.go`). It runs at startup and before every send. A token keeps at most 10 rows; registering an
   eleventh drops the oldest.
 
 ### Service worker and phone app
@@ -318,10 +346,10 @@ is present). `push_subscriptions` was added by `0005_push_subscriptions.sql`. `c
 
 ## Extension points
 
-`agent.Provider` (new agents), `command.Command` (new tools, e.g. GitLab), `event.Hook`
-(Inbox entries), `resource.Counter`. Outbound alerts are added as destinations of the alert loop
-(see [Alerts and Web Push](#alerts-and-web-push)); `notification.Webhook` is the Teams fallback,
-called by that loop. Multi-host, cloud sync, PostgreSQL and a push relay of hostd's own are
+`agent.Provider` (new agents), `command.Command` (new tools, e.g. GitLab), `event.Projector`
+(derived Inbox entries), `resource.Counter` (`internal/resource/ports.go`). Outbound alerts are added as `notification.Sender`
+implementations, tried in order by the alert loop (see [Alerts and Web Push](#alerts-and-web-push));
+`webhook.Webhook` is the Teams fallback, wired in `internal/app/app.go`. Multi-host, cloud sync, PostgreSQL and a push relay of hostd's own are
 intentionally not implemented: Web Push goes straight from hostd to the browser's push service.
 
 ## Known limitations

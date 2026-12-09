@@ -1,0 +1,105 @@
+{
+  "body": {
+    "notifications": [
+      {
+        "actions": "[{\"id\":\"open_task\",\"label\":\"Open task\"}]",
+        "approval_id": "",
+        "created_at": "2026-01-02T03:13:05Z",
+        "detail": "",
+        "event_id": "ev-5",
+        "event_seq": 5,
+        "id": "note-5",
+        "message": "Completed",
+        "open": false,
+        "read_at": null,
+        "session_id": "sess-done",
+        "severity": "info",
+        "source": "codex",
+        "task": {
+          "mode": "interactive",
+          "repo_path": "/golden/repos/app",
+          "repository_id": "repo-1",
+          "status": "COMPLETED",
+          "working_dir": "/golden/gone/task-done"
+        },
+        "task_id": "task-done",
+        "type": "agent.completed"
+      },
+      {
+        "actions": "[{\"id\":\"open_terminal\",\"label\":\"Open terminal\"},{\"id\":\"open_task\",\"label\":\"Open task\"},{\"id\":\"complete\",\"label\":\"Mark done\"}]",
+        "approval_id": "",
+        "created_at": "2026-01-02T03:10:05Z",
+        "detail": "Which test should I fix first?",
+        "event_id": "ev-4",
+        "event_seq": 4,
+        "id": "note-4",
+        "message": "Waiting for input",
+        "open": true,
+        "read_at": null,
+        "session_id": "sess-wait",
+        "severity": "warning",
+        "source": "claude",
+        "task": {
+          "mode": "interactive",
+          "repo_path": "/golden/repos/app",
+          "repository_id": "repo-1",
+          "status": "WAITING_FOR_INPUT",
+          "working_dir": "/golden/worktrees/task-wait"
+        },
+        "task_id": "task-wait",
+        "type": "agent.waiting_for_input"
+      },
+      {
+        "actions": "[{\"id\":\"approve\",\"label\":\"Approve\"},{\"id\":\"reject\",\"label\":\"Reject\"},{\"id\":\"open_terminal\",\"label\":\"Open terminal\"}]",
+        "approval_id": "appr-1",
+        "created_at": "2026-01-02T03:11:05Z",
+        "detail": "",
+        "event_id": "ev-3",
+        "event_seq": 3,
+        "id": "note-3",
+        "inbox_fit": true,
+        "message": "Approval requested: Bash",
+        "open": true,
+        "read_at": null,
+        "session_id": "sess-wait",
+        "severity": "warning",
+        "source": "claude",
+        "task": {
+          "mode": "interactive",
+          "repo_path": "/golden/repos/app",
+          "repository_id": "repo-1",
+          "status": "WAITING_FOR_INPUT",
+          "working_dir": "/golden/worktrees/task-wait"
+        },
+        "task_id": "task-wait",
+        "type": "agent.approval_requested"
+      },
+      {
+        "actions": "[{\"id\":\"open_task\",\"label\":\"Open task\"},{\"id\":\"open_terminal\",\"label\":\"Open terminal\"}]",
+        "approval_id": "",
+        "created_at": "2026-01-02T03:06:05Z",
+        "detail": "",
+        "event_id": "ev-2",
+        "event_seq": 2,
+        "id": "note-2",
+        "message": "Agent started",
+        "open": false,
+        "read_at": "2026-01-02T03:06:05Z",
+        "session_id": "sess-wait",
+        "severity": "info",
+        "source": "task-manager",
+        "task": {
+          "mode": "interactive",
+          "repo_path": "/golden/repos/app",
+          "repository_id": "repo-1",
+          "status": "WAITING_FOR_INPUT",
+          "working_dir": "/golden/worktrees/task-wait"
+        },
+        "task_id": "task-wait",
+        "type": "agent.started"
+      }
+    ],
+    "unread": 3
+  },
+  "status": 200
+}

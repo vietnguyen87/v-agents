@@ -12,16 +12,18 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"personal-ai-workspace/internal/agent"
 )
 
 // Environment variables set by `hostd run-agent` for every managed agent process.
 const (
-	EnvURL    = "PA_HOOK_URL"
-	EnvToken  = "PA_HOOK_TOKEN"
-	EnvTaskID = "PA_TASK_ID"
+	EnvURL    = agent.EnvHookURL
+	EnvToken  = agent.EnvHookToken
+	EnvTaskID = agent.EnvTaskID
 )
 
-// Decision is the daemon's answer to a permission request.
+// Decision is the daemon's answer to a permission request (agent.HookDecision) on the wire.
 type Decision struct {
 	Decision   string `json:"decision"` // "allow", "deny", or "" (no answer: fall back to the terminal prompt)
 	Message    string `json:"message"`

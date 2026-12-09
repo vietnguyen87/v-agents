@@ -1,25 +1,24 @@
 package command
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"personal-ai-workspace/internal/resource"
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
 	"personal-ai-workspace/internal/workspace"
 )
 
 // Deps are the modules the built-in commands use.
 type Deps struct {
-	Tasks     *task.Manager
-	Usage     *usage.Tracker
-	Monitor   *resource.Monitor
-	Workspace *workspace.Manager
+	Tasks     Tasks
+	Usage     Usage
+	Monitor   Host
+	Workspace Repositories
 }
 
 // RegisterBuiltins registers the initial command set.
@@ -28,8 +27,8 @@ func RegisterBuiltins(r *Registry, d Deps) {
 
 	r.Register(Command{Name: "usage", Permission: PermRead, Description: "Show provider-reported agent usage and cost.",
 		Examples: []string{"how much did agents cost today?", "chi phí sử dụng hôm nay"},
-		Handler: func(c Context) (Result, error) {
-			totals, err := d.Usage.Summary(time.Time{})
+		Handler: func(ctx context.Context, c Context) (Result, error) {
+			totals, err := d.Usage.Summary(ctx, time.Time{})
 			if err != nil {
 				return Result{}, err
 			}
@@ -53,7 +52,7 @@ func RegisterBuiltins(r *Registry, d Deps) {
 
 	r.Register(Command{Name: "host_status", Permission: PermRead, Description: "Check host availability and resources.",
 		Examples: []string{"how is the host doing?", "tình trạng máy chủ"},
-		Handler: func(c Context) (Result, error) {
+		Handler: func(ctx context.Context, c Context) (Result, error) {
 			s := d.Monitor.Last()
 			text := fmt.Sprintf("%s %s · CPU %.1f%% · RAM %.1f%% · %s %.1f%% · %s %d · %s %d",
 				s.Hostname, c.T("online", "đang hoạt động"), s.CPUPercent, s.MemPercent, c.T("Disk", "Ổ đĩa"), s.DiskPercent,
@@ -66,8 +65,8 @@ func RegisterBuiltins(r *Registry, d Deps) {
 
 	r.Register(Command{Name: "list_tasks", Permission: PermRead, Description: "List active tasks.",
 		Examples: []string{"what is running?", "danh sách task đang chạy"},
-		Handler: func(c Context) (Result, error) {
-			ts, err := d.Tasks.List(task.ListFilter{ActiveOnly: true})
+		Handler: func(ctx context.Context, c Context) (Result, error) {
+			ts, err := d.Tasks.List(ctx, task.ListFilter{ActiveOnly: true})
 			if err != nil {
 				return Result{}, err
 			}
@@ -83,8 +82,8 @@ func RegisterBuiltins(r *Registry, d Deps) {
 
 	r.Register(Command{Name: "task_status", Permission: PermRead, Description: "Inspect one task.", Params: taskParam,
 		Examples: []string{"status of task 1a2b3c4d", "trạng thái task 1a2b3c4d"},
-		Handler: func(c Context) (Result, error) {
-			t, err := d.Tasks.FindByPrefix(c.Args["task_id"])
+		Handler: func(ctx context.Context, c Context) (Result, error) {
+			t, err := d.Tasks.FindByPrefix(ctx, c.Args["task_id"])
 			if err != nil {
 				return Result{}, err
 			}
@@ -97,19 +96,19 @@ func RegisterBuiltins(r *Registry, d Deps) {
 
 	r.Register(Command{Name: "start_task", Permission: PermWrite, Description: "Start a created task.", Params: taskParam,
 		Examples: []string{"start task 1a2b3c4d", "bắt đầu task 1a2b3c4d"},
-		Preview: func(c Context) (string, error) {
-			t, err := d.Tasks.FindByPrefix(c.Args["task_id"])
+		Preview: func(ctx context.Context, c Context) (string, error) {
+			t, err := d.Tasks.FindByPrefix(ctx, c.Args["task_id"])
 			if err != nil {
 				return "", err
 			}
 			return fmt.Sprintf(c.T("Start %s “%s” with %s in %s?", "Bắt đầu %s “%s” bằng %s tại %s?"), t.ID[:8], t.Title, t.Provider, t.WorkingDir), nil
 		},
-		Handler: func(c Context) (Result, error) {
-			t, err := d.Tasks.FindByPrefix(c.Args["task_id"])
+		Handler: func(ctx context.Context, c Context) (Result, error) {
+			t, err := d.Tasks.FindByPrefix(ctx, c.Args["task_id"])
 			if err != nil {
 				return Result{}, err
 			}
-			t, err = d.Tasks.Start(t.ID, c.Actor)
+			t, err = d.Tasks.Start(context.WithoutCancel(ctx), t.ID, c.Actor)
 			if err != nil {
 				return Result{}, err
 			}
@@ -118,19 +117,19 @@ func RegisterBuiltins(r *Registry, d Deps) {
 
 	r.Register(Command{Name: "cancel_task", Permission: PermWrite, Description: "Cancel a task and stop its agent.", Params: taskParam,
 		Examples: []string{"cancel task 1a2b3c4d", "hủy task 1a2b3c4d"},
-		Preview: func(c Context) (string, error) {
-			t, err := d.Tasks.FindByPrefix(c.Args["task_id"])
+		Preview: func(ctx context.Context, c Context) (string, error) {
+			t, err := d.Tasks.FindByPrefix(ctx, c.Args["task_id"])
 			if err != nil {
 				return "", err
 			}
 			return fmt.Sprintf(c.T("Cancel %s “%s” (currently %s)? The agent will be stopped.", "Hủy %s “%s” (đang %s)? Agent sẽ bị dừng."), t.ID[:8], t.Title, t.Status), nil
 		},
-		Handler: func(c Context) (Result, error) {
-			t, err := d.Tasks.FindByPrefix(c.Args["task_id"])
+		Handler: func(ctx context.Context, c Context) (Result, error) {
+			t, err := d.Tasks.FindByPrefix(ctx, c.Args["task_id"])
 			if err != nil {
 				return Result{}, err
 			}
-			t, err = d.Tasks.Cancel(t.ID, c.Actor)
+			t, err = d.Tasks.Cancel(context.WithoutCancel(ctx), t.ID, c.Actor)
 			if err != nil {
 				return Result{}, err
 			}
@@ -139,15 +138,15 @@ func RegisterBuiltins(r *Registry, d Deps) {
 
 	r.Register(Command{Name: "open_session", Permission: PermRead, Description: "Open a task's managed terminal session.", Params: taskParam,
 		Examples: []string{"open terminal for 1a2b3c4d", "mở phiên 1a2b3c4d"},
-		Handler: func(c Context) (Result, error) {
-			t, err := d.Tasks.FindByPrefix(c.Args["task_id"])
+		Handler: func(ctx context.Context, c Context) (Result, error) {
+			t, err := d.Tasks.FindByPrefix(ctx, c.Args["task_id"])
 			if err != nil {
 				return Result{}, err
 			}
 			if t.SessionID == "" {
 				return Result{}, fmt.Errorf("%s", c.T("this task has no terminal session yet", "task này chưa có phiên terminal"))
 			}
-			live, err := d.Tasks.LiveSession(t.SessionID)
+			live, err := d.Tasks.LiveSession(ctx, t.SessionID)
 			if err != nil {
 				return Result{}, err
 			}
@@ -158,16 +157,16 @@ func RegisterBuiltins(r *Registry, d Deps) {
 	r.Register(Command{Name: "doctor", Permission: PermRead, Description: "Read-only repository health check.",
 		Params:   []Param{{Name: "repo", Type: "repo", Required: false, Description: "registered repository name (default: all)"}},
 		Examples: []string{"doctor api-server", "kiểm tra repo api-server"},
-		Handler: func(c Context) (Result, error) {
-			var repos []storage.Repository
+		Handler: func(ctx context.Context, c Context) (Result, error) {
+			var repos []domain.Repository
 			if name := c.Args["repo"]; name != "" {
-				r, err := d.Workspace.FindRepository(name)
+				r, err := d.Workspace.FindRepository(ctx, name)
 				if err != nil {
 					return Result{}, err
 				}
 				repos = append(repos, r)
 			} else {
-				all, err := d.Workspace.ListRepositories()
+				all, err := d.Workspace.ListRepositories(ctx)
 				if err != nil {
 					return Result{}, err
 				}
@@ -209,7 +208,7 @@ type DoctorReport struct {
 }
 
 // Doctor inspects a repository without modifying it (no fetch, no writes).
-func Doctor(ws *workspace.Manager, repo storage.Repository) DoctorReport {
+func Doctor(ws Repositories, repo domain.Repository) DoctorReport {
 	rep := DoctorReport{Repository: repo.Name}
 	path, err := ws.Guard().Check(repo.Path)
 	if err != nil {

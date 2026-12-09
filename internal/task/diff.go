@@ -1,12 +1,13 @@
 package task
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/workspace"
 )
 
@@ -41,8 +42,8 @@ type FileDiff struct {
 
 // Diff lists the files a task changed: commits made after its base, uncommitted changes
 // and untracked files. It only reads the repository.
-func (m *Manager) Diff(id string) (TaskDiff, error) {
-	t, err := m.Get(id)
+func (lc *Lifecycle) Diff(ctx context.Context, id string) (TaskDiff, error) {
+	t, err := lc.Get(ctx, id)
 	if err != nil {
 		return TaskDiff{}, err
 	}
@@ -71,8 +72,8 @@ func (m *Manager) Diff(id string) (TaskDiff, error) {
 
 // DiffFile returns the patch of one changed file; a path that did not change is refused,
 // so this never reads files the diff would not list.
-func (m *Manager) DiffFile(id, path string) (FileDiff, error) {
-	t, err := m.Get(id)
+func (lc *Lifecycle) DiffFile(ctx context.Context, id, path string) (FileDiff, error) {
+	t, err := lc.Get(ctx, id)
 	if err != nil {
 		return FileDiff{}, err
 	}
@@ -93,7 +94,7 @@ type target struct{ dir, base, source, note string }
 // diffTarget resolves the work tree root and the base of a task's diff: the commit recorded
 // at the task's first launch, else (older worktree tasks) the commit its branch was created
 // at, else the current HEAD. A recorded base that no longer exists falls through, with a note.
-func diffTarget(t storage.Task) (target, error) {
+func diffTarget(t domain.Task) (target, error) {
 	if t.WorkingDir == "" {
 		return target{}, fmt.Errorf("%w: the task has no working directory", ErrInvalidState)
 	}

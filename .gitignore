@@ -1,1 +1,10 @@
 bin/
+# Browser suite (tests/browser): dependencies, the hostd it builds, run output.
+tests/browser/node_modules/
+tests/browser/.bin/
+tests/browser/test-results/
+tests/browser/playwright-report/
+# Tracked even when a global gitignore hides scripts/ or lockfiles.
+!scripts/
+!scripts/gate.sh
+!tests/browser/package-lock.json

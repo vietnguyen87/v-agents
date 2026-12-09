@@ -1,18 +1,19 @@
-// Package event is the in-process event bus. Every published event is persisted to
-// SQLite first (giving it a global cursor "seq" and a per-session order), then fanned
-// out to live subscribers. Clients that miss events replay them from the database.
+// Package event is the in-process event bus. Every published event is stored first
+// (giving it a global cursor "seq" and a per-session order), then fanned out to live
+// subscribers once its transaction commits. Clients that miss events replay them from
+// the store.
 package event
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/domain"
 )
 
 // Event types visible to clients.
@@ -47,8 +48,9 @@ const (
 	SevCritical = "critical"
 )
 
-// Event is what publishers construct. Seq/SessionSeq/ID/CreatedAt are assigned on publish.
-type Event struct {
+// Draft is what publishers construct. Seq, SessionSeq, ID and CreatedAt are assigned on
+// publish.
+type Draft struct {
 	Type      string
 	Source    string
 	Severity  string
@@ -58,82 +60,174 @@ type Event struct {
 	Payload   map[string]any
 }
 
-// Hook runs synchronously after an event is stored and before it is delivered,
-// so derived records (notifications) exist when clients receive the event.
-type Hook func(tx *gorm.DB, ev storage.Event) error
-
 // Subscriber receives live events. Lagged is closed when the subscriber fell behind
-// and must replay from the database.
+// and must replay from the store.
 type Subscriber struct {
-	C      chan storage.Event
+	C      chan domain.Event
 	Lagged chan struct{}
 	once   sync.Once
 }
 
-// Bus persists and distributes events.
+// Bus stores and distributes events. Writes need no lock of their own: each publish is
+// one transaction, and transactions are serialised by the store (one connection), so
+// seq and session_seq stay monotonic.
+//
+// Live delivery runs after commit, once the connection is free, so two publishers can
+// reach it in the opposite order of their seqs. Subscribers drop events at or below
+// their cursor, so the bus delivers in seq order: an event that arrives ahead of an
+// earlier seq is held until that seq is delivered, or for holdTimeout at most (the
+// earlier event's delivery may never come, e.g. after a panic in its commit callbacks).
 type Bus struct {
-	db  *gorm.DB
-	log *slog.Logger
+	store      Store
+	tx         domain.TxRunner
+	now        domain.Clock
+	log        *slog.Logger
+	projectors []Projector
 
-	mu    sync.Mutex // serialises writes so seq and session_seq are monotonic
-	hooks []Hook
-
-	subMu sync.Mutex
+	subMu sync.Mutex // guards subs and the delivery order below
 	subs  map[*Subscriber]struct{}
+	next  int64                  // seq to deliver next; 0 until known
+	held  map[int64]domain.Event // committed events waiting for an earlier seq
+	skip  *time.Timer            // gives up waiting for the missing seq (armed while held is not empty)
+	gen   int                    // skip timer generation: a timer from an older generation does nothing
 }
 
-func NewBus(db *gorm.DB, log *slog.Logger) *Bus {
-	return &Bus{db: db, log: log, subs: map[*Subscriber]struct{}{}}
+// holdTimeout bounds how long a committed event waits for an earlier seq to be delivered.
+var holdTimeout = time.Second // var: tests shorten it
+
+// NewBus returns a bus that delivers from the seq after the newest stored event.
+func NewBus(store Store, tx domain.TxRunner, now domain.Clock, log *slog.Logger) *Bus {
+	b := &Bus{store: store, tx: tx, now: now, log: log, subs: map[*Subscriber]struct{}{}, held: map[int64]domain.Event{}}
+	// With no stored event (a new database, or retention removed them all) the next seq is
+	// unknown: the counter keeps rising past deleted events, so delivery starts at the first
+	// event delivered.
+	if latest, err := store.LatestSeq(context.Background()); err != nil {
+		log.Warn("reading the latest event seq failed; live order starts at the first event", "err", err)
+	} else if latest > 0 {
+		b.next = latest + 1
+	}
+	return b
 }
 
-// AddHook registers a post-persist hook.
-func (b *Bus) AddHook(h Hook) { b.hooks = append(b.hooks, h) }
+// AddProjector registers a projector. Register them all before the first Publish.
+func (b *Bus) AddProjector(p Projector) { b.projectors = append(b.projectors, p) }
 
-// Publish stores e and delivers it to subscribers. It returns the stored record.
-func (b *Bus) Publish(e Event) (storage.Event, error) {
-	if e.Severity == "" {
-		e.Severity = SevInfo
+// Publish stores d, runs the projectors in the same transaction and, once that commits,
+// delivers the event to subscribers. Inside an outer transaction (ctx carries one),
+// delivery waits for the outer commit and is dropped on rollback, so subscribers never
+// see an event that was not stored. It returns the stored event.
+func (b *Bus) Publish(ctx context.Context, d Draft) (domain.Event, error) {
+	if d.Severity == "" {
+		d.Severity = SevInfo
 	}
 	payload := "{}"
-	if e.Payload != nil {
-		if raw, err := json.Marshal(e.Payload); err == nil {
+	if d.Payload != nil {
+		if raw, err := json.Marshal(d.Payload); err == nil {
 			payload = string(raw)
 		}
 	}
-	rec := storage.Event{
-		ID: uuid.NewString(), Type: e.Type, Source: e.Source, Severity: e.Severity,
-		TaskID: e.TaskID, SessionID: e.SessionID, Message: e.Message, Payload: payload,
-		CreatedAt: time.Now().UTC(),
+	rec := domain.Event{
+		ID: uuid.NewString(), Type: d.Type, Source: d.Source, Severity: d.Severity,
+		TaskID: d.TaskID, SessionID: d.SessionID, Message: d.Message, Payload: payload,
+		CreatedAt: b.now(),
 	}
-	b.mu.Lock()
-	err := b.db.Transaction(func(tx *gorm.DB) error {
+	err := b.tx.WithinTx(ctx, func(ctx context.Context) error {
 		if rec.SessionID != "" {
-			var last int64
-			tx.Raw(`SELECT COALESCE(MAX(session_seq), 0) FROM events WHERE session_id = ?`, rec.SessionID).Scan(&last)
-			rec.SessionSeq = last + 1
+			n, err := b.store.NextSessionSeq(ctx, rec.SessionID)
+			if err != nil {
+				return err
+			}
+			rec.SessionSeq = n
 		}
-		if err := tx.Create(&rec).Error; err != nil {
+		if err := b.store.Append(ctx, &rec); err != nil {
 			return err
 		}
-		for _, h := range b.hooks {
-			if err := h(tx, rec); err != nil {
+		for _, p := range b.projectors {
+			if err := p(ctx, rec); err != nil {
 				return err
 			}
 		}
+		stored := rec
+		b.tx.AfterCommit(ctx, func() { b.deliver(stored) })
 		return nil
 	})
-	b.mu.Unlock()
 	if err != nil {
-		b.log.Error("event publish failed", "type", e.Type, "err", err)
+		b.log.Error("event publish failed", "type", d.Type, "err", err)
 		return rec, err
 	}
-	b.fanout(rec)
 	return rec, nil
 }
 
-func (b *Bus) fanout(rec storage.Event) {
+// deliver fans rec out in seq order: it holds rec while an earlier seq is still missing,
+// and releases every held event that rec makes contiguous.
+func (b *Bus) deliver(rec domain.Event) {
 	b.subMu.Lock()
 	defer b.subMu.Unlock()
+	switch {
+	case b.next == 0 || rec.Seq == b.next:
+		b.fanoutLocked(rec)
+		b.next = rec.Seq + 1
+		b.releaseLocked()
+	case rec.Seq < b.next:
+		// Its turn was skipped after holdTimeout: late is better than never for
+		// subscribers without a cursor; the others drop it.
+		b.fanoutLocked(rec)
+	default:
+		b.held[rec.Seq] = rec
+		if b.skip == nil {
+			b.armSkipLocked()
+		}
+	}
+}
+
+func (b *Bus) armSkipLocked() {
+	b.gen++
+	gen := b.gen
+	b.skip = time.AfterFunc(holdTimeout, func() { b.skipMissing(gen) })
+}
+
+// releaseLocked delivers the held events that follow b.next without a gap, and re-arms
+// or stops the skip timer for what is left.
+func (b *Bus) releaseLocked() {
+	for {
+		rec, ok := b.held[b.next]
+		if !ok {
+			break
+		}
+		delete(b.held, b.next)
+		b.fanoutLocked(rec)
+		b.next++
+	}
+	if b.skip != nil {
+		b.skip.Stop()
+		b.skip = nil
+		b.gen++ // a timer that already fired and waits for the lock must not skip
+	}
+	if len(b.held) > 0 {
+		b.armSkipLocked()
+	}
+}
+
+// skipMissing stops waiting for the missing seq: delivery resumes at the oldest held event.
+func (b *Bus) skipMissing(gen int) {
+	b.subMu.Lock()
+	defer b.subMu.Unlock()
+	if gen != b.gen || len(b.held) == 0 {
+		return
+	}
+	b.skip = nil
+	first := int64(0)
+	for seq := range b.held {
+		if first == 0 || seq < first {
+			first = seq
+		}
+	}
+	b.log.Warn("event seq missing from live delivery; skipped", "from", b.next, "to", first-1)
+	b.next = first
+	b.releaseLocked()
+}
+
+func (b *Bus) fanoutLocked(rec domain.Event) {
 	for s := range b.subs {
 		select {
 		case s.C <- rec:
@@ -146,7 +240,7 @@ func (b *Bus) fanout(rec storage.Event) {
 
 // Subscribe registers a live subscriber. Call Unsubscribe when done.
 func (b *Bus) Subscribe() *Subscriber {
-	s := &Subscriber{C: make(chan storage.Event, 256), Lagged: make(chan struct{})}
+	s := &Subscriber{C: make(chan domain.Event, 256), Lagged: make(chan struct{})}
 	b.subMu.Lock()
 	b.subs[s] = struct{}{}
 	b.subMu.Unlock()
@@ -175,35 +269,25 @@ type Query struct {
 	Limit     int
 }
 
-// List returns stored events in ascending seq order.
-func (b *Bus) List(q Query) ([]storage.Event, error) {
+// List returns stored events in ascending seq order: at most q.Limit, 200 when the
+// limit is unset or above 1000.
+func (b *Bus) List(ctx context.Context, q Query) ([]domain.Event, error) {
 	if q.Limit <= 0 || q.Limit > 1000 {
 		q.Limit = 200
 	}
-	tx := b.db.Model(&storage.Event{}).Where("seq > ?", q.SinceSeq)
-	if q.TaskID != "" {
-		tx = tx.Where("task_id = ?", q.TaskID)
-	}
-	if q.SessionID != "" {
-		tx = tx.Where("session_id = ?", q.SessionID)
-	}
-	if len(q.Types) > 0 {
-		tx = tx.Where("type IN ?", q.Types)
-	}
-	var out []storage.Event
-	return out, tx.Order("seq ASC").Limit(q.Limit).Find(&out).Error
+	return b.store.Query(ctx, q)
 }
 
-// LatestSeq returns the newest stored cursor.
-func (b *Bus) LatestSeq() int64 {
-	var v int64
-	b.db.Raw(`SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&v)
+// LatestSeq returns the newest stored cursor, 0 when it cannot be read.
+func (b *Bus) LatestSeq(ctx context.Context) int64 {
+	v, err := b.store.LatestSeq(ctx)
+	if err != nil {
+		b.log.Warn("reading the latest event seq failed", "err", err)
+	}
 	return v
 }
 
-// Prune deletes events (and their notifications) older than the retention window.
-func (b *Bus) Prune(retention time.Duration) {
-	cutoff := time.Now().UTC().Add(-retention)
-	b.db.Where("created_at < ?", cutoff).Delete(&storage.Event{})
-	b.db.Where("created_at < ? AND read_at IS NOT NULL", cutoff).Delete(&storage.Notification{})
+// Prune deletes events older than the retention window.
+func (b *Bus) Prune(ctx context.Context, retention time.Duration) error {
+	return b.store.DeleteBefore(ctx, b.now().Add(-retention))
 }

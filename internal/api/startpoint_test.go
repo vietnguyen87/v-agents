@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -10,18 +11,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/agent/mock"
-	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
 	"personal-ai-workspace/internal/workspace"
 )
 
@@ -44,17 +41,17 @@ func TestRepositoriesAndBranchFrom(t *testing.T) {
 		gitCmd(t, dir, "branch", "feat/x")
 	}
 	wtRoot, _ := filepath.EvalSymlinks(t.TempDir())
-	ws := workspace.NewManager(db, security.NewPathGuard([]string{root, wtRoot}), wtRoot)
+	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{root, wtRoot}), wtRoot)
 	for _, name := range []string{"svc", "web"} {
-		if _, err := ws.AddRepository(name, filepath.Join(root, name)); err != nil {
+		if _, err := ws.AddRepository(context.Background(), name, filepath.Join(root, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	reg := agent.NewRegistry()
 	reg.Register(&mock.Provider{HostdPath: os.Args[0]})
-	tasks := task.NewManager(db, event.NewBus(db, log), reg, nil, ws, approval.NewManager(db, time.Minute),
-		usage.NewTracker(db), security.NewAuditor(db, log), log, task.Options{
-			DefaultBaseRef: "origin/master", DefaultIsolation: "worktree", RepoIsolation: map[string]string{"web": "auto"}})
+	tasks := testTasks(db, log, task.Options{
+		DefaultBaseRef: "origin/master", DefaultIsolation: "worktree", RepoIsolation: map[string]string{"web": "auto"}},
+		func(d *task.Deps) { d.Providers, d.Worktrees = reg, ws })
 
 	s := &Server{d: Deps{Tasks: tasks, Workspace: ws}}
 	r := gin.New()

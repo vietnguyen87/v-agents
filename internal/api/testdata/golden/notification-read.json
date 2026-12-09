@@ -1,0 +1,19 @@
+{
+  "body": {
+    "actions": "[{\"id\":\"open_terminal\",\"label\":\"Open terminal\"},{\"id\":\"open_task\",\"label\":\"Open task\"},{\"id\":\"complete\",\"label\":\"Mark done\"}]",
+    "approval_id": "",
+    "created_at": "2026-01-02T03:10:05Z",
+    "detail": "Which test should I fix first?",
+    "event_id": "ev-4",
+    "event_seq": 4,
+    "id": "note-4",
+    "message": "Waiting for input",
+    "read_at": "<time>",
+    "session_id": "sess-wait",
+    "severity": "warning",
+    "source": "claude",
+    "task_id": "task-wait",
+    "type": "agent.waiting_for_input"
+  },
+  "status": 200
+}

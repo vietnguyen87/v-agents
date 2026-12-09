@@ -7,6 +7,7 @@
 //	hostd notify-test                     send a sample message to notifications.webhook_url
 //	hostd --self-test FILE.json           scripted end-to-end check in a sandbox
 //	hostd --screenshot FILE.png           render the dashboard from a sandbox run
+//	hostd --sandbox-serve                 test sandbox for the browser suite (mock agent by default); prints {url, token, repo}
 //
 // Internal subcommands used inside managed tmux sessions: run-agent, hook, mock-agent.
 package main
@@ -30,7 +31,8 @@ import (
 	"personal-ai-workspace/internal/agent/mock"
 	"personal-ai-workspace/internal/app"
 	"personal-ai-workspace/internal/config"
-	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/domain"
+	"personal-ai-workspace/internal/notification/webhook"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/selftest"
 	"personal-ai-workspace/internal/session"
@@ -46,6 +48,13 @@ func main() {
 func run(args []string) int {
 	// Top-level check options (used by Craft Anything and CI).
 	for i, a := range args {
+		if a == "--sandbox-serve" {
+			if err := selftest.Serve(executable(), version, mobile.FS()); err != nil {
+				fmt.Fprintln(os.Stderr, "hostd:", err)
+				return 1
+			}
+			return 0
+		}
 		if (a == "--screenshot" || a == "--self-test") && i+1 < len(args) {
 			exe := executable()
 			var err error
@@ -193,7 +202,7 @@ func notifyTest(args []string) int {
 		fmt.Fprintln(os.Stderr, "hostd: notifications.webhook_url is not set in the configuration file")
 		return 2
 	}
-	if err := notification.SendTest(context.Background(), cfg.Notifications.WebhookURL, cfg.Notifications.AppURL); err != nil {
+	if err := webhook.SendTest(context.Background(), cfg.Notifications.WebhookURL, cfg.Notifications.AppURL); err != nil {
 		fmt.Fprintln(os.Stderr, "hostd: test notification failed:", err)
 		return 1
 	}
@@ -219,19 +228,20 @@ func token(args []string) int {
 		fmt.Fprintln(os.Stderr, "hostd:", err)
 		return 1
 	}
-	store := security.NewTokenStore(db, 0, 0)
-	audit := security.NewAuditor(db, nil)
+	store := security.NewTokenStore(sqlite.NewTokenRepo(db), domain.SystemClock, 0, 0)
+	audit := security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, nil)
+	ctx := context.Background()
 	switch sub {
 	case "create":
-		rec, secret, err := store.Create(name)
+		rec, secret, err := store.Create(ctx, name)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "hostd:", err)
 			return 1
 		}
-		audit.Record("cli", "auth.token_created", rec.ID, rec.Name)
+		audit.Record(ctx, "cli", "auth.token_created", rec.ID, rec.Name)
 		fmt.Printf("Created token %s for %q. Copy it now; it is not shown again:\n%s\n", rec.ID[:8], rec.Name, secret)
 	case "list":
-		list, _ := store.List()
+		list, _ := store.List(ctx)
 		for _, t := range list {
 			state := "active"
 			if t.RevokedAt != nil {
@@ -248,21 +258,21 @@ func token(args []string) int {
 			fmt.Fprintf(os.Stderr, "usage: hostd token %s ID\n", sub)
 			return 2
 		}
-		id := resolveTokenID(store, positional[0])
+		id := resolveTokenID(ctx, store, positional[0])
 		if sub == "revoke" {
-			if err := store.Revoke(id); err != nil {
+			if err := store.Revoke(ctx, id); err != nil {
 				fmt.Fprintln(os.Stderr, "hostd:", err)
 				return 1
 			}
-			audit.Record("cli", "auth.token_revoked", id, "")
+			audit.Record(ctx, "cli", "auth.token_revoked", id, "")
 			fmt.Println("revoked", id)
 		} else {
-			rec, secret, err := store.Rotate(id)
+			rec, secret, err := store.Rotate(ctx, id)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "hostd:", err)
 				return 1
 			}
-			audit.Record("cli", "auth.token_rotated", id, rec.ID)
+			audit.Record(ctx, "cli", "auth.token_rotated", id, rec.ID)
 			fmt.Printf("Rotated. New token %s (old one revoked):\n%s\n", rec.ID[:8], secret)
 		}
 	default:
@@ -272,8 +282,8 @@ func token(args []string) int {
 	return 0
 }
 
-func resolveTokenID(store *security.TokenStore, prefix string) string {
-	list, _ := store.List()
+func resolveTokenID(ctx context.Context, store *security.TokenStore, prefix string) string {
+	list, _ := store.List(ctx)
 	for _, t := range list {
 		if strings.HasPrefix(t.ID, prefix) {
 			return t.ID

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -13,14 +14,11 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/notification"
-	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
 )
 
 // TestListTasksIncludesLastReplies checks that the task list carries the agent's stored
@@ -32,9 +30,8 @@ func TestListTasksIncludesLastReplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	tasks := task.NewManager(db, event.NewBus(db, log), nil, nil, nil, approval.NewManager(db, time.Minute),
-		usage.NewTracker(db), security.NewAuditor(db, log), log, task.Options{})
-	inbox := notification.NewInbox(db)
+	tasks := testTasks(db, log, task.Options{})
+	inbox := testInbox(db, log)
 	now := time.Now().UTC()
 	for id, st := range map[string]storage.TaskStatus{"run": storage.StatusRunning, "wait": storage.StatusWaitingForInput} {
 		db.Create(&storage.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
@@ -42,7 +39,7 @@ func TestListTasksIncludesLastReplies(t *testing.T) {
 	}
 	ev := storage.Event{Seq: 1, ID: "ev-1", Type: event.AgentWaitingInput, Source: "test", Severity: "info",
 		TaskID: "wait", Message: "m", Payload: `{"last_message":"Which test should I fix first?"}`, CreatedAt: now}
-	if err := inbox.Hook(db, ev); err != nil {
+	if err := inbox.Project(context.Background(), domain.Event(ev)); err != nil {
 		t.Fatal(err)
 	}
 

@@ -14,14 +14,10 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/config"
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
 )
 
 // TestReplyGuards covers the answers that never reach a terminal: web input off,
@@ -33,8 +29,7 @@ func TestReplyGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	tasks := task.NewManager(db, event.NewBus(db, log), nil, nil, nil, approval.NewManager(db, time.Minute),
-		usage.NewTracker(db), security.NewAuditor(db, log), log, task.Options{})
+	tasks := testTasks(db, log, task.Options{})
 	now := time.Now().UTC()
 	for id, st := range map[string]storage.TaskStatus{"run": storage.StatusRunning, "wait": storage.StatusWaitingForInput} {
 		db.Create(&storage.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,

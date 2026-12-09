@@ -4,6 +4,7 @@ package workspace
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,20 +15,19 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/storage"
 )
 
 type Manager struct {
-	db           *gorm.DB
+	repos        RepositoryStore
 	guard        *security.PathGuard
 	worktreeRoot string
 }
 
-func NewManager(db *gorm.DB, guard *security.PathGuard, worktreeRoot string) *Manager {
-	return &Manager{db: db, guard: guard, worktreeRoot: worktreeRoot}
+func NewManager(repos RepositoryStore, guard *security.PathGuard, worktreeRoot string) *Manager {
+	return &Manager{repos: repos, guard: guard, worktreeRoot: worktreeRoot}
 }
 
 // Guard exposes the filesystem boundary.
@@ -36,42 +36,37 @@ func (m *Manager) Guard() *security.PathGuard { return m.guard }
 var repoName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 // AddRepository registers a git repository inside an allowed root.
-func (m *Manager) AddRepository(name, path string) (storage.Repository, error) {
+func (m *Manager) AddRepository(ctx context.Context, name, path string) (domain.Repository, error) {
 	real, err := m.guard.Check(path)
 	if err != nil {
-		return storage.Repository{}, err
+		return domain.Repository{}, err
 	}
 	if name == "" {
 		name = filepath.Base(real)
 	}
 	if !repoName.MatchString(name) {
-		return storage.Repository{}, errors.New("repository name may only contain letters, digits, '.', '_' and '-' (max 64)")
+		return domain.Repository{}, errors.New("repository name may only contain letters, digits, '.', '_' and '-' (max 64)")
 	}
 	if !IsGitRepo(real) {
-		return storage.Repository{}, fmt.Errorf("%s is not a git repository", real)
+		return domain.Repository{}, fmt.Errorf("%s is not a git repository", real)
 	}
 	branch, _ := git(real, "rev-parse", "--abbrev-ref", "HEAD")
-	rec := storage.Repository{ID: uuid.NewString(), Name: name, Path: real, DefaultBranch: strings.TrimSpace(branch), CreatedAt: time.Now().UTC()}
-	if err := m.db.Create(&rec).Error; err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			return rec, errors.New("a repository with this name or path is already registered")
-		}
+	rec := domain.Repository{ID: uuid.NewString(), Name: name, Path: real, DefaultBranch: strings.TrimSpace(branch), CreatedAt: time.Now().UTC()}
+	if err := m.repos.Insert(ctx, rec); err != nil {
 		return rec, err
 	}
 	return rec, nil
 }
 
-func (m *Manager) ListRepositories() ([]storage.Repository, error) {
-	var out []storage.Repository
-	return out, m.db.Order("name").Find(&out).Error
+func (m *Manager) ListRepositories(ctx context.Context) ([]domain.Repository, error) {
+	return m.repos.List(ctx)
 }
 
 // FindRepository looks a repository up by ID or name.
-func (m *Manager) FindRepository(idOrName string) (storage.Repository, error) {
-	var rec storage.Repository
-	err := m.db.Where("id = ? OR name = ?", idOrName, idOrName).First(&rec).Error
-	if err != nil {
-		return rec, fmt.Errorf("repository %q is not registered", idOrName)
+func (m *Manager) FindRepository(ctx context.Context, idOrName string) (domain.Repository, error) {
+	rec, ok, err := m.repos.Find(ctx, idOrName)
+	if err != nil || !ok {
+		return domain.Repository{}, fmt.Errorf("repository %q is not registered", idOrName)
 	}
 	return rec, nil
 }
@@ -190,7 +185,7 @@ var Categories = []string{"coding", "code_review", "testing", "debugging", "rese
 func ValidCategory(c string) bool { _, ok := categoryGuidance[c]; return ok }
 
 // BuildPrompt assembles the task context sent to the agent.
-func BuildPrompt(t storage.Task) string {
+func BuildPrompt(t domain.Task) string {
 	var b strings.Builder
 	if g := categoryGuidance[t.Category]; g != "" {
 		b.WriteString(g)

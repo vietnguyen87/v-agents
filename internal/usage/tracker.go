@@ -3,35 +3,33 @@
 package usage
 
 import (
+	"context"
 	"time"
 
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-
 	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/domain"
 )
 
-type Tracker struct{ db *gorm.DB }
+type Tracker struct {
+	repo Repository
+	now  domain.Clock
+}
 
-func NewTracker(db *gorm.DB) *Tracker { return &Tracker{db: db} }
+func NewTracker(repo Repository, now domain.Clock) *Tracker { return &Tracker{repo: repo, now: now} }
 
 // Record stores the latest cumulative usage for one task session (replacing older numbers).
-func (t *Tracker) Record(taskID, provider, sessionID string, u *agent.Usage) error {
+func (t *Tracker) Record(ctx context.Context, taskID, provider, sessionID string, u *agent.Usage) error {
 	if u == nil {
 		return nil
 	}
-	now := time.Now().UTC()
-	rec := storage.AgentUsage{
+	now := t.now()
+	rec := domain.AgentUsage{
 		TaskID: taskID, Provider: provider, SessionID: sessionID,
 		InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
 		CacheReadTokens: u.CacheReadTokens, CacheCreationTokens: u.CacheCreationTokens,
 		CostUSD: u.CostUSD, Source: u.Source, CreatedAt: now, UpdatedAt: now,
 	}
-	return t.db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "task_id"}, {Name: "session_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "cost_usd", "source", "updated_at"}),
-	}).Create(&rec).Error
+	return t.repo.Upsert(ctx, rec)
 }
 
 // ProviderTotal sums usage for one provider.
@@ -49,13 +47,9 @@ type ProviderTotal struct {
 }
 
 // Summary returns per-provider totals since a point in time (zero = all time).
-func (t *Tracker) Summary(since time.Time) ([]ProviderTotal, error) {
-	var rows []storage.AgentUsage
-	tx := t.db.Model(&storage.AgentUsage{})
-	if !since.IsZero() {
-		tx = tx.Where("updated_at >= ?", since)
-	}
-	if err := tx.Find(&rows).Error; err != nil {
+func (t *Tracker) Summary(ctx context.Context, since time.Time) ([]ProviderTotal, error) {
+	rows, err := t.repo.UpdatedSince(ctx, since)
+	if err != nil {
 		return nil, err
 	}
 	by := map[string]*ProviderTotal{}
@@ -93,7 +87,6 @@ func (t *Tracker) Summary(since time.Time) ([]ProviderTotal, error) {
 }
 
 // ForTask returns usage rows of one task.
-func (t *Tracker) ForTask(taskID string) ([]storage.AgentUsage, error) {
-	var out []storage.AgentUsage
-	return out, t.db.Where("task_id = ?", taskID).Find(&out).Error
+func (t *Tracker) ForTask(ctx context.Context, taskID string) ([]domain.AgentUsage, error) {
+	return t.repo.ForTask(ctx, taskID)
 }

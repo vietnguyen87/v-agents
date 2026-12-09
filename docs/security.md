@@ -32,7 +32,9 @@ account can do anything you can. Treat tokens like SSH keys.
   process, so a local process sending bad tokens must not lock the phone out. Tokens have 256
   bits of entropy, so the lockout limits noise, not guessing. Audit: one `auth.failed` row for
   the first bad token of a window and one `auth.locked_out` row per lockout, not a row per
-  attempt.
+  attempt. A request the client cancels mid-check (the phone app navigating or going to the
+  background) is still checked to the end, so its valid token never counts as a bad one. The
+  windows follow the system wall clock: a clock step shifts them.
 - The WebSocket authenticates in its first frame (no tokens in URLs or logs).
 - Browser storage: the web client keeps its token in the browser's local storage. Browsers
   do not offer OS keychain access to web pages; a native client should use the platform's

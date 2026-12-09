@@ -27,14 +27,18 @@ import (
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/command"
 	"personal-ai-workspace/internal/config"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/notification/webhook"
+	"personal-ai-workspace/internal/notification/webpush"
 	"personal-ai-workspace/internal/power"
 	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/session"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
+	"personal-ai-workspace/internal/sysmetrics"
 	"personal-ai-workspace/internal/task"
 	"personal-ai-workspace/internal/usage"
 	"personal-ai-workspace/internal/workspace"
@@ -45,13 +49,15 @@ type App struct {
 	Cfg       config.Config
 	Log       *slog.Logger
 	DB        *gorm.DB
+	Tx        domain.TxRunner // one write transaction per use case, carried in ctx
+	Clock     domain.Clock
 	Tokens    *security.TokenStore
 	Audit     *security.Auditor
 	Bus       *event.Bus
 	Inbox     *notification.Inbox
 	Alerts    *notification.Alerts // nil unless the webhook or web push is configured
-	PushSubs  *notification.SubscriptionStore
-	WebPush   *notification.WebPush // nil unless notifications.web_push.enabled
+	PushSubs  *notification.Subscriptions
+	WebPush   *webpush.WebPush // nil unless notifications.web_push.enabled
 	Approvals *approval.Manager
 	Tasks     *task.Manager
 	Providers *agent.Registry
@@ -82,21 +88,22 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	a := &App{Cfg: cfg, Log: log, DB: db, StartedAt: time.Now().UTC(), Version: opt.Version}
-	a.Tokens = security.NewTokenStore(db, cfg.Auth.MaxFailedAttempts, config.Seconds(cfg.Auth.LockoutSeconds))
-	a.Audit = security.NewAuditor(db, log)
-	a.Bus = event.NewBus(db, log)
-	a.Inbox = notification.NewInbox(db)
-	a.Bus.AddHook(a.Inbox.Hook)
-	a.Approvals = approval.NewManager(db, config.Seconds(cfg.Approvals.TimeoutSeconds))
-	a.Usage = usage.NewTracker(db)
+	a := &App{Cfg: cfg, Log: log, DB: db, Tx: sqlite.NewTxRunner(db), Clock: domain.SystemClock, Version: opt.Version}
+	a.StartedAt = a.Clock()
+	a.Tokens = security.NewTokenStore(sqlite.NewTokenRepo(db), a.Clock, cfg.Auth.MaxFailedAttempts, config.Seconds(cfg.Auth.LockoutSeconds))
+	a.Audit = security.NewAuditor(sqlite.NewAuditRepo(db), a.Clock, log)
+	a.Bus = event.NewBus(sqlite.NewEventStore(db), a.Tx, a.Clock, log)
+	a.Inbox = notification.NewInbox(sqlite.NewNotificationRepo(db), a.Clock, log)
+	a.Bus.AddProjector(a.Inbox.Project)
+	a.Approvals = approval.NewManager(sqlite.NewApprovalRepo(db), a.Clock, config.Seconds(cfg.Approvals.TimeoutSeconds), log)
+	a.Usage = usage.NewTracker(sqlite.NewUsageRepo(db), a.Clock)
 	a.Tmux = &session.Tmux{Path: cfg.Tmux.Path, Socket: cfg.Tmux.SocketName, Width: cfg.Tmux.Width, Height: cfg.Tmux.Height, HistoryLimit: cfg.Tmux.HistoryLimit}
 
 	guard := security.NewPathGuard(cfg.Workspace.AllowedRepositoryPaths)
 	if err := os.MkdirAll(cfg.Workspace.WorktreeRoot, 0o700); err == nil {
 		guard.AddRoot(cfg.Workspace.WorktreeRoot)
 	}
-	a.Workspace = workspace.NewManager(db, guard, cfg.Workspace.WorktreeRoot)
+	a.Workspace = workspace.NewManager(sqlite.NewRepositoryRepo(db), guard, cfg.Workspace.WorktreeRoot)
 
 	a.Providers = agent.NewRegistry()
 	a.Providers.Register(&claude.Provider{Path: cfg.Agents.ClaudePath, PermissionMode: cfg.Agents.ClaudePermissionMode})
@@ -105,43 +112,56 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		a.Providers.Register(&mock.Provider{HostdPath: opt.HostdPath})
 	}
 
-	a.Monitor = resource.NewMonitor(db, a.Bus, log, cfg.Storage.DataDir,
+	a.Monitor = resource.NewMonitor(sqlite.NewMetricRepo(db), sysmetrics.Sampler{}, a.Bus, a.Clock, log, cfg.Storage.DataDir,
 		resource.Thresholds{CPU: cfg.Resources.CPUPercentThreshold, Memory: cfg.Resources.MemoryPercentThreshold, Disk: cfg.Resources.DiskPercentThreshold},
 		config.Seconds(max(cfg.Resources.SampleIntervalSeconds, 2)), config.Seconds(cfg.Resources.AlertCooldownSeconds),
 		time.Duration(max(cfg.Resources.MetricRetentionHours, 1))*time.Hour)
 
-	a.Tasks = task.NewManager(db, a.Bus, a.Providers, a.Tmux, a.Workspace, a.Approvals, a.Usage, a.Audit, log, task.Options{
+	a.Tasks = task.NewManager(task.Deps{
+		Tasks: sqlite.NewTaskRepo(db), Sessions: sqlite.NewAgentSessionRepo(db), Checks: sqlite.NewCheckRunRepo(db),
+		Tx: a.Tx, Now: a.Clock, Runner: a.Tmux, Worktrees: a.Workspace, Providers: a.Providers, Approvals: a.Approvals,
+		Events: a.Bus, Audit: a.Audit, Usage: a.Usage, Inbox: a.Inbox, Log: log,
+	}, task.Options{
 		MaxConcurrent: cfg.Agents.MaxConcurrentTasks, TasksDir: cfg.TasksDir(), SessionPrefix: cfg.Tmux.SessionPrefix,
 		HostdPath: opt.HostdPath, HookURL: a.HookURL(), DefaultProvider: cfg.Agents.DefaultProvider,
 		DefaultBaseRef: cfg.Workspace.DefaultBaseRef, DefaultIsolation: cfg.Workspace.DefaultIsolation,
 		RepoIsolation: repoIsolation(cfg, a.Workspace, log),
 	})
 	a.Monitor.SetCounter(a.Tasks)
-	a.PushSubs = notification.NewSubscriptionStore(db)
+	a.PushSubs = notification.NewSubscriptions(sqlite.NewPushSubscriptionRepo(db), a.Tx, a.Clock)
+	ctx := context.Background()
 	if wp := cfg.Notifications.WebPush; wp.Enabled {
-		key, err := notification.LoadOrCreateKey(db)
+		key, err := webpush.LoadOrCreateKey(ctx, sqlite.NewVAPIDKeyRepo(db))
 		if err != nil {
 			return nil, err
 		}
-		a.WebPush = notification.NewWebPush(key, wp.Subject, wp.IncludeExcerpt, a.PushSubs, a.Inbox.UnreadCount, log)
+		unread := func() int64 { return a.Inbox.UnreadCount(context.Background()) }
+		a.WebPush = webpush.New(key, wp.Subject, wp.IncludeExcerpt, a.PushSubs, unread, log)
 		// Rows from revoked tokens or another VAPID key (e.g. a restored database) can never work.
-		if err := a.PushSubs.Prune(a.WebPush.KeyHash()); err != nil {
+		if err := a.PushSubs.Prune(ctx, a.WebPush.KeyHash()); err != nil {
 			log.Warn("web push: pruning subscriptions failed", "err", err)
 		}
 	}
-	if cfg.Notifications.WebhookURL != "" || a.WebPush != nil {
-		var hook *notification.Webhook
-		if cfg.Notifications.WebhookURL != "" {
-			hook = notification.NewWebhook(cfg.Notifications.WebhookURL)
-		}
-		pushOpt := notification.PushOptions{AppURL: cfg.Notifications.AppURL, IncludeExcerpt: cfg.Notifications.IncludeExcerpt}
+	// Push to the user's phones first; the Teams webhook only when push reached no device.
+	var senders []notification.Sender
+	if a.WebPush != nil {
+		senders = append(senders, a.WebPush)
+	}
+	if cfg.Notifications.WebhookURL != "" {
+		senders = append(senders, webhook.New(cfg.Notifications.WebhookURL, cfg.Notifications.IncludeExcerpt))
+	}
+	if len(senders) > 0 {
 		a.Alerts = notification.NewAlerts(a.Bus, func(id string) string {
-			t, _ := a.Tasks.Get(id)
+			t, _ := a.Tasks.Get(context.Background(), id)
 			return t.Title
-		}, pushOpt, a.WebPush, hook, log)
+		}, notification.PushOptions{
+			AppURL: cfg.Notifications.AppURL,
+			// Compose the excerpt only when a destination may carry it.
+			IncludeExcerpt: cfg.Notifications.IncludeExcerpt || (a.WebPush != nil && cfg.Notifications.WebPush.IncludeExcerpt),
+		}, senders, log)
 	}
 
-	a.Commands = command.NewRegistry(db, a.Bus, a.Audit)
+	a.Commands = command.NewRegistry(sqlite.NewCommandHistoryRepo(db), a.Bus, a.Audit, a.Clock)
 	command.RegisterBuiltins(a.Commands, command.Deps{Tasks: a.Tasks, Usage: a.Usage, Monitor: a.Monitor, Workspace: a.Workspace})
 
 	a.Power = power.NewKeeper(log)
@@ -180,10 +200,11 @@ func (a *App) HookURL() string { return "http://" + a.HookAddr() }
 // EnsureBootstrapToken creates the first client token when none exists and writes
 // it to the bootstrap file (0600). The token itself is never logged.
 func (a *App) EnsureBootstrapToken() (path string, created bool, err error) {
-	if a.Tokens.Count() > 0 {
+	ctx := context.Background()
+	if a.Tokens.Count(ctx) > 0 {
 		return a.Cfg.Auth.BootstrapTokenFile, false, nil
 	}
-	_, secret, err := a.Tokens.Create("bootstrap")
+	_, secret, err := a.Tokens.Create(ctx, "bootstrap")
 	if err != nil {
 		return "", false, err
 	}
@@ -194,7 +215,7 @@ func (a *App) EnsureBootstrapToken() (path string, created bool, err error) {
 	if err := os.WriteFile(path, []byte(secret+"\n"), 0o600); err != nil {
 		return "", false, err
 	}
-	a.Audit.Record("hostd", "auth.bootstrap_token_created", "", path)
+	a.Audit.Record(ctx, "hostd", "auth.bootstrap_token_created", "", path)
 	return path, true, nil
 }
 
@@ -203,8 +224,8 @@ func (a *App) Serve(ctx context.Context) error {
 	if ok, why := a.Tmux.Available(); !ok {
 		a.Log.Warn("tmux unavailable; tasks cannot start", "reason", why)
 	}
-	rep := a.Tasks.Recover()
-	a.Audit.Record("hostd", "daemon.start", a.Cfg.Addr(), fmt.Sprintf("reattached=%d finished=%d unrecoverable=%d", len(rep.Reattached), len(rep.Finished), len(rep.Unrecoverable)))
+	rep := a.Tasks.Recover(ctx)
+	a.Audit.Record(ctx, "hostd", "daemon.start", a.Cfg.Addr(), fmt.Sprintf("reattached=%d finished=%d unrecoverable=%d", len(rep.Reattached), len(rep.Finished), len(rep.Unrecoverable)))
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -230,7 +251,14 @@ func (a *App) Serve(ctx context.Context) error {
 		t := time.NewTicker(6 * time.Hour)
 		defer t.Stop()
 		for {
-			a.Bus.Prune(time.Duration(max(a.Cfg.Events.RetentionDays, 1)) * 24 * time.Hour)
+			// Events and read Inbox entries share the retention window.
+			retention := time.Duration(max(a.Cfg.Events.RetentionDays, 1)) * 24 * time.Hour
+			if err := a.Bus.Prune(ctx, retention); err != nil {
+				a.Log.Warn("pruning old events failed", "err", err)
+			}
+			if err := a.Inbox.Prune(ctx, retention); err != nil {
+				a.Log.Warn("pruning old notifications failed", "err", err)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -309,7 +337,7 @@ func repoIsolation(cfg config.Config, ws *workspace.Manager, log *slog.Logger) m
 		if r.Isolation != "" {
 			out[name] = r.Isolation
 		}
-		if _, err := ws.FindRepository(name); err != nil {
+		if _, err := ws.FindRepository(context.Background(), name); err != nil {
 			log.Warn("workspace.repositories: no registered repository has this name; the setting applies once one does", "name", name)
 		}
 	}

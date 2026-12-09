@@ -9,7 +9,6 @@ import (
 
 	"personal-ai-workspace/internal/config"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/storage"
 )
 
 // Stream protocol (JSON text frames):
@@ -29,15 +28,16 @@ type wsIn struct {
 }
 
 type wsOut struct {
-	Type      string         `json:"type"`
-	Event     *storage.Event `json:"event,omitempty"`
-	LatestSeq int64          `json:"latest_seq,omitempty"`
-	Time      *time.Time     `json:"time,omitempty"`
-	Client    string         `json:"client,omitempty"`
-	Error     string         `json:"error,omitempty"`
+	Type      string     `json:"type"`
+	Event     *eventDTO  `json:"event,omitempty"`
+	LatestSeq int64      `json:"latest_seq,omitempty"`
+	Time      *time.Time `json:"time,omitempty"`
+	Client    string     `json:"client,omitempty"`
+	Error     string     `json:"error,omitempty"`
 }
 
 func (s *Server) stream(c *gin.Context) {
+	ctx := c.Request.Context() // stays live until the handler returns, hijacked or not
 	up := websocket.Upgrader{
 		ReadBufferSize: 4096, WriteBufferSize: 4096,
 		CheckOrigin: func(r *http.Request) bool {
@@ -59,7 +59,7 @@ func (s *Server) stream(c *gin.Context) {
 		conn.WriteJSON(wsOut{Type: "error", Error: "first message must be auth"})
 		return
 	}
-	client, err := s.d.Tokens.Verify(hello.Token, remoteIP(c.Request))
+	client, err := s.d.Tokens.Verify(c.Request.Context(), hello.Token, remoteIP(c.Request))
 	if err != nil {
 		s.auditAuthFailure(c.Request, err)
 		conn.WriteJSON(wsOut{Type: "error", Error: "authentication failed"})
@@ -91,18 +91,19 @@ func (s *Server) stream(c *gin.Context) {
 		conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return conn.WriteJSON(m)
 	}
-	if err := write(wsOut{Type: "hello", LatestSeq: s.d.Bus.LatestSeq(), Client: clientName}); err != nil {
+	if err := write(wsOut{Type: "hello", LatestSeq: s.d.Bus.LatestSeq(ctx), Client: clientName}); err != nil {
 		return
 	}
 	cursor := hello.Since
 	replay := func() bool {
 		for {
-			evs, err := s.d.Bus.List(event.Query{SinceSeq: cursor, Limit: 500})
+			evs, err := s.d.Bus.List(ctx, event.Query{SinceSeq: cursor, Limit: 500})
 			if err != nil {
 				return false
 			}
 			for i := range evs {
-				if err := write(wsOut{Type: "event", Event: &evs[i]}); err != nil {
+				dto := toEventDTO(evs[i])
+				if err := write(wsOut{Type: "event", Event: &dto}); err != nil {
 					return false
 				}
 				cursor = evs[i].Seq
@@ -126,7 +127,8 @@ func (s *Server) stream(c *gin.Context) {
 			if ev.Seq <= cursor {
 				continue // already sent during replay
 			}
-			if err := write(wsOut{Type: "event", Event: &ev}); err != nil {
+			dto := toEventDTO(ev)
+			if err := write(wsOut{Type: "event", Event: &dto}); err != nil {
 				return
 			}
 			cursor = ev.Seq
@@ -139,7 +141,7 @@ func (s *Server) stream(c *gin.Context) {
 			}
 		case <-hb.C:
 			now := time.Now().UTC()
-			if err := write(wsOut{Type: "heartbeat", Time: &now, LatestSeq: s.d.Bus.LatestSeq()}); err != nil {
+			if err := write(wsOut{Type: "heartbeat", Time: &now, LatestSeq: s.d.Bus.LatestSeq(ctx)}); err != nil {
 				return
 			}
 			conn.SetWriteDeadline(time.Now().Add(5 * time.Second))

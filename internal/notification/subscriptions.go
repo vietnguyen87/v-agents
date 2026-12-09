@@ -1,76 +1,88 @@
 package notification
 
 import (
+	"context"
+	"encoding/base64"
 	"errors"
-	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/domain"
 )
 
 // maxSubsPerToken caps the devices one client token may register; registering more
 // replaces the oldest (a reinstalled Home Screen app gets a new endpoint).
 const maxSubsPerToken = 10
 
-// SubscriptionStore keeps push subscriptions in the database. It implements SubStore.
-type SubscriptionStore struct{ db *gorm.DB }
+// b64 encodes subscription keys as stored and as the browser sends them.
+var b64 = base64.RawURLEncoding
 
-func NewSubscriptionStore(db *gorm.DB) *SubscriptionStore { return &SubscriptionStore{db: db} }
+// Sub is one device's push subscription, keys already decoded.
+type Sub struct {
+	ID       string
+	Endpoint string // capability URL: never logged, never returned in errors
+	P256dh   []byte // 65-byte uncompressed P-256 point
+	Auth     []byte // 16-byte auth secret
+}
+
+// Subscriptions holds the rules for Web Push subscriptions: who owns an endpoint, how many
+// devices a token keeps, and which rows can still be used.
+type Subscriptions struct {
+	repo SubscriptionRepository
+	tx   domain.TxRunner
+	now  domain.Clock
+}
+
+func NewSubscriptions(repo SubscriptionRepository, tx domain.TxRunner, now domain.Clock) *Subscriptions {
+	return &Subscriptions{repo: repo, tx: tx, now: now}
+}
 
 // Upsert stores a subscription for tokenID, taking over an existing row with the same
 // endpoint, and drops the token's oldest rows beyond the cap.
-func (s *SubscriptionStore) Upsert(tokenID, endpoint string, p256dh, auth []byte, keyHash string) error {
-	return s.db.Transaction(func(tx *gorm.DB) error {
-		var row storage.PushSubscription
-		if err := tx.Where("endpoint = ?", endpoint).Limit(1).Find(&row).Error; err != nil {
+func (s *Subscriptions) Upsert(ctx context.Context, tokenID, endpoint string, p256dh, auth []byte, keyHash string) error {
+	return s.tx.WithinTx(ctx, func(ctx context.Context) error {
+		row, found, err := s.repo.ByEndpoint(ctx, endpoint)
+		if err != nil {
 			return err
 		}
-		if row.ID == "" {
-			row = storage.PushSubscription{ID: uuid.NewString(), Endpoint: endpoint}
+		if !found {
+			row = domain.PushSubscription{ID: uuid.NewString(), Endpoint: endpoint}
 		}
 		// created_at is the latest registration, so the cap never evicts a phone that
 		// just re-registered.
-		row.CreatedAt = time.Now().UTC()
+		row.CreatedAt = s.now()
 		row.TokenID, row.KeyHash = tokenID, keyHash
 		row.P256dh, row.Auth = b64.EncodeToString(p256dh), b64.EncodeToString(auth)
 		// A (re-)registration starts with a clean delivery record: an earlier owner's or
 		// install's results say nothing about this subscription.
 		row.LastSuccessAt, row.LastError, row.LastErrorAt = nil, "", nil
-		if err := tx.Save(&row).Error; err != nil {
+		if err := s.repo.Save(ctx, row); err != nil {
 			return err
 		}
-		var keep []string
-		if err := tx.Model(&storage.PushSubscription{}).Where("token_id = ?", tokenID).
-			Order("created_at DESC").Order("id DESC").Limit(maxSubsPerToken).Pluck("id", &keep).Error; err != nil {
-			return err
-		}
-		return tx.Where("token_id = ? AND id NOT IN ?", tokenID, keep).Delete(&storage.PushSubscription{}).Error
+		return s.repo.KeepNewest(ctx, tokenID, maxSubsPerToken)
 	})
 }
 
 // Prune deletes rows that can never be used again: made with another VAPID key, or
 // owned by a revoked (or missing) token.
-func (s *SubscriptionStore) Prune(keyHash string) error {
-	return s.db.Where("key_hash <> ? OR token_id NOT IN (SELECT id FROM client_tokens WHERE revoked_at IS NULL)", keyHash).
-		Delete(&storage.PushSubscription{}).Error
+func (s *Subscriptions) Prune(ctx context.Context, keyHash string) error {
+	return s.repo.DeleteUnusable(ctx, keyHash)
 }
 
 // Active prunes unusable rows, then returns the rest with decoded keys.
-func (s *SubscriptionStore) Active(keyHash string) ([]Sub, error) {
-	if err := s.Prune(keyHash); err != nil {
+func (s *Subscriptions) Active(ctx context.Context, keyHash string) ([]Sub, error) {
+	if err := s.Prune(ctx, keyHash); err != nil {
 		return nil, err
 	}
-	var rows []storage.PushSubscription
-	if err := s.db.Where("key_hash = ?", keyHash).Find(&rows).Error; err != nil {
+	rows, err := s.repo.WithKey(ctx, keyHash)
+	if err != nil {
 		return nil, err
 	}
 	out := make([]Sub, 0, len(rows))
 	for _, r := range rows {
 		sub, err := decodeSub(r)
 		if err != nil {
-			s.Delete(r.ID) // stored keys are validated on the way in; a bad row cannot work
+			s.repo.Delete(ctx, r.ID) // stored keys are validated on the way in; a bad row cannot work
 			continue
 		}
 		out = append(out, sub)
@@ -78,7 +90,7 @@ func (s *SubscriptionStore) Active(keyHash string) ([]Sub, error) {
 	return out, nil
 }
 
-func decodeSub(r storage.PushSubscription) (Sub, error) {
+func decodeSub(r domain.PushSubscription) (Sub, error) {
 	p, err1 := b64.DecodeString(r.P256dh)
 	a, err2 := b64.DecodeString(r.Auth)
 	if err := errors.Join(err1, err2); err != nil {
@@ -88,15 +100,13 @@ func decodeSub(r storage.PushSubscription) (Sub, error) {
 }
 
 // Owned returns tokenID's row for endpoint, or false when the caller does not own one.
-func (s *SubscriptionStore) Owned(tokenID, endpoint string) (storage.PushSubscription, bool, error) {
-	var row storage.PushSubscription
-	err := s.db.Where("token_id = ? AND endpoint = ?", tokenID, endpoint).Limit(1).Find(&row).Error
-	return row, err == nil && row.ID != "", err
+func (s *Subscriptions) Owned(ctx context.Context, tokenID, endpoint string) (domain.PushSubscription, bool, error) {
+	return s.repo.Owned(ctx, tokenID, endpoint)
 }
 
 // OwnedSub is Owned with decoded keys, for sending a test.
-func (s *SubscriptionStore) OwnedSub(tokenID, endpoint string) (Sub, bool, error) {
-	row, ok, err := s.Owned(tokenID, endpoint)
+func (s *Subscriptions) OwnedSub(ctx context.Context, tokenID, endpoint string) (Sub, bool, error) {
+	row, ok, err := s.Owned(ctx, tokenID, endpoint)
 	if !ok || err != nil {
 		return Sub{}, false, err
 	}
@@ -105,23 +115,18 @@ func (s *SubscriptionStore) OwnedSub(tokenID, endpoint string) (Sub, bool, error
 }
 
 // DeleteOwned removes tokenID's row for endpoint and reports whether one existed.
-func (s *SubscriptionStore) DeleteOwned(tokenID, endpoint string) (bool, error) {
-	res := s.db.Where("token_id = ? AND endpoint = ?", tokenID, endpoint).Delete(&storage.PushSubscription{})
-	return res.RowsAffected > 0, res.Error
+func (s *Subscriptions) DeleteOwned(ctx context.Context, tokenID, endpoint string) (bool, error) {
+	return s.repo.DeleteOwned(ctx, tokenID, endpoint)
 }
 
-func (s *SubscriptionStore) Delete(id string) error {
-	return s.db.Delete(&storage.PushSubscription{}, "id = ?", id).Error
-}
+func (s *Subscriptions) Delete(ctx context.Context, id string) error { return s.repo.Delete(ctx, id) }
 
 // MarkSuccess records a delivery and clears the last error.
-func (s *SubscriptionStore) MarkSuccess(id string) error {
-	return s.db.Model(&storage.PushSubscription{}).Where("id = ?", id).
-		Updates(map[string]any{"last_success_at": time.Now().UTC(), "last_error": "", "last_error_at": nil}).Error
+func (s *Subscriptions) MarkSuccess(ctx context.Context, id string) error {
+	return s.repo.RecordSuccess(ctx, id, s.now())
 }
 
 // MarkError records why the last delivery failed (never contains the endpoint).
-func (s *SubscriptionStore) MarkError(id, msg string) error {
-	return s.db.Model(&storage.PushSubscription{}).Where("id = ?", id).
-		Updates(map[string]any{"last_error": msg, "last_error_at": time.Now().UTC()}).Error
+func (s *Subscriptions) MarkError(ctx context.Context, id, msg string) error {
+	return s.repo.RecordError(ctx, id, msg, s.now())
 }

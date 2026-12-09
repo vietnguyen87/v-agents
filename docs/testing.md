@@ -2,8 +2,12 @@
 
 ## Automated (deterministic, no AI provider)
 ```bash
-GOTOOLCHAIN=local go test ./...
+scripts/gate.sh fast   # go vet + go test -short ./... (end-to-end tests skip), ~10–20 s
+scripts/gate.sh full   # fast + go test ./tests/... + the browser suite, ~70 s
 ```
+CI (`.github/workflows/gate.yml`, `ubuntu-latest`) runs `full` on every push and pull request and
+uploads the Playwright report and traces when it fails. Plain `GOTOOLCHAIN=local go test ./...`
+still runs every Go suite.
 | Suite | Covers |
 |---|---|
 | `internal/config` | `AllowedHosts`; localhost default, refusal of 0.0.0.0/public binds, TLS requirement; `web_push` needs a subject (or `app_url`), https or mailto only |
@@ -22,7 +26,8 @@ GOTOOLCHAIN=local go test ./...
 | `internal/api` | Host allow-list (421 on every kind of route and the WebSocket upgrade); valid token works after the lockout (HTTP and WebSocket), bounded audit rows; approve of a cut request → 409, list fields; archive body and 409 with preview; worktree preview and removal endpoints; push routes: body validation (allowlist, P-256 point, 16-byte auth, `key_changed`), `push_disabled`, status/delete/test only for the caller's own rows, endpoint canonicalised; `/sw.js` served from the root with `no-cache`; repositories report `isolation` and the defaults, `branch_from` validation (`startpoint_test.go`); `GET /tasks/{id}/checks` (`checks_test.go`) |
 | `internal/app` | enabling Web Push alone builds the sender and the alert loop; the VAPID key survives a restart |
 | `internal/workspace` | task diff on temp repos: commits, uncommitted and untracked files, filter drivers not run (smudge included, at worktree add and restore, also behind `includeIf` onbranch/gitdir), `submodule.recurse` not followed by worktree add, literal pathspecs, symlinks not followed, unchanged paths refused, branch-start reflog; `.worktreeinclude` copy (ignored literal paths only, no overwrite, cap copies nothing, linked list refused); worktree removal (clean branch deleted, blockers, reset-away commits, ignored-file losses, location, prune and restore); start point (`startpoint_test.go`): ref checks, remote-branch split, fetch against a local bare remote (fails fast when unreachable, ignores the repository's ssh command), resolution, worktree from a given commit; check fingerprint (`fingerprint_test.go`): staged, unstaged and untracked content, no repository program run, links and FIFOs not followed |
-| `tests` (E2E) | builds `hostd`, runs `--self-test` and `--screenshot` against real tmux + git with the mock agent |
+| `tests` (E2E) | builds `hostd`, runs `--self-test` and `--screenshot` against real tmux + git with the mock agent; `--sandbox-serve` prints its JSON line, runs a task over the API and removes the sandbox on SIGTERM. Skipped under `-short` |
+| `tests/browser` | Playwright, see [Browser](#browser-playwright) |
 
 ### The self-test (`hostd --self-test report.json`)
 Runs a sandbox (temp data dir, private tmux server, temp git repo, mock agent) and drives it
@@ -43,7 +48,7 @@ over HTTP/WebSocket:
 14. **start_point** — the sandbox repo has a bare `origin`; the main checkout sits on `feat/local` with a commit of its own while `origin/master` has moved on. A task with default settings gets a worktree that starts at the freshly fetched `origin/master`, its diff lacks the feature commit, and it has no warning; "Branch from" `feat/local` starts at the feature commit; `branch_from` starting with `-` → 400; with the remote URL made unreachable the task still starts from the local `origin/master` and gets one `worktree.warning` naming the fetch failure and that commit
 15. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
 16. **lockout** — 13 bad tokens from the sandbox address → bad tokens get 429; the valid token still → 200 (runs last among the API steps)
-17. **hud** — host status/resources served; Work tab rendered
+17. **hud** — host status/resources served; a dashboard image drawn by hostd in Go (`internal/snapshot`, not the web app) is not blank
 
 The sandbox repository has a bare `origin` (`initRepoWithOrigin`). Tasks made by the older steps
 (`CreateTaskFor`) ask for isolation `auto` explicitly, so they do not depend on the new default
@@ -52,10 +57,45 @@ The sandbox repository has a bare `origin` (`initRepoWithOrigin`). Tasks made by
 The self-test does not cover Web Push: no step subscribes a device or sends a push. Push is
 covered by the unit tests above (no network) and by the manual checks below.
 
+### The test sandbox server (`hostd --sandbox-serve`)
+Starts the same sandbox as the self-test (mock agent by default, nothing seeded) and prints one JSON
+line, `{"url":"http://127.0.0.1:<port>","token":"pat_…","repo":"<abs path>"}`, then serves until
+SIGINT/SIGTERM/SIGHUP and removes the sandbox. The browser suite uses it; it is not for real use.
+Claude Code and Codex are not disabled in it: a task created with that provider would run the
+real agent with your login. The server listens on `127.0.0.1` only and needs the printed token. If the
+process is killed with SIGKILL, remove the leftovers by hand: `tmux -L pa-selftest-<pid>-<n>
+kill-server` (`tmux -L <name> ls` to find it; sockets are under `$TMUX_TMPDIR` or `/tmp/tmux-$UID`)
+and the `hostd-sandbox-*` directory in `$TMPDIR`.
+
 The mock agent (`internal/agent/mock`) is a real process using the same hook protocol as
 Claude Code, but it never contacts an AI service. Its `write_files` scenario writes the files
 named in `files:a,b` (relative to its working directory, never outside it), then waits like
 `idle`. Passing these steps proves the harness, not a provider.
+
+## Browser (Playwright)
+```bash
+cd tests/browser && npm ci && npx playwright install webkit && npx playwright test
+```
+Drives the web app (`apps/mobile/web`) in WebKit with the iPhone 15 preset against
+`hostd --sandbox-serve`, which Playwright builds and starts (`playwright.config.ts`) and stops
+with SIGTERM. Each spec creates its own mock task through the API, looks only at that task and
+cancels it if still open; nothing is seeded. Waits are on visible state, never fixed sleeps;
+a trace and screenshot are kept only for a failed spec. About 6 s once `hostd` is built.
+
+| Spec | Checks |
+|---|---|
+| `connect` | a `#token=` link connects (green dot), no profile sheet, the token leaves the URL; without a token the profile sheet opens |
+| `approve` | the Inbox item shows the whole command; Approve → COMPLETED; the item then reads Approved with a grey bar and leaves the Approvals filter; opening the task marks all its items read |
+| `question` | an agent question shows option buttons (single-select replaces, multi-select keeps both); Send stays off until both are answered; the agent receives the answers → COMPLETED |
+| `reply` | a waiting task's Inbox item shows the agent's last reply; a quick-reply chip is sent and the agent's next reply appears |
+| `new-task` | the form (mock agent, own directory, worktree) makes one task on a double tap; the sheet shows the isolated worktree, Checks (pass, fail with exit code and output, unknown) and Changes |
+
+Each spec was checked once against the bug it guards (2026-12-09). The fixes `a2d2016`, `cfa5915`
+and `8d1d487` no longer revert cleanly (the code moved on, `cfa5915`'s logic is now on the server),
+so the matching lines of today's `app.js` were removed instead: without the disabled Create button
+`new-task` got 2 tasks; without the outcome label, grey bar and open filter `approve` saw "Needs
+approval"; without the read-all on opening a task `approve` kept 1 unread item. Not covered: the
+45 s launch timeout of `a2d2016` (the sandbox's remote is local, so the fetch is never slow).
 
 ## Real Claude Code (opt-in, uses your Claude account)
 ```bash
@@ -98,8 +138,9 @@ task started by your own hostd asks for "Hooks need review" once more.
   sandbox repositories only. See the [roadmap](project-roadmap.md).
 - FortiClient VPN, LAN-from-phone and Tailscale connectivity: configuration paths are
   implemented and documented; real connectivity must be tested in your environment.
-- The web client was syntax-checked and its API calls are the ones exercised by the E2E
-  suite, but it has not been driven in a real phone browser by an automated test.
+- The browser suite runs desktop WebKit, not iOS Safari: Home Screen install, standalone mode,
+  Web Push delivery, the back swipe's feel and the iOS Settings text stay on the iPhone checklist
+  below.
 - Native SSH client flows (key auth, fingerprint prompt) are those of your SSH app; hostd only
   reports the fingerprints and the attach command.
 

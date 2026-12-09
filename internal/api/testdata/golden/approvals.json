@@ -1,0 +1,64 @@
+{
+  "body": {
+    "approvals": [
+      {
+        "action": "Bash",
+        "created_at": "2026-01-02T03:09:05Z",
+        "decided_at": null,
+        "decision_note": "",
+        "expires_at": "2099-01-01T00:00:00Z",
+        "id": "appr-1",
+        "inbox_fit": true,
+        "input_cut": false,
+        "provider": "claude",
+        "reason": "run the tests",
+        "risk_level": "medium",
+        "session_id": "sess-wait",
+        "status": "pending",
+        "target": "go test ./...",
+        "target_shown": "go test ./...",
+        "task_id": "task-wait",
+        "tool_input": "{\"command\":\"go test ./...\"}"
+      },
+      {
+        "action": "Edit",
+        "created_at": "2026-01-02T03:08:05Z",
+        "decided_at": "2026-01-02T03:12:05Z",
+        "decision_note": "ok",
+        "expires_at": "2026-01-02T03:13:05Z",
+        "id": "appr-2",
+        "inbox_fit": true,
+        "input_cut": false,
+        "provider": "codex",
+        "reason": "",
+        "risk_level": "low",
+        "session_id": "sess-done",
+        "status": "approved",
+        "target": "go.mod",
+        "target_shown": "go.mod",
+        "task_id": "task-done",
+        "tool_input": "{\"file_path\":\"go.mod\"}"
+      },
+      {
+        "action": "Bash",
+        "created_at": "2026-01-02T03:07:05Z",
+        "decided_at": null,
+        "decision_note": "",
+        "expires_at": "2026-01-02T03:08:05Z",
+        "id": "appr-3",
+        "inbox_fit": true,
+        "input_cut": false,
+        "provider": "claude",
+        "reason": "",
+        "risk_level": "high",
+        "session_id": "sess-wait",
+        "status": "pending",
+        "target": "rm -rf build",
+        "target_shown": "rm -rf build",
+        "task_id": "task-wait",
+        "tool_input": "{\"command\":\"rm -rf build\"}"
+      }
+    ]
+  },
+  "status": 200
+}

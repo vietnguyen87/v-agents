@@ -1,0 +1,6 @@
+{
+  "body": {
+    "error": "invalid command parameters: task_id is required"
+  },
+  "status": 422
+}
