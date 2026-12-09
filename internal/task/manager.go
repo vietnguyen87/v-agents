@@ -50,6 +50,8 @@ type Options struct {
 	// overrides it per registered repository name.
 	DefaultIsolation string
 	RepoIsolation    map[string]string
+	// AutoArchiveAfter archives finished tasks idle this long (0: off); see Monitor.autoArchive.
+	AutoArchiveAfter time.Duration
 }
 
 // Deps are the manager's collaborators, all behind ports.

@@ -32,6 +32,9 @@ type Repository interface {
 	CountInMainCheckout(ctx context.Context, repoPath, excludeID string) (int64, error)
 	// OldestQueued returns the QUEUED task created first; ok is false when none is queued.
 	OldestQueued(ctx context.Context) (t domain.Task, ok bool, err error)
+	// IdleFinished returns at most limit finished (domain.TaskStatus.Terminal), unarchived
+	// tasks whose last activity is before `before`, least recently active first.
+	IdleFinished(ctx context.Context, before time.Time, limit int) ([]domain.Task, error)
 	// ApplyTransition stores tr and the facts written with it, and returns the task as
 	// stored afterwards.
 	ApplyTransition(ctx context.Context, id string, tr domain.Transition, f TransitionFacts) (domain.Task, error)

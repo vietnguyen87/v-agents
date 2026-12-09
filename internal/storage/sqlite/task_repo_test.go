@@ -228,3 +228,28 @@ func TestCheckRunRepo(t *testing.T) {
 		t.Fatal("pruning one task touched another")
 	}
 }
+
+func TestTaskRepoIdleFinished(t *testing.T) {
+	db, _ := openTx(t)
+	repo, ctx := NewTaskRepo(db), context.Background()
+	insertTask(t, repo, "failed-old", domain.StatusFailed, -3*time.Hour)
+	insertTask(t, repo, "done-old", domain.StatusCompleted, -2*time.Hour)
+	insertTask(t, repo, "cancelled-old", domain.StatusCancelled, -time.Hour)
+	insertTask(t, repo, "done-recent", domain.StatusCompleted, time.Hour)
+	insertTask(t, repo, "done-archived", domain.StatusCompleted, -4*time.Hour, func(tk *domain.Task) { tk.Archived = true })
+	insertTask(t, repo, "waiting-old", domain.StatusWaitingForInput, -4*time.Hour)
+	insertTask(t, repo, "queued-old", domain.StatusQueued, -4*time.Hour)
+
+	ts, err := repo.IdleFinished(ctx, taskAt, 10)
+	if err != nil || !slices.Equal(taskIDs(ts), []string{"failed-old", "done-old", "cancelled-old"}) {
+		t.Fatalf("idle finished: %v %v", taskIDs(ts), err)
+	}
+	if ts, _ := repo.IdleFinished(ctx, taskAt, 2); !slices.Equal(taskIDs(ts), []string{"failed-old", "done-old"}) {
+		t.Fatalf("limit: %v", taskIDs(ts))
+	}
+	// The cutoff is compared as an instant, whatever its time zone.
+	ict := time.FixedZone("ICT", 7*3600)
+	if ts, _ := repo.IdleFinished(ctx, taskAt.Add(-90*time.Minute).In(ict), 10); !slices.Equal(taskIDs(ts), []string{"failed-old", "done-old"}) {
+		t.Fatalf("cutoff in another zone: %v", taskIDs(ts))
+	}
+}

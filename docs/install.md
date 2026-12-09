@@ -138,10 +138,17 @@ be reachable: on a corporate network (for example a company GitLab) turn the VPN
 workspace:
   default_base_ref: ""          # off: a new worktree starts from the main checkout's HEAD, no fetch
   default_isolation: worktree   # auto | worktree | none
+  auto_archive_after_days: 7    # 0 = off
   repositories:
     <registered-name>:
       isolation: auto           # this repository keeps the first task in the main checkout
 ```
+
+Once an hour hostd archives finished tasks (completed, failed or cancelled) that have had no
+activity for `auto_archive_after_days` days, as the user `system` in the audit log. It removes a
+task's worktree only when that deletes nothing; a task whose worktree has uncommitted work, files
+found only there, or a pending approval is left as it is, with no Inbox entry. Resume brings an
+archived task and its worktree back.
 
 ## Codex CLI (optional)
 - Log in to `codex` as usual. hostd registers its hooks for each Codex launch, so no Codex
