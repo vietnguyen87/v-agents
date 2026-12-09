@@ -63,6 +63,24 @@ func TestTokenRepoWithTokenStore(t *testing.T) {
 	}
 }
 
+// On the real database, a cancelled request still verifies a valid token and writes no
+// failure audit; the audit entry of a cancelled request is still stored.
+func TestCancelledRequestsOnRealDatabase(t *testing.T) {
+	db, _ := openTx(t)
+	s := security.NewTokenStore(NewTokenRepo(db), domain.SystemClock, 1, time.Minute)
+	_, secret, _ := s.Create(context.Background(), "phone")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.Verify(ctx, secret, "a"); err != nil {
+		t.Fatalf("valid token on a cancelled request: %v", err)
+	}
+	a := security.NewAuditor(NewAuditRepo(db), domain.SystemClock, quietLog())
+	a.Record(ctx, "phone", "approval.approve", "id", "")
+	if got, _ := a.Recent(context.Background(), 10); len(got) != 1 {
+		t.Fatalf("audit rows = %d, want 1", len(got))
+	}
+}
+
 func TestTokenRepoActiveMissing(t *testing.T) {
 	db, _ := openTx(t)
 	r := NewTokenRepo(db)

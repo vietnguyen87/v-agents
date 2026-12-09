@@ -143,6 +143,10 @@ func (s *TokenStore) Verify(ctx context.Context, secret, remote string) (domain.
 	if !wellFormed {
 		return domain.ClientToken{}, s.fail(remote)
 	}
+	// The lookup ignores the caller's cancellation: a client that goes away mid-request
+	// (the phone app navigating or going to the background) must not turn its valid token
+	// into a counted, audited failure. Other storage errors still count, as before.
+	ctx = context.WithoutCancel(ctx)
 	rec, ok, err := s.repo.ActiveByHash(ctx, HashSecret(secret))
 	if err != nil || !ok {
 		return domain.ClientToken{}, s.fail(remote)

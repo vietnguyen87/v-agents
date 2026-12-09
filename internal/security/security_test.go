@@ -61,7 +61,11 @@ func (m *memTokens) ActiveByID(_ context.Context, id string) (domain.ClientToken
 	return m.find(func(t domain.ClientToken) bool { return t.ID == id })
 }
 
-func (m *memTokens) ActiveByHash(_ context.Context, h string) (domain.ClientToken, bool, error) {
+// ActiveByHash fails on a cancelled ctx, as the database does.
+func (m *memTokens) ActiveByHash(ctx context.Context, h string) (domain.ClientToken, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.ClientToken{}, false, err
+	}
 	return m.find(func(t domain.ClientToken) bool { return t.TokenHash == h })
 }
 
@@ -232,7 +236,11 @@ type memAudit struct {
 	err  error
 }
 
-func (m *memAudit) Insert(_ context.Context, l domain.AuditLog) error {
+// Insert fails on a cancelled ctx, as the database does.
+func (m *memAudit) Insert(ctx context.Context, l domain.AuditLog) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if m.err != nil {
 		return m.err
 	}
@@ -265,6 +273,37 @@ func TestAuditorRedactsAndSwallowsErrors(t *testing.T) {
 	}
 	var nilAuditor *Auditor
 	nilAuditor.Record(ctx, "a", "b", "c", "d") // must not panic
+}
+
+// A request cancelled while its token is checked neither fails a valid token nor counts
+// toward a lockout.
+func TestVerifyIgnoresCancellation(t *testing.T) {
+	clock := newClock()
+	s := NewTokenStore(&memTokens{}, clock.now, 3, time.Minute)
+	_, secret, _ := s.Create(context.Background(), "phone")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < 5; i++ {
+		if _, err := s.Verify(ctx, secret, "127.0.0.1"); err != nil {
+			t.Fatalf("valid token on a cancelled request: %v", err)
+		}
+	}
+	_, err := s.Verify(context.Background(), "pat_bad", "127.0.0.1")
+	var ae *AuthError
+	if !errors.As(err, &ae) || ae.Action != "auth.failed" {
+		t.Fatalf("first bad token after cancelled valid ones: %+v, want the window's first failure", err)
+	}
+}
+
+// An entry is stored even when the caller's ctx is already cancelled.
+func TestAuditorRecordsOnCancelledContext(t *testing.T) {
+	repo := &memAudit{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	NewAuditor(repo, newClock().now, nil).Record(ctx, "phone", "approval.approve", "id", "")
+	if len(repo.rows) != 1 {
+		t.Fatalf("audit rows = %d, want 1", len(repo.rows))
+	}
 }
 
 // Recent caps the limit at 500 and defaults to 100.
