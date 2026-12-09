@@ -309,8 +309,11 @@ func (m *Manager) activeCount(ctx context.Context) int64 {
 	return n
 }
 
-// transitionLocked moves a task to a new state, persisting and announcing it.
-// Callers hold m.mu.
+// transitionLocked moves a task to a new state. The stored change, its audit record, its
+// event and the Inbox entry projected from that event commit in one transaction: when any
+// of them fails nothing is stored, t is left as it was and the error is returned, so the
+// phone is never left without the news of a state it cannot see. Callers hold m.mu (lock
+// order: m.mu, then the transaction) and do no terminal or git work inside it.
 func (m *Manager) transitionLocked(ctx context.Context, t *domain.Task, to domain.TaskStatus, reason string, f TransitionFacts) error {
 	if t.Status == to && f == (TransitionFacts{}) {
 		return nil
@@ -319,20 +322,27 @@ func (m *Manager) transitionLocked(ctx context.Context, t *domain.Task, to domai
 	if err != nil {
 		return err
 	}
+	var stored domain.Task
+	err = m.d.Tx.WithinTx(ctx, func(ctx context.Context) error {
+		var err error
+		if stored, err = m.d.Tasks.ApplyTransition(ctx, t.ID, tr, f); err != nil || tr.From == to {
+			return err
+		}
+		m.d.Audit.Record(ctx, "task-manager", "task.transition", t.ID, fmt.Sprintf("%s -> %s %s", tr.From, to, reason))
+		_, err = m.d.Events.Publish(ctx, event.Draft{Type: event.TaskStatusChanged, Source: "task-manager", TaskID: t.ID,
+			SessionID: stored.SessionID, Message: fmt.Sprintf("%s: %s → %s", stored.Title, tr.From, to),
+			Payload: map[string]any{"from": tr.From, "to": to, "reason": reason}})
+		return err
+	})
+	if err != nil {
+		m.d.Log.Warn("task transition not stored", "task", t.ID, "from", tr.From, "to", to, "err", err)
+		return err
+	}
 	if tr.Finished != nil {
 		m.hooked.Delete(t.SessionID)
 		m.prompts.Delete(t.SessionID)
 	}
-	stored, err := m.d.Tasks.ApplyTransition(ctx, t.ID, tr, f)
-	if err != nil {
-		return err
-	}
 	*t = stored
-	if tr.From != to {
-		m.d.Audit.Record(ctx, "task-manager", "task.transition", t.ID, fmt.Sprintf("%s -> %s %s", tr.From, to, reason))
-		m.d.Events.Publish(ctx, event.Draft{Type: event.TaskStatusChanged, Source: "task-manager", TaskID: t.ID, SessionID: t.SessionID,
-			Message: fmt.Sprintf("%s: %s → %s", t.Title, tr.From, to), Payload: map[string]any{"from": tr.From, "to": to, "reason": reason}})
-	}
 	return nil
 }
 
