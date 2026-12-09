@@ -33,19 +33,32 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 | `check` | Check classifier: recognises test, build and lint commands in a shell line, and whether their exit status is the check's (`classify.go`) |
 | `session` | Session Manager: tmux wrapper (dedicated socket), in-pane launcher (`run-agent`) |
 | `agent` + `agent/claude`, `agent/codex`, `agent/mock` | Agent Adapter Registry and adapters; capabilities are explicit |
-| `workspace` | Context Manager: repositories, git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly, category guidance, the hand-off instruction appended to every first prompt (format only, never parsed); read-only task diffs (`diff.go`); the shared hardened git runner (`gitrun.go`) |
-| `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser |
+| `workspace` | Context Manager: repositories (registry through `RepositoryStore`, `ports.go`; git commands still run here), git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly, category guidance, the hand-off instruction appended to every first prompt (format only, never parsed); read-only task diffs (`diff.go`); the shared hardened git runner (`gitrun.go`) |
+| `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser, confirmation tokens. Reaches storage and other modules through `command/ports.go` (`HistoryRepository`, `Events`, `Auditor`, narrow `Tasks`, `Usage`, `Host`, `Repositories`) |
 | `approval` | Permission Manager: requests, validation, delivery to waiting provider hooks |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
 | `notification` | Rules only: Inbox entries derived from important events (`inbox.go`), subscription rules (`subscriptions.go`), the alert loop (`alerts.go`) and message composition (`compose.go`). Delivery is behind `notification.Sender`: Web Push to subscribed phones (`notification/webpush/`, which also holds the VAPID key), Teams webhook as fallback (`notification/webhook/`) |
-| `resource` | Resource Monitor: CPU/memory/disk/load, thresholds, history |
-| `usage` | Usage Tracker: provider-reported tokens/cost only |
+| `resource` | Resource Monitor: thresholds, alert cooldown, history retention. Reads the host through `resource.Sampler`, storage through `MetricRepository` (`ports.go`) |
+| `sysmetrics` | Host sampler: CPU, memory, disk and load via gopsutil; implements `resource.Sampler` |
+| `usage` | Usage Tracker: provider-reported tokens/cost only; storage through `usage.Repository` (`ports.go`) |
 | `power` | Keeps the Mac awake (`caffeinate`) while tasks are active |
-| `security` | Tokens, lockout, audit log, log redaction, filesystem boundaries |
-| `storage`, `storage/sqlite` | Records, SQLite open/migrate/backup/restore |
+| `security` | Tokens, lockout, audit log, log redaction, filesystem boundaries; storage through `TokenRepository` and `AuditRepository` (`ports.go`) |
+| `storage`, `storage/sqlite` | Records, SQLite open/migrate/backup/restore; adapters for module ports (`token_repo.go`, `audit_repo.go`, `usage_repo.go`, `metric_repo.go`, `repository_repo.go`, `command_history_repo.go`) |
 | `api` | HTTP/WebSocket translation only; no business rules |
 | `app` | Composition root and listeners |
 | `selftest`, `snapshot` | Sandboxed end-to-end check and dashboard rendering |
+
+### Ports, clocks and cancellation
+
+The modules that moved behind ports (`security`, `usage`, `resource`, `command`, the workspace
+registry) keep their rules in the package. The composition root (`internal/app`, `cmd/hostd`) wires the adapters.
+
+- Lockout windows, the resource alert cooldown and confirmation-token expiry are measured on the
+  injected `domain.Clock`. In production that is `domain.SystemClock`: the wall clock in UTC, with no
+  monotonic reading, so a system clock step shifts these windows. They are minutes long; this was accepted.
+- Audit entries, command history and the token lookup in `TokenStore.Verify` ignore request cancellation
+  (`context.WithoutCancel`). A client that disconnects cannot drop a record, and its valid token is not
+  counted as a failure.
 
 ## Agent execution
 
@@ -323,7 +336,7 @@ is present). `push_subscriptions` was added by `0005_push_subscriptions.sql`. `c
 ## Extension points
 
 `agent.Provider` (new agents), `command.Command` (new tools, e.g. GitLab), `event.Projector`
-(derived Inbox entries), `resource.Counter`. Outbound alerts are added as `notification.Sender`
+(derived Inbox entries), `resource.Counter` (`internal/resource/ports.go`). Outbound alerts are added as `notification.Sender`
 implementations, tried in order by the alert loop (see [Alerts and Web Push](#alerts-and-web-push));
 `webhook.Webhook` is the Teams fallback, wired in `internal/app/app.go`. Multi-host, cloud sync, PostgreSQL and a push relay of hostd's own are
 intentionally not implemented: Web Push goes straight from hostd to the browser's push service.
