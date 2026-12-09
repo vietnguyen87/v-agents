@@ -1,0 +1,11 @@
+{
+  "name": "v-agents-browser-tests",
+  "private": true,
+  "description": "Playwright specs that drive the phone web app against hostd --sandbox-serve (mock agent only).",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}
