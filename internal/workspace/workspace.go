@@ -49,7 +49,7 @@ func (m *Manager) AddRepository(ctx context.Context, name, path string) (domain.
 	if !m.IsGitRepo(real) {
 		return domain.Repository{}, fmt.Errorf("%s is not a git repository", real)
 	}
-	branch, _ := m.git.Plain(real, "rev-parse", "--abbrev-ref", "HEAD")
+	branch, _ := m.reader(real).git("rev-parse", "--abbrev-ref", "HEAD")
 	rec := domain.Repository{ID: uuid.NewString(), Name: name, Path: real, DefaultBranch: strings.TrimSpace(branch), CreatedAt: time.Now().UTC()}
 	if err := m.repos.Insert(ctx, rec); err != nil {
 		return rec, err
@@ -72,7 +72,7 @@ func (m *Manager) FindRepository(ctx context.Context, idOrName string) (domain.R
 
 // IsGitRepo reports whether dir is inside a git work tree.
 func (m *Manager) IsGitRepo(dir string) bool {
-	out, err := m.git.Plain(dir, "rev-parse", "--is-inside-work-tree")
+	out, err := m.reader(dir).git("rev-parse", "--is-inside-work-tree")
 	return err == nil && strings.TrimSpace(out) == "true"
 }
 
@@ -102,7 +102,7 @@ func (m *Manager) CreateWorktree(repoPath, taskID, start string) (path, branch s
 
 // CurrentBranch returns the checked-out branch of dir, or "".
 func (m *Manager) CurrentBranch(dir string) string {
-	out, err := m.git.Plain(dir, "rev-parse", "--abbrev-ref", "HEAD")
+	out, err := m.reader(dir).git("rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
 		return ""
 	}
@@ -110,7 +110,7 @@ func (m *Manager) CurrentBranch(dir string) string {
 }
 
 // Git runs a read-only git command in dir (repository health checks).
-func (m *Manager) Git(dir string, args ...string) (string, error) { return m.git.Plain(dir, args...) }
+func (m *Manager) Git(dir string, args ...string) (string, error) { return m.reader(dir).git(args...) }
 
 // categoryGuidance gives the agent a one-line framing per task category. Project
 // instructions (CLAUDE.md, AGENTS.md) stay with the provider's native context.

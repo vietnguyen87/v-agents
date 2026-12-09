@@ -26,10 +26,6 @@ type recRunner struct{ calls []gitCall }
 
 func (r *recRunner) Reader(dir string) Git  { return recGit{r, gitCall{mode: "read", dir: dir}} }
 func (r *recRunner) Mutator(dir string) Git { return recGit{r, gitCall{mode: "mutate", dir: dir}} }
-func (r *recRunner) Plain(dir string, args ...string) (string, error) {
-	r.calls = append(r.calls, gitCall{mode: "plain", dir: dir, args: args})
-	return "", nil
-}
 
 type recGit struct {
 	r *recRunner
@@ -109,6 +105,27 @@ func TestFetchRefRunsLockedDown(t *testing.T) {
 	for _, kv := range []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", fetchProtocols, "GIT_SSH_COMMAND=" + sshFetchCommand} {
 		if !slices.Contains(c.env, kv) {
 			t.Errorf("env %v lacks %s", c.env, kv)
+		}
+	}
+}
+
+// Repository checks read a repository the agent can configure, so they must use the
+// hardened reader, never a mutating runner.
+func TestRepositoryChecksUseTheReader(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	rec := &recRunner{}
+	m := NewManager(nil, security.NewPathGuard([]string{root}), rec, "")
+	m.IsGitRepo(root)
+	m.CurrentBranch(root)
+	if _, err := m.Git(root, "status", "--porcelain"); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.calls) != 3 {
+		t.Fatalf("calls %+v", rec.calls)
+	}
+	for _, c := range rec.calls {
+		if c.mode != "read" || c.dir != root {
+			t.Errorf("git %s ran on the %s runner in %s", strings.Join(c.args, " "), c.mode, c.dir)
 		}
 	}
 }

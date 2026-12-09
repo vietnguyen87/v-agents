@@ -56,17 +56,6 @@ func (Runner) Mutator(dir string) workspace.Git {
 	return r
 }
 
-// Plain runs git with fixed arguments (never through a shell) and none of the hardening.
-func (Runner) Plain(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		return out.String(), errors.New(strings.TrimSpace(errb.String()))
-	}
-	return out.String(), nil
-}
-
 // reader runs git commands in one work tree: no optional index locks, no filesystem
 // monitor, pathspecs taken literally, and every configured clean/smudge/process filter
 // driver blanked (wherever its attributes come from), so a checkout writes files as

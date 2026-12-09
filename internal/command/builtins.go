@@ -206,6 +206,13 @@ type DoctorReport struct {
 	Checks     []DoctorCheck `json:"checks"`
 }
 
+// unreadable is a failed check for a git call that did not answer (error, timeout): the
+// state is unknown, so it is not reported as fine.
+func unreadable(name string, err error) DoctorCheck {
+	msg, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
+	return DoctorCheck{name, false, "could not read: " + msg}
+}
+
 // Doctor inspects a repository without modifying it (no fetch, no writes).
 func Doctor(ws Repositories, repo domain.Repository) DoctorReport {
 	rep := DoctorReport{Repository: repo.Name}
@@ -219,19 +226,22 @@ func Doctor(ws Repositories, repo domain.Repository) DoctorReport {
 		return rep
 	}
 	rep.Branch = ws.CurrentBranch(path)
-	status, _ := ws.Git(path, "status", "--porcelain")
-	changed := 0
-	untracked := 0
-	for _, l := range strings.Split(strings.TrimSpace(status), "\n") {
-		switch {
-		case l == "":
-		case strings.HasPrefix(l, "??"):
-			untracked++
-		default:
-			changed++
+	if status, err := ws.Git(path, "status", "--porcelain"); err != nil {
+		rep.Checks = append(rep.Checks, unreadable("working tree", err))
+	} else {
+		changed := 0
+		untracked := 0
+		for _, l := range strings.Split(strings.TrimSpace(status), "\n") {
+			switch {
+			case l == "":
+			case strings.HasPrefix(l, "??"):
+				untracked++
+			default:
+				changed++
+			}
 		}
+		rep.Checks = append(rep.Checks, DoctorCheck{"working tree", changed == 0, fmt.Sprintf("%d changed, %d untracked files", changed, untracked)})
 	}
-	rep.Checks = append(rep.Checks, DoctorCheck{"working tree", changed == 0, fmt.Sprintf("%d changed, %d untracked files", changed, untracked)})
 	if out, err := ws.Git(path, "rev-list", "--left-right", "--count", "@{u}...HEAD"); err == nil {
 		f := strings.Fields(out)
 		if len(f) == 2 {
@@ -243,14 +253,20 @@ func Doctor(ws Repositories, repo domain.Repository) DoctorReport {
 	if out, err := ws.Git(path, "log", "-1", "--format=%h %s (%cr)"); err == nil {
 		rep.Checks = append(rep.Checks, DoctorCheck{"last commit", true, strings.TrimSpace(out)})
 	}
-	stash, _ := ws.Git(path, "stash", "list")
-	n := 0
-	if s := strings.TrimSpace(stash); s != "" {
-		n = len(strings.Split(s, "\n"))
+	if stash, err := ws.Git(path, "stash", "list"); err != nil {
+		rep.Checks = append(rep.Checks, unreadable("stashes", err))
+	} else {
+		n := 0
+		if s := strings.TrimSpace(stash); s != "" {
+			n = len(strings.Split(s, "\n"))
+		}
+		rep.Checks = append(rep.Checks, DoctorCheck{"stashes", n == 0, fmt.Sprintf("%d stash entries", n)})
 	}
-	rep.Checks = append(rep.Checks, DoctorCheck{"stashes", n == 0, fmt.Sprintf("%d stash entries", n)})
-	wt, _ := ws.Git(path, "worktree", "list", "--porcelain")
-	rep.Checks = append(rep.Checks, DoctorCheck{"worktrees", true, fmt.Sprintf("%d worktrees", strings.Count(wt, "worktree "))})
+	if wt, err := ws.Git(path, "worktree", "list", "--porcelain"); err != nil {
+		rep.Checks = append(rep.Checks, unreadable("worktrees", err))
+	} else {
+		rep.Checks = append(rep.Checks, DoctorCheck{"worktrees", true, fmt.Sprintf("%d worktrees", strings.Count(wt, "worktree "))})
+	}
 	var ctx []string
 	for _, f := range []string{"CLAUDE.md", "AGENTS.md", "README.md"} {
 		if _, err := os.Stat(filepath.Join(path, f)); err == nil {

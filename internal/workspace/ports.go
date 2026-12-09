@@ -29,8 +29,6 @@ type GitRunner interface {
 	// Mutator returns a runner for commands that change worktrees or refs: repository
 	// hooks are switched off and a call may take longer than a read.
 	Mutator(dir string) Git
-	// Plain runs git in dir without the hardening.
-	Plain(dir string, args ...string) (string, error)
 }
 
 // Git runs git commands in one work tree.
