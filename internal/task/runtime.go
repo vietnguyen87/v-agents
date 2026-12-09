@@ -417,6 +417,7 @@ func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string
 	if err != nil {
 		return hookclient.Decision{}, err
 	}
+	defer m.approvals.Release(rec.ID) // nobody listens once this returns
 	m.setStatusIf(t.ID, storage.StatusWaitingForApproval, "waiting for approval of "+tool, storage.StatusRunning, storage.StatusWaitingForInput)
 	sev := event.SevWarning
 	if rec.RiskLevel == "high" {
@@ -428,50 +429,69 @@ func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string
 
 	timer := time.NewTimer(time.Until(rec.ExpiresAt))
 	defer timer.Stop()
-	select {
-	case d, ok := <-wait:
-		if ctx.Err() != nil {
-			// The hook went away as the decision arrived: nobody reads it.
+	expiry := timer.C
+	late := false // Expire lost at the deadline; waiting for the winner's signal
+	for {
+		select {
+		case d, ok := <-wait:
+			if ctx.Err() != nil {
+				// The hook went away as the decision arrived: nobody reads it.
+				m.hookGone(t, rec)
+				return hookclient.Decision{ApprovalID: rec.ID}, ctx.Err()
+			}
+			if !ok {
+				return hookclient.Decision{Decision: "deny", Message: "Task was cancelled from the control center.", ApprovalID: rec.ID}, nil
+			}
+			if d.Settled {
+				// Closed without an answer: answered in the terminal (closeAnsweredInTerminal
+				// announced it) or expired by a decision that came too late.
+				return hookclient.Decision{ApprovalID: rec.ID}, nil
+			}
+			verdict := "deny"
+			if d.Allow {
+				verdict = "allow"
+			}
+			out := hookclient.Decision{Decision: verdict, Message: d.Message, ApprovalID: rec.ID}
+			if d.Answers != nil {
+				// Claude needs the questions it asked echoed back with the answers. They come
+				// from the live payload: the stored copy may be cut.
+				out.UpdatedInput = map[string]any{"questions": input["questions"], "answers": d.Answers}
+				verdict = string(storage.ApprovalAnswered)
+			}
+			m.setStatusIf(t.ID, storage.StatusRunning, "approval "+verdict+" delivered to provider", storage.StatusWaitingForApproval)
+			m.audit.Record(context.Background(), "user", "approval."+verdict, rec.ID, approval.Describe(rec))
+			m.bus.Publish(context.Background(), event.Draft{Type: event.ApprovalDecided, Source: "permission-manager", TaskID: t.ID, SessionID: t.SessionID,
+				Message: fmt.Sprintf("%s: %s %s (delivered to %s)", t.Title, verdict, rec.Action, t.Provider),
+				Payload: map[string]any{"approval_id": rec.ID, "decision": verdict}})
+			return out, nil
+		case <-ctx.Done():
 			m.hookGone(t, rec)
 			return hookclient.Decision{ApprovalID: rec.ID}, ctx.Err()
-		}
-		if !ok {
-			return hookclient.Decision{Decision: "deny", Message: "Task was cancelled from the control center.", ApprovalID: rec.ID}, nil
-		}
-		if d.Settled {
-			// Answered in the terminal; closeAnsweredInTerminal already announced it.
-			return hookclient.Decision{ApprovalID: rec.ID}, nil
-		}
-		verdict := "deny"
-		if d.Allow {
-			verdict = "allow"
-		}
-		out := hookclient.Decision{Decision: verdict, Message: d.Message, ApprovalID: rec.ID}
-		if d.Answers != nil {
-			// Claude needs the questions it asked echoed back with the answers. They come
-			// from the live payload: the stored copy may be cut.
-			out.UpdatedInput = map[string]any{"questions": input["questions"], "answers": d.Answers}
-			verdict = string(storage.ApprovalAnswered)
-		}
-		m.setStatusIf(t.ID, storage.StatusRunning, "approval "+verdict+" delivered to provider", storage.StatusWaitingForApproval)
-		m.audit.Record(context.Background(), "user", "approval."+verdict, rec.ID, approval.Describe(rec))
-		m.bus.Publish(context.Background(), event.Draft{Type: event.ApprovalDecided, Source: "permission-manager", TaskID: t.ID, SessionID: t.SessionID,
-			Message: fmt.Sprintf("%s: %s %s (delivered to %s)", t.Title, verdict, rec.Action, t.Provider),
-			Payload: map[string]any{"approval_id": rec.ID, "decision": verdict}})
-		return out, nil
-	case <-ctx.Done():
-		m.hookGone(t, rec)
-		return hookclient.Decision{ApprovalID: rec.ID}, ctx.Err()
-	case <-timer.C:
-		if m.approvals.Expire(context.Background(), rec.ID, "no answer before timeout") {
+		case <-expiry:
+			if late {
+				// No signal came (the expiry write failed, or the row was closed without
+				// one): give no answer, so the provider's own prompt shows.
+				return hookclient.Decision{ApprovalID: rec.ID}, nil
+			}
+			if !m.approvals.Expire(context.Background(), rec.ID, "no answer before timeout") {
+				// A decision closed the request at the deadline and signals wait right
+				// after its write: deliver it instead of dropping it.
+				late, expiry = true, time.After(lateDecisionGrace)
+				continue
+			}
 			m.audit.Record(context.Background(), "permission-manager", "approval.expired", rec.ID, approval.Describe(rec))
 			m.bus.Publish(context.Background(), event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
 				SessionID: t.SessionID, Message: t.Title + ": no answer in time — the provider's own prompt is now shown in the terminal",
 				Payload: map[string]any{"expired_approval_id": rec.ID}})
+			return hookclient.Decision{ApprovalID: rec.ID}, nil
 		}
-		return hookclient.Decision{ApprovalID: rec.ID}, nil
 	}
 }
+
+// lateDecisionGrace is how long a hook whose expiry lost to a decision waits for that
+// decision's signal, which follows its write at once. It stays well inside the 15 s the
+// provider hooks get beyond the approval timeout.
+var lateDecisionGrace = 2 * time.Second // var: tests shorten it
 
 // hookGone handles a permission hook that went away while waiting: the agent killed it after
 // the user answered No or interrupted in the terminal. Claude then waits at its prompt

@@ -58,8 +58,8 @@ type Decision struct {
 	// Answers to an AskUserQuestion, keyed by question text (multi-select labels joined
 	// with ", "). Set only with Allow.
 	Answers map[string]string
-	// Settled: the request was answered elsewhere (the agent's terminal prompt), so the
-	// hook gives no answer of its own.
+	// Settled: the request was closed without an answer for the hook (answered in the
+	// agent's terminal prompt, or expired), so the hook gives no answer of its own.
 	Settled bool
 }
 
@@ -74,6 +74,11 @@ type Request struct {
 }
 
 // Manager stores requests and connects decisions to waiting hooks.
+//
+// Every call that closes a request first changes its row conditionally (pending → X),
+// and only the call that changed it removes the waiter and signals it: a value, or a
+// closed channel for a cancel. So a hook hears exactly one outcome, the stored one, and
+// nothing sends on a closed channel.
 type Manager struct {
 	repo    Repository
 	now     domain.Clock
@@ -121,7 +126,7 @@ func (m *Manager) Create(ctx context.Context, r Request) (domain.ApprovalRequest
 	return rec, ch, nil
 }
 
-// Expire marks a still-pending request expired and drops its waiter.
+// Expire marks a still-pending request expired and releases its waiter with no answer.
 // It reports whether the request was still pending.
 func (m *Manager) Expire(ctx context.Context, id, note string) bool {
 	return m.closeWaiting(ctx, id, domain.ApprovalExpired, note)
@@ -134,14 +139,34 @@ func (m *Manager) AnsweredElsewhere(ctx context.Context, id, note string) bool {
 	return m.closeWaiting(ctx, id, domain.ApprovalAnswered, note)
 }
 
-// closeWaiting drops the waiter without signalling it and closes the request if it is
-// still pending. A failed write counts as not pending.
+// closeWaiting closes the request if it is still pending and then releases its waiter,
+// if any, with no answer. A failed write counts as not pending, and the waiter is left to
+// whichever call did change the row.
 func (m *Manager) closeWaiting(ctx context.Context, id string, status domain.ApprovalStatus, note string) bool {
-	m.mu.Lock()
-	delete(m.waiters, id)
-	m.mu.Unlock()
 	changed, _ := m.repo.SetStatus(ctx, id, domain.ApprovalPending, status, note, m.now())
-	return changed
+	if !changed {
+		return false
+	}
+	if ch, ok := m.takeWaiter(id); ok {
+		ch <- Decision{Settled: true}
+	}
+	return true
+}
+
+// Release drops the waiter of request id without touching the request. The hook calls it
+// when it stops listening, whatever happened: a waiter left behind (e.g. after a failed
+// write) would let a later decision be reported as delivered to nobody. The request then
+// refuses decisions with ErrNotWaiting.
+func (m *Manager) Release(id string) { m.takeWaiter(id) }
+
+// takeWaiter removes and returns the waiter of request id. Only the call that changed the
+// request's row may take it.
+func (m *Manager) takeWaiter(id string) (chan Decision, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ch, ok := m.waiters[id]
+	delete(m.waiters, id)
+	return ch, ok
 }
 
 // Response is a client's answer to a request.
@@ -238,9 +263,7 @@ func (m *Manager) deliver(ctx context.Context, rec *domain.ApprovalRequest, stat
 	if !changed {
 		return ErrDuplicate // lost a race with another decision
 	}
-	m.mu.Lock()
-	delete(m.waiters, rec.ID)
-	m.mu.Unlock()
+	m.takeWaiter(rec.ID)
 	ch <- d
 	rec.Status, rec.DecidedAt, rec.DecisionNote = status, &now, note
 	decorate(rec)
@@ -262,11 +285,7 @@ func (m *Manager) CloseAnswered(ctx context.Context, taskID, action, target, not
 		if changed, _ := m.repo.SetStatus(ctx, rec.ID, domain.ApprovalPending, domain.ApprovalAnswered, note, now); !changed {
 			return nil // decided meanwhile
 		}
-		m.mu.Lock()
-		ch, ok := m.waiters[rec.ID]
-		delete(m.waiters, rec.ID)
-		m.mu.Unlock()
-		if ok {
+		if ch, ok := m.takeWaiter(rec.ID); ok {
 			ch <- Decision{Settled: true}
 		}
 		rec.Status, rec.DecidedAt, rec.DecisionNote = domain.ApprovalAnswered, &now, note
@@ -335,13 +354,11 @@ func checkAnswers(qs []Question, answers map[string]string) (map[string]string, 
 func (m *Manager) CancelForTask(ctx context.Context, taskID, note string) {
 	pending, _ := m.repo.PendingForTask(ctx, taskID)
 	for _, p := range pending {
-		m.mu.Lock()
-		ch, ok := m.waiters[p.ID]
-		delete(m.waiters, p.ID)
-		m.mu.Unlock()
 		changed, _ := m.repo.SetStatus(ctx, p.ID, domain.ApprovalPending, domain.ApprovalCancelled, note, m.now())
-		// A decision that won the race sends on this channel; closing it then would panic.
-		if ok && changed {
+		if !changed {
+			continue // decided meanwhile: that call signals the hook
+		}
+		if ch, ok := m.takeWaiter(p.ID); ok {
 			close(ch)
 		}
 	}

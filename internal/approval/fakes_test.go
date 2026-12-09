@@ -19,6 +19,9 @@ type memRepo struct {
 	order []string // ids in insertion order, to break CreatedAt ties
 	// Each *Err field, when set, makes the matching method fail without changing rows.
 	setErr, insertErr, getErr, listErr, byIDsErr, pendingErr error
+	// beforeSet, when set, runs once before the next SetStatus to the status it names, so
+	// a test can put another call exactly between a closer's read and its write.
+	beforeSet map[domain.ApprovalStatus]func()
 }
 
 func newMemRepo() *memRepo { return &memRepo{rows: map[string]domain.ApprovalRequest{}} }
@@ -52,6 +55,13 @@ func (r *memRepo) get(id string) domain.ApprovalRequest {
 }
 
 func (r *memRepo) SetStatus(_ context.Context, id string, from, to domain.ApprovalStatus, note string, at time.Time) (bool, error) {
+	r.mu.Lock()
+	hook := r.beforeSet[to]
+	delete(r.beforeSet, to)
+	r.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.setErr != nil {

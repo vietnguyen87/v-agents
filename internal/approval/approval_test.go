@@ -58,10 +58,14 @@ func TestExpiredAndOrphanedRequestsAreRefused(t *testing.T) {
 	if got := repo.get(rec.ID); got.Status != domain.ApprovalExpired || got.DecidedAt == nil || !got.DecidedAt.Equal(clock.now()) {
 		t.Fatalf("expired request stored as %s at %v", got.Status, got.DecidedAt)
 	}
+	// The hook is released with no answer, so the provider's own prompt shows.
 	select {
 	case d := <-wait:
-		t.Fatalf("expired request signalled its hook: %+v", d)
+		if !d.Settled || d.Allow {
+			t.Fatalf("expired request gave its hook %+v, want settled", d)
+		}
 	default:
+		t.Fatal("expired request left its hook waiting")
 	}
 	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: false}); !errors.Is(err, ErrExpired) {
 		t.Fatalf("decide after expiry: %v, want ErrExpired", err)
@@ -298,10 +302,8 @@ func TestConcurrentDecisionsOneWins(t *testing.T) {
 }
 
 // A decision racing a task cancel and a terminal answer: exactly one call closes the
-// request, the hook hears at most one signal and only the one matching the stored status,
-// and nothing sends on a closed channel. When the cancel drops the waiter first, a racing
-// decision may expire the request and the hook hears nothing: it then ends on its own
-// timeout or when the cancelled task's session exits (behaviour kept from before).
+// request, and the hook hears exactly one signal, the one matching the stored status.
+// Nothing sends on a closed channel.
 func TestDecisionRacingCancelAndTerminalAnswer(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		m, repo, _ := newManager(time.Minute)
@@ -312,34 +314,95 @@ func TestDecisionRacingCancelAndTerminalAnswer(t *testing.T) {
 		go func() { defer wg.Done(); m.CancelForTask(ctx, "t1", "task cancelled") }()
 		go func() { defer wg.Done(); m.CloseAnswered(ctx, "t1", "Bash", "ls", "answered in the terminal") }()
 		waitOrFail(t, &wg)
+		checkOneSignal(t, repo.get(rec.ID).Status, wait)
+	}
+}
+
+// A phone decision that lands while a task cancel is closing the same request still
+// reaches the hook: the cancel loses the conditional write and leaves the waiter alone.
+func TestCancelLosingToDecisionStillSignals(t *testing.T) {
+	m, repo, _ := newManager(time.Minute)
+	rec, wait, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
+	var decideErr error
+	repo.beforeSet = map[domain.ApprovalStatus]func(){domain.ApprovalCancelled: func() {
+		_, decideErr = m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true})
+	}}
+	m.CancelForTask(ctx, "t1", "task cancelled")
+	if decideErr != nil {
+		t.Fatalf("decision during the cancel: %v", decideErr)
+	}
+	checkOneSignal(t, repo.get(rec.ID).Status, wait)
+	if got := repo.get(rec.ID).Status; got != domain.ApprovalApproved {
+		t.Fatalf("status = %s, want approved", got)
+	}
+}
+
+// The same for a terminal answer that lands while the cancel is closing the request.
+func TestCancelLosingToTerminalAnswerStillSignals(t *testing.T) {
+	m, repo, _ := newManager(time.Minute)
+	rec, wait, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
+	repo.beforeSet = map[domain.ApprovalStatus]func(){domain.ApprovalCancelled: func() {
+		m.CloseAnswered(ctx, "t1", "Bash", "ls", "answered in the terminal")
+	}}
+	m.CancelForTask(ctx, "t1", "task cancelled")
+	checkOneSignal(t, repo.get(rec.ID).Status, wait)
+	if got := repo.get(rec.ID).Status; got != domain.ApprovalAnswered {
+		t.Fatalf("status = %s, want answered", got)
+	}
+}
+
+// The hook's timer expiring the request at the same moment as a phone decision: one of
+// them wins, and the hook hears the winner. Expire reports false when the decision won,
+// so the hook knows to wait for it instead of dropping it.
+func TestExpiryRacingDecision(t *testing.T) {
+	for i := 0; i < 200; i++ {
+		m, repo, _ := newManager(time.Minute)
+		rec, wait, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
+		var expired bool
+		var decideErr error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); expired = m.Expire(ctx, rec.ID, "no answer before timeout") }()
+		go func() {
+			defer wg.Done()
+			_, decideErr = m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true})
+		}()
+		waitOrFail(t, &wg)
 		status := repo.get(rec.ID).Status
-		var d Decision
-		signalled, open := false, false
+		if expired != (status == domain.ApprovalExpired) || (decideErr == nil) != (status == domain.ApprovalApproved) {
+			t.Fatalf("status %s, Expire=%v, Decide err=%v", status, expired, decideErr)
+		}
+		checkOneSignal(t, status, wait)
+	}
+}
+
+// checkOneSignal asserts the hook got exactly one signal, consistent with status.
+func checkOneSignal(t *testing.T, status domain.ApprovalStatus, wait <-chan Decision) {
+	t.Helper()
+	var d Decision
+	open := false
+	select {
+	case d, open = <-wait:
+	default:
+		t.Fatalf("%s but the hook heard nothing", status)
+	}
+	ok := false
+	switch status {
+	case domain.ApprovalApproved:
+		ok = open && d.Allow
+	case domain.ApprovalCancelled:
+		ok = !open
+	case domain.ApprovalAnswered, domain.ApprovalExpired:
+		ok = open && d.Settled
+	}
+	if !ok {
+		t.Fatalf("stored %s but the hook got %+v (open=%v)", status, d, open)
+	}
+	if open {
 		select {
-		case d, open = <-wait:
-			signalled = true
+		case extra, more := <-wait:
+			t.Fatalf("hook signalled twice: %+v (open=%v)", extra, more)
 		default:
-		}
-		switch {
-		case status == domain.ApprovalPending:
-			t.Fatal("request left pending")
-		case !signalled:
-			// Only a request whose waiter was dropped by the cancel can end unsignalled.
-			if status != domain.ApprovalExpired && status != domain.ApprovalAnswered {
-				t.Fatalf("%s but the hook heard nothing", status)
-			}
-		case status == domain.ApprovalApproved && !(open && d.Allow),
-			status == domain.ApprovalCancelled && open,
-			status == domain.ApprovalAnswered && !(open && d.Settled),
-			status == domain.ApprovalExpired:
-			t.Fatalf("stored %s but the hook got %+v (open=%v)", status, d, open)
-		}
-		if open {
-			select {
-			case extra, ok := <-wait:
-				t.Fatalf("hook signalled twice: %+v (open=%v)", extra, ok)
-			default:
-			}
 		}
 	}
 }
