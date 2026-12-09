@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"personal-ai-workspace/internal/terminal"
 	"strings"
 	"testing"
@@ -13,14 +14,25 @@ import (
 )
 
 // newTestTmux starts an isolated tmux server (own -L socket) with one session
-// running a long sleep, and kills the server when the test ends.
+// running a long sleep, and kills the server when the test ends. Each test gets its
+// own socket: a server killed by the previous test may still be exiting, and a new
+// client on its socket then fails with "server exited unexpectedly" (seen on Linux CI).
 func newTestTmux(t *testing.T) (*Tmux, string) {
 	t.Helper()
-	tm := &Tmux{Path: "tmux", Socket: fmt.Sprintf("pa-test-%d", os.Getpid()), Width: 120, Height: 40, HistoryLimit: 1000}
+	socket := fmt.Sprintf("pa-test-%d-%s", os.Getpid(), strings.ReplaceAll(t.Name(), "/", "-"))
+	tm := &Tmux{Path: "tmux", Socket: socket, Width: 120, Height: 40, HistoryLimit: 1000}
 	if ok, _ := tm.Available(); !ok {
 		t.Skip("tmux not installed")
 	}
-	t.Cleanup(func() { _, _ = tm.run("kill-server") })
+	t.Cleanup(func() {
+		_, _ = tm.run("kill-server")
+		// kill-server leaves the socket file behind ($TMUX_TMPDIR or /tmp, then tmux-<uid>).
+		dir := os.Getenv("TMUX_TMPDIR")
+		if dir == "" {
+			dir = "/tmp"
+		}
+		_ = os.Remove(filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), socket))
+	})
 	const name = "resize-test"
 	if err := tm.Start(name, t.TempDir(), []string{"sleep", "600"}); err != nil {
 		t.Fatalf("start session: %v", err)
