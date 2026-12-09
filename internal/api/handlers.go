@@ -591,7 +591,7 @@ func (s *Server) executeCommand(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	res, err := s.d.Commands.Execute(req, actor(c))
+	res, err := s.d.Commands.Execute(c.Request.Context(), req, actor(c))
 	if err != nil {
 		fail(c, err)
 		return
@@ -600,12 +600,12 @@ func (s *Server) executeCommand(c *gin.Context) {
 }
 
 func (s *Server) commandHistory(c *gin.Context) {
-	h, err := s.d.Commands.History(50)
+	h, err := s.d.Commands.History(c.Request.Context(), 50)
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"history": commandHistoryRowsDTO(h)})
+	c.JSON(http.StatusOK, gin.H{"history": mapAll(h, toCommandHistoryDTO)})
 }
 
 func (s *Server) usageSummary(c *gin.Context) {

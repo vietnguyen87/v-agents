@@ -157,7 +157,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		}, senders, log)
 	}
 
-	a.Commands = command.NewRegistry(db, a.Bus, a.Audit)
+	a.Commands = command.NewRegistry(sqlite.NewCommandHistoryRepo(db), a.Bus, a.Audit, a.Clock)
 	command.RegisterBuiltins(a.Commands, command.Deps{Tasks: a.Tasks, Usage: a.Usage, Monitor: a.Monitor, Workspace: a.Workspace})
 
 	a.Power = power.NewKeeper(log)

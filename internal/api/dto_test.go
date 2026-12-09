@@ -92,7 +92,7 @@ func TestDTOJSONMatchesRows(t *testing.T) {
 		},
 		"command": func() (any, any) {
 			r := filled[storage.CommandHistory]()
-			return r, commandHistoryRowsDTO([]storage.CommandHistory{r})[0]
+			return r, toCommandHistoryDTO(domain.CommandHistory(r))
 		},
 		"audit": func() (any, any) {
 			r := filled[storage.AuditLog]()

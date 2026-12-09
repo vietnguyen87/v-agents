@@ -32,7 +32,3 @@ func approvalRowDTO(a storage.ApprovalRequest) approvalDTO {
 }
 
 func approvalRowsDTO(as []storage.ApprovalRequest) []approvalDTO { return mapAll(as, approvalRowDTO) }
-
-func commandHistoryRowsDTO(hs []storage.CommandHistory) []commandHistoryDTO {
-	return mapAll(hs, func(h storage.CommandHistory) commandHistoryDTO { return toCommandHistoryDTO(domain.CommandHistory(h)) })
-}

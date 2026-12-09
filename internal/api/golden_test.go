@@ -91,7 +91,7 @@ func newGoldenServer(t *testing.T) goldenServer {
 		MaxConcurrent: 3, SessionPrefix: "golden", DefaultBaseRef: "main", DefaultIsolation: "worktree",
 		RepoIsolation: map[string]string{"app": "none"},
 	})
-	commands := command.NewRegistry(db, bus, audit)
+	commands := command.NewRegistry(sqlite.NewCommandHistoryRepo(db), bus, audit, domain.SystemClock)
 	command.RegisterBuiltins(commands, command.Deps{Tasks: tasks, Usage: use, Monitor: monitor, Workspace: ws})
 
 	secret := security.NewSecret(security.TokenPrefix)

@@ -56,7 +56,6 @@ var forbidden = []string{
 var allowlist = map[string][]string{
 	"internal/agent":    {"os/exec"},
 	"internal/approval": {"gorm.io/gorm"},
-	"internal/command":  {"gorm.io/gorm"},
 	"internal/task": {"gorm.io/gorm", "gorm.io/gorm/clause", module + "internal/agent/hookclient",
 		module + "internal/session"},
 	"internal/workspace": {"os/exec"},
