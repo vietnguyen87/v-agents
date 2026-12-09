@@ -145,7 +145,7 @@ func (m *Manager) Create(req CreateRequest, actor string) (storage.Task, error) 
 
 	var repoID, repoName, repoPath, dir string
 	if req.RepositoryID != "" {
-		repo, err := m.ws.FindRepository(req.RepositoryID)
+		repo, err := m.ws.FindRepository(context.Background(), req.RepositoryID)
 		if err != nil {
 			return storage.Task{}, err
 		}

@@ -122,7 +122,7 @@ func (s *Server) providerCaps(c *gin.Context) {
 }
 
 func (s *Server) listRepos(c *gin.Context) {
-	repos, err := s.d.Workspace.ListRepositories()
+	repos, err := s.d.Workspace.ListRepositories(c.Request.Context())
 	if err != nil {
 		fail(c, err)
 		return
@@ -135,7 +135,7 @@ func (s *Server) listRepos(c *gin.Context) {
 	}
 	out := make([]repoView, len(repos))
 	for i, r := range repos {
-		out[i] = repoView{repositoryRowDTO(r), s.d.Tasks.DefaultIsolation(r.Name)}
+		out[i] = repoView{toRepositoryDTO(r), s.d.Tasks.DefaultIsolation(r.Name)}
 	}
 	c.JSON(http.StatusOK, gin.H{"repositories": out, "allowed_roots": s.d.Workspace.Guard().Roots(),
 		"default_isolation": s.d.Tasks.DefaultIsolation(""), "default_base_ref": s.d.Tasks.DefaultBaseRef()})
@@ -150,13 +150,13 @@ func (s *Server) addRepo(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	repo, err := s.d.Workspace.AddRepository(req.Name, req.Path)
+	repo, err := s.d.Workspace.AddRepository(c.Request.Context(), req.Name, req.Path)
 	if err != nil {
 		fail(c, err)
 		return
 	}
 	s.d.Audit.Record(c.Request.Context(), actor(c), "repository.add", repo.ID, repo.Path)
-	c.JSON(http.StatusCreated, repositoryRowDTO(repo))
+	c.JSON(http.StatusCreated, toRepositoryDTO(repo))
 }
 
 func (s *Server) listTasks(c *gin.Context) {

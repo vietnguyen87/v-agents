@@ -16,6 +16,7 @@ import (
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/session"
 	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/workspace"
 )
 
@@ -27,7 +28,7 @@ func newWorktreeManager(t *testing.T, repo string) (*Manager, *event.Bus, *notif
 	wtRoot, _ := filepath.EvalSymlinks(t.TempDir())
 	guard := security.NewPathGuard([]string{repo})
 	guard.AddRoot(wtRoot)
-	m.ws = workspace.NewManager(m.db, guard, wtRoot)
+	m.ws = workspace.NewManager(sqlite.NewRepositoryRepo(m.db), guard, wtRoot)
 	m.reg = agent.NewRegistry()
 	m.reg.Register(&mock.Provider{HostdPath: os.Args[0]})
 	m.tmux = &session.Tmux{Path: filepath.Join(t.TempDir(), "no-tmux"), Socket: "pa-wt-test", Width: 80, Height: 24}

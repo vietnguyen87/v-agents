@@ -137,7 +137,7 @@ func TestCreateIsolationDefaults(t *testing.T) {
 	plain, _ := filepath.EvalSymlinks(t.TempDir())
 	m, _, _ := newWorktreeManager(t, filepath.Dir(clone))
 	m.ws.Guard().AddRoot(plain)
-	if _, err := m.ws.AddRepository("svc", clone); err != nil {
+	if _, err := m.ws.AddRepository(context.Background(), "svc", clone); err != nil {
 		t.Fatal(err)
 	}
 	create := func(repoID, dir, isolation string) storage.Task {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -44,9 +45,9 @@ func TestRepositoriesAndBranchFrom(t *testing.T) {
 		gitCmd(t, dir, "branch", "feat/x")
 	}
 	wtRoot, _ := filepath.EvalSymlinks(t.TempDir())
-	ws := workspace.NewManager(db, security.NewPathGuard([]string{root, wtRoot}), wtRoot)
+	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{root, wtRoot}), wtRoot)
 	for _, name := range []string{"svc", "web"} {
-		if _, err := ws.AddRepository(name, filepath.Join(root, name)); err != nil {
+		if _, err := ws.AddRepository(context.Background(), name, filepath.Join(root, name)); err != nil {
 			t.Fatal(err)
 		}
 	}

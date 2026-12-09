@@ -67,7 +67,7 @@ func TestDTOJSONMatchesRows(t *testing.T) {
 		"task": func() (any, any) { r := filled[storage.Task](); return r, taskRowDTO(r) },
 		"repository": func() (any, any) {
 			r := filled[storage.Repository]()
-			return r, repositoryRowDTO(r)
+			return r, toRepositoryDTO(domain.Repository(r))
 		},
 		"session": func() (any, any) {
 			r := filled[storage.AgentSession]()

@@ -51,7 +51,7 @@ func TestWorktreeEndpoints(t *testing.T) {
 	os.WriteFile(excl, []byte("plans/\n"), 0o600)
 	gitCmd(t, repo, "config", "core.excludesFile", excl)
 	wtRoot, _ := filepath.EvalSymlinks(t.TempDir())
-	ws := workspace.NewManager(db, security.NewPathGuard([]string{repo, wtRoot}), wtRoot)
+	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{repo, wtRoot}), wtRoot)
 	tasks := task.NewManager(db, testBus(db, log), agent.NewRegistry(), nil, ws, approval.NewManager(db, time.Minute),
 		usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
 	now := time.Now().UTC()

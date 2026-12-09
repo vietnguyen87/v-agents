@@ -103,7 +103,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	if err := os.MkdirAll(cfg.Workspace.WorktreeRoot, 0o700); err == nil {
 		guard.AddRoot(cfg.Workspace.WorktreeRoot)
 	}
-	a.Workspace = workspace.NewManager(db, guard, cfg.Workspace.WorktreeRoot)
+	a.Workspace = workspace.NewManager(sqlite.NewRepositoryRepo(db), guard, cfg.Workspace.WorktreeRoot)
 
 	a.Providers = agent.NewRegistry()
 	a.Providers.Register(&claude.Provider{Path: cfg.Agents.ClaudePath, PermissionMode: cfg.Agents.ClaudePermissionMode})
@@ -333,7 +333,7 @@ func repoIsolation(cfg config.Config, ws *workspace.Manager, log *slog.Logger) m
 		if r.Isolation != "" {
 			out[name] = r.Isolation
 		}
-		if _, err := ws.FindRepository(name); err != nil {
+		if _, err := ws.FindRepository(context.Background(), name); err != nil {
 			log.Warn("workspace.repositories: no registered repository has this name; the setting applies once one does", "name", name)
 		}
 	}

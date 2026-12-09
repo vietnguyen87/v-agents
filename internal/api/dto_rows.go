@@ -18,10 +18,6 @@ func taskResultRowDTO(r task.TaskResult) taskResultDTO {
 	return taskResultDTO{taskDTO: taskRowDTO(r.Task), Worktree: r.Worktree}
 }
 
-func repositoryRowDTO(r storage.Repository) repositoryDTO {
-	return toRepositoryDTO(domain.Repository(r))
-}
-
 func sessionRowsDTO(ss []storage.AgentSession) []agentSessionDTO {
 	return mapAll(ss, func(s storage.AgentSession) agentSessionDTO { return toAgentSessionDTO(domain.AgentSession(s)) })
 }

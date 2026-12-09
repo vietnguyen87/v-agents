@@ -59,7 +59,7 @@ var allowlist = map[string][]string{
 	"internal/command":  {"gorm.io/gorm"},
 	"internal/task": {"gorm.io/gorm", "gorm.io/gorm/clause", module + "internal/agent/hookclient",
 		module + "internal/session"},
-	"internal/workspace": {"gorm.io/gorm", "os/exec"},
+	"internal/workspace": {"os/exec"},
 }
 
 // TestCoreImportsNoInfrastructure fails when a core package imports a forbidden package

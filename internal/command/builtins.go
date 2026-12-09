@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/resource"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/task"
 	"personal-ai-workspace/internal/usage"
 	"personal-ai-workspace/internal/workspace"
@@ -160,15 +160,15 @@ func RegisterBuiltins(r *Registry, d Deps) {
 		Params:   []Param{{Name: "repo", Type: "repo", Required: false, Description: "registered repository name (default: all)"}},
 		Examples: []string{"doctor api-server", "kiểm tra repo api-server"},
 		Handler: func(c Context) (Result, error) {
-			var repos []storage.Repository
+			var repos []domain.Repository
 			if name := c.Args["repo"]; name != "" {
-				r, err := d.Workspace.FindRepository(name)
+				r, err := d.Workspace.FindRepository(context.Background(), name)
 				if err != nil {
 					return Result{}, err
 				}
 				repos = append(repos, r)
 			} else {
-				all, err := d.Workspace.ListRepositories()
+				all, err := d.Workspace.ListRepositories(context.Background())
 				if err != nil {
 					return Result{}, err
 				}
@@ -210,7 +210,7 @@ type DoctorReport struct {
 }
 
 // Doctor inspects a repository without modifying it (no fetch, no writes).
-func Doctor(ws *workspace.Manager, repo storage.Repository) DoctorReport {
+func Doctor(ws *workspace.Manager, repo domain.Repository) DoctorReport {
 	rep := DoctorReport{Repository: repo.Name}
 	path, err := ws.Guard().Check(repo.Path)
 	if err != nil {
