@@ -9,13 +9,14 @@ import (
 	"strings"
 	"time"
 
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/api"
+	"personal-ai-workspace/internal/domain"
 )
 
 // worktreeResult is the archive / worktree-remove response: the task plus what happened
 // to its worktree.
 type worktreeResult struct {
-	storage.Task
+	api.TaskDTO
 	Worktree *struct {
 		Removed       bool   `json:"removed"`
 		KeptReason    string `json:"kept_reason"`
@@ -30,8 +31,8 @@ type worktreePreview struct {
 	LossHash string                           `json:"loss_hash"`
 }
 
-func (s *Sandbox) createWorktreeTask(title, description string) (storage.Task, error) {
-	var t storage.Task
+func (s *Sandbox) createWorktreeTask(title, description string) (api.TaskDTO, error) {
+	var t api.TaskDTO
 	_, err := s.API("POST", "/api/v1/tasks", map[string]any{
 		"title": title, "description": description, "provider": "mock", "category": "testing",
 		"mode": "interactive", "working_dir": s.Repo, "isolation": "worktree", "start": true,
@@ -41,13 +42,13 @@ func (s *Sandbox) createWorktreeTask(title, description string) (storage.Task, e
 
 // finishWaiting marks a task that is waiting for input done.
 func (s *Sandbox) finishWaiting(id string) error {
-	if _, err := s.WaitStatus(id, 15*time.Second, storage.StatusWaitingForInput); err != nil {
+	if _, err := s.WaitStatus(id, 15*time.Second, domain.StatusWaitingForInput); err != nil {
 		return err
 	}
 	if _, err := s.API("POST", "/api/v1/tasks/"+id+"/complete", nil, nil); err != nil {
 		return err
 	}
-	_, err := s.WaitStatus(id, 5*time.Second, storage.StatusCompleted)
+	_, err := s.WaitStatus(id, 5*time.Second, domain.StatusCompleted)
 	return err
 }
 
@@ -77,7 +78,7 @@ func stepWorktreeLifecycle(sb *Sandbox) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if a, err = sb.WaitStatus(a.ID, 15*time.Second, storage.StatusCompleted); err != nil {
+	if a, err = sb.WaitStatus(a.ID, 15*time.Second, domain.StatusCompleted); err != nil {
 		return "", err
 	}
 	if a.WorktreePath == "" || !exists(filepath.Join(a.WorktreePath, ".env")) {
@@ -108,7 +109,7 @@ func stepWorktreeLifecycle(sb *Sandbox) (string, error) {
 		return "", fmt.Errorf("worktree with reports not kept on archive: %+v", res.Worktree)
 	}
 	var inbox struct {
-		Notifications []storage.Notification `json:"notifications"`
+		Notifications []api.NotificationDTO `json:"notifications"`
 	}
 	sb.API("GET", "/api/v1/notifications?type=worktree.warning&task_id="+b.ID, nil, &inbox)
 	if len(inbox.Notifications) != 1 || !strings.Contains(inbox.Notifications[0].Detail, "plans/") {
@@ -139,7 +140,7 @@ func stepWorktreeLifecycle(sb *Sandbox) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if c, err = sb.WaitStatus(c.ID, 10*time.Second, storage.StatusWaitingForApproval); err != nil {
+	if c, err = sb.WaitStatus(c.ID, 10*time.Second, domain.StatusWaitingForApproval); err != nil {
 		return "", err
 	}
 	if _, err := sb.API("POST", "/api/v1/tasks/"+c.ID+"/cancel", nil, nil); err != nil {
@@ -155,7 +156,7 @@ func stepWorktreeLifecycle(sb *Sandbox) (string, error) {
 	if _, err := sb.API("POST", "/api/v1/tasks/"+c.ID+"/resume", nil, nil); err != nil {
 		return "", err
 	}
-	resumed, err := sb.WaitStatus(c.ID, 10*time.Second, storage.StatusWaitingForApproval)
+	resumed, err := sb.WaitStatus(c.ID, 10*time.Second, domain.StatusWaitingForApproval)
 	if err != nil {
 		return "", err
 	}

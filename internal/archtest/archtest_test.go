@@ -30,11 +30,13 @@ var adapters = map[string]string{
 	"internal/agent/claude":         "Claude CLI adapter",
 	"internal/agent/codex":          "Codex CLI adapter",
 	"internal/agent/mock":           "mock agent adapter",
+	"internal/agent/clibin":         "agent CLI version probe (exec)",
 	"internal/agent/hookclient":     "HTTP client of the `hostd hook` command",
 	"internal/power":                "OS keep-awake adapter (caffeinate)",
 	"internal/notification/webpush": "Web Push sender (HTTP to push services)",
 	"internal/notification/webhook": "Teams webhook sender (HTTP)",
 	"internal/sysmetrics":           "host CPU/memory/disk reader (gopsutil)",
+	"internal/gitexec":              "hardened git runner (exec)",
 }
 
 // forbidden third-party and standard library imports (exact or as a path prefix) for
@@ -53,10 +55,7 @@ var forbidden = []string{
 // allowlist holds today's violations. It only shrinks: remove an entry in the same
 // change that removes the import. TestAllowlistHasNoStaleEntries fails when an entry
 // is no longer needed.
-var allowlist = map[string][]string{
-	"internal/agent":     {"os/exec"},
-	"internal/workspace": {"os/exec"},
-}
+var allowlist = map[string][]string{}
 
 // TestCoreImportsNoInfrastructure fails when a core package imports a forbidden package
 // that the allowlist does not name.

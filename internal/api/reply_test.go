@@ -15,7 +15,7 @@ import (
 
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/config"
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/task"
 )
@@ -31,8 +31,8 @@ func TestReplyGuards(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tasks := testTasks(db, log, task.Options{})
 	now := time.Now().UTC()
-	for id, st := range map[string]storage.TaskStatus{"run": storage.StatusRunning, "wait": storage.StatusWaitingForInput} {
-		db.Create(&storage.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
+	for id, st := range map[string]domain.TaskStatus{"run": domain.StatusRunning, "wait": domain.StatusWaitingForInput} {
+		seed(t, db, domain.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
 			Status: st, SessionID: "s-" + id, CreatedAt: now, UpdatedAt: now, LastActivityAt: now})
 	}
 

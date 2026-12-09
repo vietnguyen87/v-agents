@@ -3,12 +3,10 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -23,11 +21,12 @@ import (
 type Manager struct {
 	repos        RepositoryStore
 	guard        *security.PathGuard
+	git          GitRunner
 	worktreeRoot string
 }
 
-func NewManager(repos RepositoryStore, guard *security.PathGuard, worktreeRoot string) *Manager {
-	return &Manager{repos: repos, guard: guard, worktreeRoot: worktreeRoot}
+func NewManager(repos RepositoryStore, guard *security.PathGuard, git GitRunner, worktreeRoot string) *Manager {
+	return &Manager{repos: repos, guard: guard, git: git, worktreeRoot: worktreeRoot}
 }
 
 // Guard exposes the filesystem boundary.
@@ -47,10 +46,10 @@ func (m *Manager) AddRepository(ctx context.Context, name, path string) (domain.
 	if !repoName.MatchString(name) {
 		return domain.Repository{}, errors.New("repository name may only contain letters, digits, '.', '_' and '-' (max 64)")
 	}
-	if !IsGitRepo(real) {
+	if !m.IsGitRepo(real) {
 		return domain.Repository{}, fmt.Errorf("%s is not a git repository", real)
 	}
-	branch, _ := git(real, "rev-parse", "--abbrev-ref", "HEAD")
+	branch, _ := m.reader(real).git("rev-parse", "--abbrev-ref", "HEAD")
 	rec := domain.Repository{ID: uuid.NewString(), Name: name, Path: real, DefaultBranch: strings.TrimSpace(branch), CreatedAt: time.Now().UTC()}
 	if err := m.repos.Insert(ctx, rec); err != nil {
 		return rec, err
@@ -72,8 +71,8 @@ func (m *Manager) FindRepository(ctx context.Context, idOrName string) (domain.R
 }
 
 // IsGitRepo reports whether dir is inside a git work tree.
-func IsGitRepo(dir string) bool {
-	out, err := git(dir, "rev-parse", "--is-inside-work-tree")
+func (m *Manager) IsGitRepo(dir string) bool {
+	out, err := m.reader(dir).git("rev-parse", "--is-inside-work-tree")
 	return err == nil && strings.TrimSpace(out) == "true"
 }
 
@@ -95,34 +94,23 @@ func (m *Manager) CreateWorktree(repoPath, taskID, start string) (path, branch s
 	if start == "" {
 		start = "HEAD"
 	}
-	if err := addWorktree(repoPath, path, "-b", branch, "--end-of-options", path, start); err != nil {
+	if err := m.addWorktree(repoPath, path, "-b", branch, "--end-of-options", path, start); err != nil {
 		return "", "", err
 	}
 	return path, branch, nil
 }
 
 // CurrentBranch returns the checked-out branch of dir, or "".
-func CurrentBranch(dir string) string {
-	out, err := git(dir, "rev-parse", "--abbrev-ref", "HEAD")
+func (m *Manager) CurrentBranch(dir string) string {
+	out, err := m.reader(dir).git("rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(out)
 }
 
-// git runs git with fixed arguments (never through a shell).
-func git(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		return out.String(), errors.New(strings.TrimSpace(errb.String()))
-	}
-	return out.String(), nil
-}
-
-// Git is exported for read-only health checks.
-func Git(dir string, args ...string) (string, error) { return git(dir, args...) }
+// Git runs a read-only git command in dir (repository health checks).
+func (m *Manager) Git(dir string, args ...string) (string, error) { return m.reader(dir).git(args...) }
 
 // categoryGuidance gives the agent a one-line framing per task category. Project
 // instructions (CLAUDE.md, AGENTS.md) stay with the provider's native context.

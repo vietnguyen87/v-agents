@@ -16,8 +16,9 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"personal-ai-workspace/internal/agent"
+	"personal-ai-workspace/internal/domain"
+	"personal-ai-workspace/internal/gitexec"
 	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/task"
 	"personal-ai-workspace/internal/workspace"
@@ -48,12 +49,12 @@ func TestWorktreeEndpoints(t *testing.T) {
 	os.WriteFile(excl, []byte("plans/\n"), 0o600)
 	gitCmd(t, repo, "config", "core.excludesFile", excl)
 	wtRoot, _ := filepath.EvalSymlinks(t.TempDir())
-	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{repo, wtRoot}), wtRoot)
+	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{repo, wtRoot}), gitexec.New(), wtRoot)
 	tasks := testTasks(db, log, task.Options{}, func(d *task.Deps) { d.Worktrees = ws })
 	now := time.Now().UTC()
 	add := func(id string, worktree bool) string {
-		tk := storage.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
-			RepoPath: repo, WorkingDir: repo, Status: storage.StatusCompleted, CreatedAt: now, UpdatedAt: now, LastActivityAt: now}
+		tk := domain.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
+			RepoPath: repo, WorkingDir: repo, Status: domain.StatusCompleted, CreatedAt: now, UpdatedAt: now, LastActivityAt: now}
 		if worktree {
 			wt, branch, err := ws.CreateWorktree(repo, id, "")
 			if err != nil {
@@ -61,7 +62,7 @@ func TestWorktreeEndpoints(t *testing.T) {
 			}
 			tk.WorktreePath, tk.Branch, tk.WorkingDir, tk.BaseCommit = wt, branch, wt, gitCmd(t, repo, "rev-parse", "HEAD")
 		}
-		db.Create(&tk)
+		seed(t, db, tk)
 		return tk.WorktreePath
 	}
 	add("plain", false)

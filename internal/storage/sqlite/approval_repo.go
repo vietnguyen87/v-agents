@@ -9,7 +9,6 @@ import (
 
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/storage"
 )
 
 // ApprovalRepo implements approval.Repository on the approval_requests table.
@@ -18,12 +17,12 @@ type ApprovalRepo struct{ db *gorm.DB }
 func NewApprovalRepo(db *gorm.DB) *ApprovalRepo { return &ApprovalRepo{db: db} }
 
 func (r *ApprovalRepo) Insert(ctx context.Context, a domain.ApprovalRequest) error {
-	row := storage.ApprovalRequest(a)
+	row := approvalRow(a)
 	return conn(ctx, r.db).Create(&row).Error
 }
 
 func (r *ApprovalRepo) Get(ctx context.Context, id string) (domain.ApprovalRequest, bool, error) {
-	var row storage.ApprovalRequest
+	var row approvalRow
 	err := conn(ctx, r.db).First(&row, "id = ?", id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return domain.ApprovalRequest{}, false, nil
@@ -36,13 +35,13 @@ func (r *ApprovalRepo) Get(ctx context.Context, id string) (domain.ApprovalReque
 
 // SetStatus is one conditional UPDATE, so the database decides which concurrent call wins.
 func (r *ApprovalRepo) SetStatus(ctx context.Context, id string, from, to domain.ApprovalStatus, note string, at time.Time) (bool, error) {
-	res := conn(ctx, r.db).Model(&storage.ApprovalRequest{}).Where("id = ? AND status = ?", id, from).
+	res := conn(ctx, r.db).Model(&approvalRow{}).Where("id = ? AND status = ?", id, from).
 		Updates(map[string]any{"status": to, "decision_note": note, "decided_at": at})
 	return res.RowsAffected == 1, res.Error
 }
 
 func (r *ApprovalRepo) ExpireAllPending(ctx context.Context, note string, at time.Time) (int64, error) {
-	res := conn(ctx, r.db).Model(&storage.ApprovalRequest{}).Where("status = ?", domain.ApprovalPending).
+	res := conn(ctx, r.db).Model(&approvalRow{}).Where("status = ?", domain.ApprovalPending).
 		Updates(map[string]any{"status": domain.ApprovalExpired, "decision_note": note, "decided_at": at})
 	return res.RowsAffected, res.Error
 }
@@ -53,7 +52,7 @@ func (r *ApprovalRepo) PendingForTask(ctx context.Context, taskID string) ([]dom
 }
 
 func (r *ApprovalRepo) List(ctx context.Context, f approval.Filter) ([]domain.ApprovalRequest, error) {
-	q := conn(ctx, r.db).Model(&storage.ApprovalRequest{})
+	q := conn(ctx, r.db).Model(&approvalRow{})
 	if f.Status != "" {
 		q = q.Where("status = ?", f.Status)
 	}
@@ -68,9 +67,9 @@ func (r *ApprovalRepo) ByIDs(ctx context.Context, ids []string) ([]domain.Approv
 }
 
 func (r *ApprovalRepo) find(q *gorm.DB) ([]domain.ApprovalRequest, error) {
-	var rows []storage.ApprovalRequest
+	var rows []approvalRow
 	if err := q.Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return mapRows(rows, func(a storage.ApprovalRequest) domain.ApprovalRequest { return domain.ApprovalRequest(a) }), nil
+	return mapRows(rows, func(a approvalRow) domain.ApprovalRequest { return domain.ApprovalRequest(a) }), nil
 }

@@ -54,4 +54,8 @@ type Repositories interface {
 	FindRepository(ctx context.Context, idOrName string) (domain.Repository, error)
 	ListRepositories(ctx context.Context) ([]domain.Repository, error)
 	Guard() *security.PathGuard
+	IsGitRepo(dir string) bool
+	CurrentBranch(dir string) string
+	// Git runs a read-only git command in dir.
+	Git(dir string, args ...string) (string, error)
 }

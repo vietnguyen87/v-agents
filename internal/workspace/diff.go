@@ -43,35 +43,35 @@ type FileChange struct {
 }
 
 // Toplevel returns the root of the work tree that contains dir.
-func Toplevel(dir string) (string, error) {
-	out, err := newReader(dir).git("rev-parse", "--show-toplevel")
+func (m *Manager) Toplevel(dir string) (string, error) {
+	out, err := m.reader(dir).git("rev-parse", "--show-toplevel")
 	return strings.TrimSpace(out), err
 }
 
 // HeadCommit returns the commit checked out in dir ("" with an error when there is none).
-func HeadCommit(dir string) (string, error) {
-	out, err := newReader(dir).git("rev-parse", "--verify", "HEAD^{commit}")
+func (m *Manager) HeadCommit(dir string) (string, error) {
+	out, err := m.reader(dir).git("rev-parse", "--verify", "HEAD^{commit}")
 	return strings.TrimSpace(out), err
 }
 
 // EmptyTree returns the repository's empty tree id: the base when a task starts in a
 // repository without commits.
-func EmptyTree(dir string) string {
-	if out, err := newReader(dir).git("hash-object", "-t", "tree", os.DevNull); err == nil {
+func (m *Manager) EmptyTree(dir string) string {
+	if out, err := m.reader(dir).git("hash-object", "-t", "tree", os.DevNull); err == nil {
 		return strings.TrimSpace(out)
 	}
 	return sha1EmptyTree
 }
 
 // ObjectExists reports whether rev names a commit or tree in the repository at dir.
-func ObjectExists(dir, rev string) bool {
-	_, err := newReader(dir).git("rev-parse", "--verify", "--quiet", rev+"^{tree}")
+func (m *Manager) ObjectExists(dir, rev string) bool {
+	_, err := m.reader(dir).git("rev-parse", "--verify", "--quiet", rev+"^{tree}")
 	return err == nil
 }
 
 // BranchStart returns the commit a local branch was created at, from its reflog.
-func BranchStart(dir, branch string) (string, error) {
-	out, err := newReader(dir).git("reflog", "show", "--format=%H", "refs/heads/"+branch, "--")
+func (m *Manager) BranchStart(dir, branch string) (string, error) {
+	out, err := m.reader(dir).git("reflog", "show", "--format=%H", "refs/heads/"+branch, "--")
 	if err != nil {
 		return "", err
 	}
@@ -85,7 +85,7 @@ func BranchStart(dir, branch string) (string, error) {
 var statusNames = map[byte]string{'A': "added", 'M': "modified", 'D': "deleted", 'R': "renamed", 'C': "copied", 'T': "type_changed"}
 
 // tracked lists tracked files that differ between base and the work tree, committed or not.
-func (r *reader) tracked(base string) (map[string]*FileChange, error) {
+func (r reader) tracked(base string) (map[string]*FileChange, error) {
 	byPath := map[string]*FileChange{}
 	ns, err := r.git("diff", "--name-status", "-z", "-M", "--no-ext-diff", "--no-textconv", base, "--")
 	if err != nil {
@@ -117,7 +117,7 @@ func (r *reader) tracked(base string) (map[string]*FileChange, error) {
 }
 
 // counts fills line counts and the binary flag of tracked changes.
-func (r *reader) counts(base string, byPath map[string]*FileChange) error {
+func (r reader) counts(base string, byPath map[string]*FileChange) error {
 	num, err := r.git("diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", base, "--")
 	if err != nil {
 		return fmt.Errorf("git diff: %w", err)
@@ -150,7 +150,7 @@ func (r *reader) counts(base string, byPath map[string]*FileChange) error {
 }
 
 // untracked lists files git does not track and does not ignore (optionally one path).
-func (r *reader) untracked(paths ...string) ([]string, error) {
+func (r reader) untracked(paths ...string) ([]string, error) {
 	out, err := r.git(append([]string{"ls-files", "--others", "--exclude-standard", "-z", "--"}, paths...)...)
 	if err != nil {
 		return nil, fmt.Errorf("git ls-files: %w", err)
@@ -168,8 +168,8 @@ func (r *reader) untracked(paths ...string) ([]string, error) {
 // uncommitted changes to tracked files, and untracked files that are not ignored. It is
 // sorted by path and capped at MaxDiffFiles (truncated reports the cap was hit); untracked
 // files are read only after the cap, at most MaxPatchBytes each.
-func Changes(dir, base string) (files []FileChange, truncated bool, err error) {
-	r := newReader(dir)
+func (m *Manager) Changes(dir, base string) (files []FileChange, truncated bool, err error) {
+	r := m.reader(dir)
 	byPath, err := r.tracked(base)
 	if err != nil {
 		return nil, false, err
@@ -208,11 +208,11 @@ func Changes(dir, base string) (files []FileChange, truncated bool, err error) {
 
 // FindChange returns the change for one path (as listed by Changes), without listing or
 // reading the other files; ErrNotInChanges when the path did not change.
-func FindChange(dir, base, path string) (FileChange, error) {
+func (m *Manager) FindChange(dir, base, path string) (FileChange, error) {
 	if !filepath.IsLocal(path) { // absolute, "..", empty: never a change inside the work tree
 		return FileChange{}, ErrNotInChanges
 	}
-	r := newReader(dir)
+	r := m.reader(dir)
 	byPath, err := r.tracked(base)
 	if err != nil {
 		return FileChange{}, err
@@ -235,7 +235,7 @@ func FindChange(dir, base, path string) (FileChange, error) {
 // FilePatch returns the unified diff of one change. Known secret shapes are redacted
 // before the text is cut at MaxPatchBytes, so a secret is never split by the cut. Binary
 // files have no patch.
-func FilePatch(dir, base string, f FileChange) (patch string, binary, truncated bool, err error) {
+func (m *Manager) FilePatch(dir, base string, f FileChange) (patch string, binary, truncated bool, err error) {
 	read := 2 * MaxPatchBytes // headroom so redaction sees whole secrets around the cut
 	if f.Status == "untracked" {
 		body, size, bin, err := readUntracked(dir, f.Path, read)
@@ -250,7 +250,7 @@ func FilePatch(dir, base string, f FileChange) (patch string, binary, truncated 
 		}
 		args := append([]string{"diff", "-M", "--no-color", "--no-ext-diff", "--no-textconv", base, "--"}, paths...)
 		var over bool
-		if patch, over, err = newReader(dir).run(read, args...); err != nil {
+		if patch, over, err = m.reader(dir).run(read, args...); err != nil {
 			return "", false, false, fmt.Errorf("git diff: %w", err)
 		}
 		truncated = over

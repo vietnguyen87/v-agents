@@ -20,15 +20,9 @@ import (
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/command"
 	"personal-ai-workspace/internal/config"
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/notification"
-	"personal-ai-workspace/internal/notification/webpush"
-	"personal-ai-workspace/internal/power"
-	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/session"
 	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
 	"personal-ai-workspace/internal/workspace"
 )
 
@@ -36,30 +30,31 @@ import (
 type Deps struct {
 	Config    config.Config
 	Log       *slog.Logger
-	Tokens    *security.TokenStore
-	Audit     *security.Auditor
-	Bus       *event.Bus
-	Inbox     *notification.Inbox
-	Approvals *approval.Manager
-	Tasks     *task.Manager
-	Providers *agent.Registry
-	Workspace *workspace.Manager
-	Monitor   *resource.Monitor
-	Usage     *usage.Tracker
-	Commands  *command.Registry
-	Tmux      *session.Tmux
-	WebFS     fs.FS // embedded mobile web client; nil disables it
+	Tokens    Tokens
+	Audit     Audit
+	Bus       Events
+	Inbox     Inbox
+	Approvals Approvals
+	Tasks     Tasks
+	Providers Providers
+	Workspace Repositories
+	Monitor   Monitor
+	Usage     Usage
+	Commands  Commands
+	Tmux      Terminals
+	Host      HostInfo // nil: no SSH host key fingerprints
+	WebFS     fs.FS    // embedded mobile web client; nil disables it
 	Version   string
 	StartedAt time.Time
 	// AckStore remembers each client's last acknowledged event cursor.
 	AckStore func(clientID string, seq int64)
 	// Power keeps the computer awake while tasks are active; nil in tests.
-	Power *power.Keeper
+	Power Power
 	// Push sends Web Push alerts; nil while notifications.web_push is disabled.
-	Push *webpush.WebPush
+	Push Push
 	// PushSubs stores push subscriptions; set even while push is disabled, so a phone
 	// can still turn alerts off.
-	PushSubs *notification.Subscriptions
+	PushSubs PushSubscriptions
 }
 
 type Server struct {

@@ -23,9 +23,10 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"personal-ai-workspace/internal/api"
 	"personal-ai-workspace/internal/app"
 	"personal-ai-workspace/internal/config"
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/domain"
 )
 
 // Sandbox is a fully isolated running daemon.
@@ -285,7 +286,7 @@ func (s *Sandbox) API(method, path string, body, out any) (int, error) {
 }
 
 // CreateTask creates and starts a mock task with a scenario.
-func (s *Sandbox) CreateTask(title, category, mode, scenario string) (storage.Task, error) {
+func (s *Sandbox) CreateTask(title, category, mode, scenario string) (api.TaskDTO, error) {
 	return s.CreateTaskFor("mock", title, "scenario:"+scenario, category, mode)
 }
 
@@ -293,8 +294,8 @@ func (s *Sandbox) CreateTask(title, category, mode, scenario string) (storage.Ta
 // It asks for isolation "auto" (the first task works in the main checkout, a concurrent
 // one gets a worktree), which these steps were written to check; the configured default
 // isolation is checked by the start_point step.
-func (s *Sandbox) CreateTaskFor(provider, title, description, category, mode string) (storage.Task, error) {
-	var t storage.Task
+func (s *Sandbox) CreateTaskFor(provider, title, description, category, mode string) (api.TaskDTO, error) {
+	var t api.TaskDTO
 	_, err := s.API("POST", "/api/v1/tasks", map[string]any{
 		"title": title, "description": description, "provider": provider, "category": category,
 		"mode": mode, "working_dir": s.Repo, "isolation": "auto", "start": true,
@@ -303,12 +304,12 @@ func (s *Sandbox) CreateTaskFor(provider, title, description, category, mode str
 }
 
 // WaitStatus polls a task until it reaches one of the wanted statuses.
-func (s *Sandbox) WaitStatus(id string, timeout time.Duration, want ...storage.TaskStatus) (storage.Task, error) {
+func (s *Sandbox) WaitStatus(id string, timeout time.Duration, want ...domain.TaskStatus) (api.TaskDTO, error) {
 	deadline := time.Now().Add(timeout)
-	var t storage.Task
+	var t api.TaskDTO
 	for time.Now().Before(deadline) {
 		var d struct {
-			Task storage.Task `json:"task"`
+			Task api.TaskDTO `json:"task"`
 		}
 		if _, err := s.API("GET", "/api/v1/tasks/"+id, nil, &d); err == nil {
 			t = d.Task
@@ -325,7 +326,7 @@ func (s *Sandbox) WaitStatus(id string, timeout time.Duration, want ...storage.T
 
 // StreamEvents connects to the WebSocket from cursor `since` and collects events
 // for the given duration.
-func (s *Sandbox) StreamEvents(since int64, d time.Duration) (hello map[string]any, events []storage.Event, err error) {
+func (s *Sandbox) StreamEvents(since int64, d time.Duration) (hello map[string]any, events []api.EventDTO, err error) {
 	url := strings.Replace(s.Base, "http", "ws", 1) + "/api/v1/events/stream"
 	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
 	if err != nil {
@@ -338,9 +339,9 @@ func (s *Sandbox) StreamEvents(since int64, d time.Duration) (hello map[string]a
 	conn.SetReadDeadline(time.Now().Add(d))
 	for {
 		var m struct {
-			Type  string         `json:"type"`
-			Event *storage.Event `json:"event"`
-			Error string         `json:"error"`
+			Type  string        `json:"type"`
+			Event *api.EventDTO `json:"event"`
+			Error string        `json:"error"`
 		}
 		if err := conn.ReadJSON(&m); err != nil {
 			break

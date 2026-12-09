@@ -29,6 +29,7 @@ import (
 	"personal-ai-workspace/internal/config"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/gitexec"
 	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/notification/webhook"
 	"personal-ai-workspace/internal/notification/webpush"
@@ -36,7 +37,6 @@ import (
 	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/session"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/sysmetrics"
 	"personal-ai-workspace/internal/task"
@@ -103,7 +103,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	if err := os.MkdirAll(cfg.Workspace.WorktreeRoot, 0o700); err == nil {
 		guard.AddRoot(cfg.Workspace.WorktreeRoot)
 	}
-	a.Workspace = workspace.NewManager(sqlite.NewRepositoryRepo(db), guard, cfg.Workspace.WorktreeRoot)
+	a.Workspace = workspace.NewManager(sqlite.NewRepositoryRepo(db), guard, gitexec.New(), cfg.Workspace.WorktreeRoot)
 
 	a.Providers = agent.NewRegistry()
 	a.Providers.Register(&claude.Provider{Path: cfg.Agents.ClaudePath, PermissionMode: cfg.Agents.ClaudePermissionMode})
@@ -165,18 +165,22 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	command.RegisterBuiltins(a.Commands, command.Deps{Tasks: a.Tasks, Usage: a.Usage, Monitor: a.Monitor, Workspace: a.Workspace})
 
 	a.Power = power.NewKeeper(log)
-	a.Handler = api.NewRouter(api.Deps{
+	deps := api.Deps{
 		Config: cfg, Log: log, Tokens: a.Tokens, Audit: a.Audit, Bus: a.Bus, Inbox: a.Inbox, Approvals: a.Approvals,
 		Tasks: a.Tasks, Providers: a.Providers, Workspace: a.Workspace, Monitor: a.Monitor, Usage: a.Usage,
-		Commands: a.Commands, Tmux: a.Tmux, WebFS: opt.WebFS, Version: opt.Version, StartedAt: a.StartedAt,
-		AckStore: a.storeAck, Power: a.Power, Push: a.WebPush, PushSubs: a.PushSubs,
-	})
+		Commands: a.Commands, Tmux: a.Tmux, Host: sysmetrics.HostInfo{}, WebFS: opt.WebFS, Version: opt.Version,
+		StartedAt: a.StartedAt, AckStore: a.storeAck, Power: a.Power, PushSubs: a.PushSubs,
+	}
+	if a.WebPush != nil { // a nil *WebPush in the interface would not compare equal to nil
+		deps.Push = a.WebPush
+	}
+	a.Handler = api.NewRouter(deps)
 	return a, nil
 }
 
 // storeAck remembers a client's acknowledged cursor in application_settings.
 func (a *App) storeAck(clientID string, seq int64) {
-	a.DB.Save(&storage.ApplicationSetting{Key: "ack:" + clientID, Value: strconv.FormatInt(seq, 10), UpdatedAt: time.Now().UTC()})
+	_ = sqlite.NewAckRepo(a.DB).Save(context.Background(), clientID, seq)
 }
 
 // hooksOnMain reports whether provider hooks can use the main listener.

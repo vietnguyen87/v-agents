@@ -13,7 +13,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"personal-ai-workspace/internal/workspace"
+	"personal-ai-workspace/internal/domain"
 )
 
 // Config is the full daemon configuration. Every field has a localhost-safe default.
@@ -324,7 +324,7 @@ func (c Config) Validate() error {
 		return errors.New("tmux.session_prefix must be non-empty and contain no ':', '.' or spaces")
 	}
 	if ref := c.Workspace.DefaultBaseRef; ref != "" {
-		if err := workspace.CheckRef(ref); err != nil {
+		if err := domain.ValidateRef(ref); err != nil {
 			return fmt.Errorf("workspace.default_base_ref: %w", err)
 		}
 		if strings.HasSuffix(ref, "/HEAD") {

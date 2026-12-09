@@ -59,7 +59,7 @@ account can do anything you can. Treat tokens like SSH keys.
   content (a `required` filter is relaxed instead of failing). Signature display is off, so
   the repository's `gpg.program` never runs, and missing objects of a partial clone are not
   fetched (`GIT_NO_LAZY_FETCH`). Each git call has a 20 s timeout and a 64 MB output cap.
-- The fetch that refreshes a worktree's start point (`workspace.FetchRef`) reads the same
+- The fetch that refreshes a worktree's start point (`workspace.Manager.FetchRef`) reads the same
   shared repository config an agent can write, so it overrides every setting that would run a
   program: ssh is `ssh -o BatchMode=yes -o ConnectTimeout=10` whatever `core.sshCommand` says,
   upload-pack is the stock `git-upload-pack` (not `remote.<name>.uploadpack`), only ssh, https
@@ -74,6 +74,10 @@ account can do anything you can. Treat tokens like SSH keys.
   (`O_NOFOLLOW`; `O_NONBLOCK` so a FIFO cannot hang the request).
 - Diff patches pass `security.Redact` (known secret shapes) before being cut at 256 KB, so a
   cut never splits a secret. Only files listed as changed can be fetched.
+- Repository health checks (the `doctor` command, `IsGitRepo`, the branch read at registration) use the
+  same hardened reader (since 2026-12-09; before, they ran plain git, so a `core.fsmonitor` the agent
+  wrote into the shared repository config ran as hostd on `doctor`). The runner lives in
+  `internal/gitexec`; `internal/workspace/health_test.go` plants a monitor and checks it does not run.
 - Check fingerprints (`workspace/fingerprint.go`) use the same runner, with `git diff --no-textconv
   --no-ext-diff --no-renames` against the recorded HEAD. Each changed or untracked file is read through
   `os.Root` with `O_NOFOLLOW|O_NONBLOCK`: a symbolic link is hashed as its target text and never followed,

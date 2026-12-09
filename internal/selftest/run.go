@@ -12,9 +12,10 @@ import (
 	"time"
 
 	"personal-ai-workspace/internal/agent/mock"
+	"personal-ai-workspace/internal/api"
 	"personal-ai-workspace/internal/command"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/snapshot"
-	"personal-ai-workspace/internal/storage"
 )
 
 // Step is one checked behaviour.
@@ -133,12 +134,12 @@ func stepMove(sb *Sandbox) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	t, err = sb.WaitStatus(t.ID, 15*time.Second, storage.StatusWaitingForApproval)
+	t, err = sb.WaitStatus(t.ID, 15*time.Second, domain.StatusWaitingForApproval)
 	if err != nil {
 		return t.ID, "", err
 	}
 	var evs struct {
-		Events []storage.Event `json:"events"`
+		Events []api.EventDTO `json:"events"`
 	}
 	sb.API("GET", "/api/v1/events?type=task.status_changed&task_id="+t.ID, nil, &evs)
 	path := []string{"CREATED"}
@@ -164,7 +165,7 @@ func stepAct(sb *Sandbox, taskID string) (string, error) {
 		return "", errors.New("no task from the move step")
 	}
 	var list struct {
-		Approvals []storage.ApprovalRequest `json:"approvals"`
+		Approvals []api.ApprovalDTO `json:"approvals"`
 	}
 	if _, err := sb.API("GET", "/api/v1/approvals?status=pending&task_id="+taskID, nil, &list); err != nil {
 		return "", err
@@ -182,7 +183,7 @@ func stepAct(sb *Sandbox, taskID string) (string, error) {
 	if code, _ := sb.API("POST", "/api/v1/approvals/"+a.ID+"/approve", map[string]string{"task_id": taskID}, nil); code != 409 {
 		return "", fmt.Errorf("duplicate approval returned %d, want 409", code)
 	}
-	t, err := sb.WaitStatus(taskID, 15*time.Second, storage.StatusCompleted)
+	t, err := sb.WaitStatus(taskID, 15*time.Second, domain.StatusCompleted)
 	if err != nil {
 		return "", err
 	}
@@ -263,8 +264,8 @@ func stepEvents(sb *Sandbox, taskID string) (string, error) {
 		return "", errors.New("reconnect did not deliver the event published while disconnected")
 	}
 	var inbox struct {
-		Notifications []storage.Notification `json:"notifications"`
-		Unread        int64                  `json:"unread"`
+		Notifications []api.NotificationDTO `json:"notifications"`
+		Unread        int64                 `json:"unread"`
 	}
 	sb.API("GET", "/api/v1/notifications?task_id="+taskID, nil, &inbox)
 	if len(inbox.Notifications) == 0 {
@@ -280,14 +281,14 @@ func stepStartupPrompt(sb *Sandbox) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if task, err = sb.WaitStatus(task.ID, 10*time.Second, storage.StatusWaitingForApproval); err != nil {
+	if task, err = sb.WaitStatus(task.ID, 10*time.Second, domain.StatusWaitingForApproval); err != nil {
 		return "", err
 	}
 	var inbox struct {
-		Notifications []storage.Notification `json:"notifications"`
+		Notifications []api.NotificationDTO `json:"notifications"`
 	}
 	sb.API("GET", "/api/v1/notifications?task_id="+task.ID, nil, &inbox)
-	var item *storage.Notification
+	var item *api.NotificationDTO
 	for i, n := range inbox.Notifications {
 		if n.Type == "agent.permission_requested" {
 			item = &inbox.Notifications[i]
@@ -302,7 +303,7 @@ func stepStartupPrompt(sb *Sandbox) (string, error) {
 	if _, err := sb.API("POST", "/api/v1/sessions/"+task.SessionID+"/input", map[string]any{"keys": []string{"Enter"}}, nil); err != nil {
 		return "", err
 	}
-	if _, err := sb.WaitStatus(task.ID, 20*time.Second, storage.StatusCompleted); err != nil {
+	if _, err := sb.WaitStatus(task.ID, 20*time.Second, domain.StatusCompleted); err != nil {
 		return "", err
 	}
 	_, evs, err := sb.StreamEvents(0, 1500*time.Millisecond)
@@ -327,7 +328,7 @@ func stepRestartAndDone(sb *Sandbox) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if t, err = sb.WaitStatus(t.ID, 10*time.Second, storage.StatusWaitingForApproval); err != nil {
+	if t, err = sb.WaitStatus(t.ID, 10*time.Second, domain.StatusWaitingForApproval); err != nil {
 		return "", err
 	}
 	if t.ProviderSessionID != "" {
@@ -342,13 +343,13 @@ func stepRestartAndDone(sb *Sandbox) (string, error) {
 	if !strings.Contains(t.StatusReason, "new session") {
 		return "", fmt.Errorf("resume without a conversation gave %q, want a restart in a new session", t.StatusReason)
 	}
-	if t, err = sb.WaitStatus(t.ID, 10*time.Second, storage.StatusWaitingForApproval); err != nil {
+	if t, err = sb.WaitStatus(t.ID, 10*time.Second, domain.StatusWaitingForApproval); err != nil {
 		return "", err
 	}
 	if _, err := sb.API("POST", "/api/v1/sessions/"+t.SessionID+"/input", map[string]any{"keys": []string{"Enter"}}, nil); err != nil {
 		return "", err
 	}
-	if t, err = sb.WaitStatus(t.ID, 20*time.Second, storage.StatusCompleted); err != nil {
+	if t, err = sb.WaitStatus(t.ID, 20*time.Second, domain.StatusCompleted); err != nil {
 		return "", err
 	}
 	if t.ProviderSessionID == "" {
@@ -359,13 +360,13 @@ func stepRestartAndDone(sb *Sandbox) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err = sb.WaitStatus(idle.ID, 10*time.Second, storage.StatusWaitingForInput); err != nil {
+	if _, err = sb.WaitStatus(idle.ID, 10*time.Second, domain.StatusWaitingForInput); err != nil {
 		return "", err
 	}
 	if _, err := sb.API("POST", "/api/v1/tasks/"+idle.ID+"/complete", nil, nil); err != nil {
 		return "", err
 	}
-	if idle, err = sb.WaitStatus(idle.ID, 5*time.Second, storage.StatusCompleted); err != nil {
+	if idle, err = sb.WaitStatus(idle.ID, 5*time.Second, domain.StatusCompleted); err != nil {
 		return "", err
 	}
 	if code, _ := sb.API("POST", "/api/v1/tasks/"+idle.ID+"/complete", nil, nil); code != 409 {
@@ -382,12 +383,12 @@ func stepReply(sb *Sandbox) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err = sb.WaitStatus(t.ID, 10*time.Second, storage.StatusWaitingForInput); err != nil {
+	if _, err = sb.WaitStatus(t.ID, 10*time.Second, domain.StatusWaitingForInput); err != nil {
 		return "", err
 	}
 	detail := func() (string, error) {
 		var inbox struct {
-			Notifications []storage.Notification `json:"notifications"`
+			Notifications []api.NotificationDTO `json:"notifications"`
 		}
 		if _, err := sb.API("GET", "/api/v1/notifications?type=agent.waiting_for_input&task_id="+t.ID, nil, &inbox); err != nil {
 			return "", err
@@ -407,7 +408,7 @@ func stepReply(sb *Sandbox) (string, error) {
 	if _, err := sb.API("POST", "/api/v1/tasks/"+t.ID+"/reply", map[string]any{"text": "go\non"}, nil); err != nil {
 		return "", fmt.Errorf("reply: %w", err)
 	}
-	if _, err = sb.WaitStatus(t.ID, 10*time.Second, storage.StatusCompleted); err != nil {
+	if _, err = sb.WaitStatus(t.ID, 10*time.Second, domain.StatusCompleted); err != nil {
 		return "", err
 	}
 	if got, err = detail(); err != nil || got != "Received: go on" {
@@ -427,7 +428,7 @@ func stepDiff(sb *Sandbox) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if t, err = sb.WaitStatus(t.ID, 15*time.Second, storage.StatusCompleted); err != nil {
+	if t, err = sb.WaitStatus(t.ID, 15*time.Second, domain.StatusCompleted); err != nil {
 		return "", err
 	}
 	if t.BaseCommit == "" {
@@ -493,7 +494,7 @@ func stepChecks(sb *Sandbox) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if t, err = sb.WaitStatus(t.ID, 15*time.Second, storage.StatusWaitingForInput); err != nil {
+	if t, err = sb.WaitStatus(t.ID, 15*time.Second, domain.StatusWaitingForInput); err != nil {
 		return "", err
 	}
 	// Let the agent finish, whatever the checks below find, so it frees its slot.
@@ -534,7 +535,7 @@ func stepChecks(sb *Sandbox) (string, error) {
 		return "", fmt.Errorf("session %q live=%v, want the task's live session", l.SessionID, l.SessionLive)
 	}
 	var inbox struct {
-		Notifications []storage.Notification `json:"notifications"`
+		Notifications []api.NotificationDTO `json:"notifications"`
 	}
 	sb.API("GET", "/api/v1/notifications?type=check.recorded", nil, &inbox)
 	if len(inbox.Notifications) != 0 {
@@ -552,10 +553,10 @@ func stepConcurrencyRecovery(sb *Sandbox) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if a, err = sb.WaitStatus(a.ID, 10*time.Second, storage.StatusRunning); err != nil {
+	if a, err = sb.WaitStatus(a.ID, 10*time.Second, domain.StatusRunning); err != nil {
 		return "", err
 	}
-	if b, err = sb.WaitStatus(b.ID, 10*time.Second, storage.StatusRunning); err != nil {
+	if b, err = sb.WaitStatus(b.ID, 10*time.Second, domain.StatusRunning); err != nil {
 		return "", err
 	}
 	if a.WorktreePath == "" && b.WorktreePath == "" {
@@ -565,7 +566,7 @@ func stepConcurrencyRecovery(sb *Sandbox) (string, error) {
 		return "", fmt.Errorf("restart: %w", err)
 	}
 	for _, id := range []string{a.ID, b.ID} {
-		t, err := sb.WaitStatus(id, 5*time.Second, storage.StatusRunning)
+		t, err := sb.WaitStatus(id, 5*time.Second, domain.StatusRunning)
 		if err != nil {
 			return "", fmt.Errorf("after restart: %w", err)
 		}
@@ -584,14 +585,14 @@ func stepConcurrencyRecovery(sb *Sandbox) (string, error) {
 	if err := sb.KillTmuxSession(sa.TmuxSession); err != nil {
 		return "", err
 	}
-	lost, err := sb.WaitStatus(a.ID, 8*time.Second, storage.StatusFailed)
+	lost, err := sb.WaitStatus(a.ID, 8*time.Second, domain.StatusFailed)
 	if err != nil {
 		return "", err
 	}
 	if _, err := sb.API("POST", "/api/v1/tasks/"+b.ID+"/cancel", nil, nil); err != nil {
 		return "", err
 	}
-	if _, err := sb.WaitStatus(b.ID, 3*time.Second, storage.StatusCancelled); err != nil {
+	if _, err := sb.WaitStatus(b.ID, 3*time.Second, domain.StatusCancelled); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("two tasks ran at once (one isolated in worktree); after a daemon restart both were re-attached with live sessions; a vanished session was marked FAILED (%s); cancel stopped the other", lost.StatusReason), nil

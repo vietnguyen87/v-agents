@@ -132,6 +132,17 @@ type Worktrees interface {
 	ResolveStart(repo, ref string) (string, error)
 	RefUpdated(repo, ref string) string
 
+	// ObjectExists, BranchStart, Changes, FindChange and FilePatch read a task's diff;
+	// HeadOrEmptyTree and Fingerprint tell whether a recorded check is stale (see the
+	// workspace methods of the same names).
+	ObjectExists(dir, rev string) bool
+	BranchStart(dir, branch string) (string, error)
+	Changes(dir, base string) (files []workspace.FileChange, truncated bool, err error)
+	FindChange(dir, base, path string) (workspace.FileChange, error)
+	FilePatch(dir, base string, f workspace.FileChange) (patch string, binary, truncated bool, err error)
+	HeadOrEmptyTree(dir string) string
+	Fingerprint(ctx context.Context, dir, head string) (string, error)
+
 	CreateWorktree(repoPath, taskID, start string) (path, branch string, err error)
 	RestoreWorktree(repo, wtPath, branch, base string) error
 	CopyIncluded(repoPath, worktreePath string) (workspace.IncludeResult, error)

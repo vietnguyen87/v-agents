@@ -12,7 +12,6 @@ import (
 
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/notification"
-	"personal-ai-workspace/internal/storage"
 )
 
 var _ notification.SubscriptionRepository = (*PushSubscriptionRepo)(nil)
@@ -25,7 +24,7 @@ func newSubDB(t *testing.T, tokens ...string) (*gorm.DB, *notification.Subscript
 	t.Helper()
 	db, tx := openTx(t)
 	for _, id := range tokens {
-		db.Create(&storage.ClientToken{ID: id, Name: id, TokenHash: "h-" + id, CreatedAt: time.Now().UTC()})
+		db.Create(&clientTokenRow{ID: id, Name: id, TokenHash: "h-" + id, CreatedAt: time.Now().UTC()})
 	}
 	return db, notification.NewSubscriptions(NewPushSubscriptionRepo(db), tx, domain.SystemClock)
 }
@@ -39,7 +38,7 @@ func testKeys() ([]byte, []byte) {
 
 func countSubs(db *gorm.DB) int64 {
 	var n int64
-	db.Model(&storage.PushSubscription{}).Count(&n)
+	db.Model(&pushSubscriptionRow{}).Count(&n)
 	return n
 }
 
@@ -59,7 +58,7 @@ func TestActivePrunesRevokedTokensAndOtherKeys(t *testing.T) {
 		t.Fatal("keys not decoded")
 	}
 
-	db.Model(&storage.ClientToken{}).Where("id = ?", "b").Update("revoked_at", time.Now().UTC())
+	db.Model(&clientTokenRow{}).Where("id = ?", "b").Update("revoked_at", time.Now().UTC())
 	subs, _ = s.Active(ctx, "key1")
 	if len(subs) != 1 || subs[0].Endpoint != "https://web.push.apple.com/a" || countSubs(db) != 1 {
 		t.Fatalf("after revoke: active=%v rows=%d", subs, countSubs(db))
@@ -72,7 +71,7 @@ func TestUpsertCapsDevicesPerTokenAndTakesOverEndpoints(t *testing.T) {
 	p, auth := testKeys()
 	for i := range maxSubsPerToken {
 		s.Upsert(ctx, "a", fmt.Sprintf("https://web.push.apple.com/%d", i), p, auth, "k")
-		db.Model(&storage.PushSubscription{}).Where("endpoint = ?", fmt.Sprintf("https://web.push.apple.com/%d", i)).
+		db.Model(&pushSubscriptionRow{}).Where("endpoint = ?", fmt.Sprintf("https://web.push.apple.com/%d", i)).
 			Update("created_at", time.Date(2026, 1, 1, 0, i, 0, 0, time.UTC))
 	}
 	s.Upsert(ctx, "a", "https://web.push.apple.com/new1", p, auth, "k")
@@ -143,7 +142,7 @@ func TestActiveDropsUnreadableRowsAndDeleteRemovesDeadOnes(t *testing.T) {
 	p, auth := testKeys()
 	s.Upsert(ctx, "a", "https://web.push.apple.com/good", p, auth, "k")
 	s.Upsert(ctx, "a", "https://web.push.apple.com/bad", p, auth, "k")
-	db.Model(&storage.PushSubscription{}).Where("endpoint = ?", "https://web.push.apple.com/bad").Update("p256dh", "!!not base64!!")
+	db.Model(&pushSubscriptionRow{}).Where("endpoint = ?", "https://web.push.apple.com/bad").Update("p256dh", "!!not base64!!")
 
 	subs, err := s.Active(ctx, "k")
 	if err != nil || len(subs) != 1 || subs[0].Endpoint != "https://web.push.apple.com/good" || countSubs(db) != 1 {

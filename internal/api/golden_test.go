@@ -24,11 +24,11 @@ import (
 	"personal-ai-workspace/internal/command"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/gitexec"
 	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/session"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/sysmetrics"
 	"personal-ai-workspace/internal/task"
@@ -84,7 +84,7 @@ func newGoldenServer(t *testing.T) goldenServer {
 	use := usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock)
 	audit := security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log)
 	tokens := security.NewTokenStore(sqlite.NewTokenRepo(db), domain.SystemClock, 5, time.Minute)
-	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{"/golden/repos"}), "/golden/worktrees")
+	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{"/golden/repos"}), gitexec.New(), "/golden/worktrees")
 	monitor := resource.NewMonitor(sqlite.NewMetricRepo(db), sysmetrics.Sampler{}, bus, domain.SystemClock, log, dir, resource.Thresholds{CPU: 90, Memory: 85, Disk: 95},
 		time.Minute, time.Minute, time.Hour)
 	tasks := testTasks(db, log, task.Options{
@@ -97,7 +97,7 @@ func newGoldenServer(t *testing.T) goldenServer {
 	command.RegisterBuiltins(commands, command.Deps{Tasks: tasks, Usage: use, Monitor: monitor, Workspace: ws})
 
 	secret := security.NewSecret(security.TokenPrefix)
-	seedRow(t, db, &storage.ClientToken{ID: "0000c11e-0000-4000-8000-000000000001", Name: "golden",
+	seed(t, db, domain.ClientToken{ID: "0000c11e-0000-4000-8000-000000000001", Name: "golden",
 		TokenHash: security.HashSecret(secret), CreatedAt: goldenT0})
 	seedGolden(t, db, inbox)
 
@@ -107,13 +107,6 @@ func newGoldenServer(t *testing.T) goldenServer {
 	return goldenServer{h: h, token: secret, approvals: approvals, db: db}
 }
 
-func seedRow(t *testing.T, db *gorm.DB, v any) {
-	t.Helper()
-	if err := db.Create(v).Error; err != nil {
-		t.Fatal(err)
-	}
-}
-
 // seedGolden stores rows of every kind the read endpoints return. Times are chosen so
 // that a list sorted by the wrong column comes out in a different order: tasks
 // (last_activity_at vs created_at), sessions (created_at vs updated_at), approvals
@@ -121,43 +114,43 @@ func seedRow(t *testing.T, db *gorm.DB, v any) {
 func seedGolden(t *testing.T, db *gorm.DB, inbox *notification.Inbox) {
 	t.Helper()
 	at, ptr := goldenAt, goldenPtr[time.Time]
-	seedRow(t, db, &storage.Repository{ID: "repo-1", Name: "app", Path: "/golden/repos/app", DefaultBranch: "main", CreatedAt: at(0)})
+	seed(t, db, domain.Repository{ID: "repo-1", Name: "app", Path: "/golden/repos/app", DefaultBranch: "main", CreatedAt: at(0)})
 
-	seedRow(t, db, &storage.Task{ID: "task-wait", Title: "Fix the login test", Description: "make go test pass",
+	seed(t, db, domain.Task{ID: "task-wait", Title: "Fix the login test", Description: "make go test pass",
 		RepositoryID: "repo-1", RepoPath: "/golden/repos/app", WorkingDir: "/golden/worktrees/task-wait",
 		Branch: "agent/task-wait", WorktreePath: "/golden/worktrees/task-wait", BaseCommit: "abc123", BaseRef: "main",
 		Provider: "claude", Category: "coding", Mode: agent.ModeInteractive, Isolation: "worktree",
-		Status: storage.StatusWaitingForInput, StatusReason: "agent asked a question", Progress: goldenPtr(0.5),
+		Status: domain.StatusWaitingForInput, StatusReason: "agent asked a question", Progress: goldenPtr(0.5),
 		SessionID: "sess-wait", ProviderSessionID: "prov-wait", HookTokenHash: "secret-hash",
 		CreatedAt: at(1), UpdatedAt: at(12), StartedAt: ptr(at(2)), LastActivityAt: at(12)})
-	seedRow(t, db, &storage.Task{ID: "task-done", Title: "Bump deps", RepositoryID: "repo-1", RepoPath: "/golden/repos/app",
+	seed(t, db, domain.Task{ID: "task-done", Title: "Bump deps", RepositoryID: "repo-1", RepoPath: "/golden/repos/app",
 		WorkingDir: "/golden/gone/task-done", Provider: "codex", Category: "coding", Mode: agent.ModeInteractive,
-		Isolation: "none", Status: storage.StatusCompleted, StatusReason: "agent finished", SessionID: "sess-done",
+		Isolation: "none", Status: domain.StatusCompleted, StatusReason: "agent finished", SessionID: "sess-done",
 		ExitCode: goldenPtr(0), CreatedAt: at(3), UpdatedAt: at(9), StartedAt: ptr(at(4)), FinishedAt: ptr(at(9)),
 		LastActivityAt: at(9)})
-	seedRow(t, db, &storage.Task{ID: "task-old", Title: "Old archived task", Provider: "claude", Category: "coding",
-		Mode: agent.ModeInteractive, Status: storage.StatusCancelled, Archived: true, WorktreeRemovedAt: ptr(at(-55)),
+	seed(t, db, domain.Task{ID: "task-old", Title: "Old archived task", Provider: "claude", Category: "coding",
+		Mode: agent.ModeInteractive, Status: domain.StatusCancelled, Archived: true, WorktreeRemovedAt: ptr(at(-55)),
 		CreatedAt: at(-60), UpdatedAt: at(-50), LastActivityAt: at(-50)})
 
-	seedRow(t, db, &storage.AgentSession{ID: "sess-wait", TaskID: "task-wait", Provider: "claude", TmuxSession: "golden-task-wait",
-		ProviderSessionID: "prov-wait", WorkingDir: "/golden/worktrees/task-wait", State: storage.SessionActive,
+	seed(t, db, domain.AgentSession{ID: "sess-wait", TaskID: "task-wait", Provider: "claude", TmuxSession: "golden-task-wait",
+		ProviderSessionID: "prov-wait", WorkingDir: "/golden/worktrees/task-wait", State: domain.SessionActive,
 		LogPath: "/golden/logs/sess-wait.log", CreatedAt: at(2), UpdatedAt: at(12)})
-	seedRow(t, db, &storage.AgentSession{ID: "sess-done", TaskID: "task-done", Provider: "codex", TmuxSession: "golden-task-done",
-		WorkingDir: "/golden/gone/task-done", State: storage.SessionEnded, LogPath: "/golden/logs/sess-done.log",
+	seed(t, db, domain.AgentSession{ID: "sess-done", TaskID: "task-done", Provider: "codex", TmuxSession: "golden-task-done",
+		WorkingDir: "/golden/gone/task-done", State: domain.SessionEnded, LogPath: "/golden/logs/sess-done.log",
 		CreatedAt: at(4), UpdatedAt: at(9), EndedAt: ptr(at(9))})
 
-	seedRow(t, db, &storage.ApprovalRequest{ID: "appr-1", TaskID: "task-wait", SessionID: "sess-wait", Provider: "claude",
+	seed(t, db, domain.ApprovalRequest{ID: "appr-1", TaskID: "task-wait", SessionID: "sess-wait", Provider: "claude",
 		Action: "Bash", Target: "go test ./...", Reason: "run the tests", RiskLevel: "medium",
-		ToolInput: `{"command":"go test ./..."}`, Status: storage.ApprovalPending, CreatedAt: at(5), ExpiresAt: goldenFarFuture})
-	seedRow(t, db, &storage.ApprovalRequest{ID: "appr-2", TaskID: "task-done", SessionID: "sess-done", Provider: "codex",
+		ToolInput: `{"command":"go test ./..."}`, Status: domain.ApprovalPending, CreatedAt: at(5), ExpiresAt: goldenFarFuture})
+	seed(t, db, domain.ApprovalRequest{ID: "appr-2", TaskID: "task-done", SessionID: "sess-done", Provider: "codex",
 		Action: "Edit", Target: "go.mod", RiskLevel: "low", ToolInput: `{"file_path":"go.mod"}`,
-		Status: storage.ApprovalApproved, DecisionNote: "ok", DecidedAt: ptr(at(8)), CreatedAt: at(4), ExpiresAt: at(9)})
+		Status: domain.ApprovalApproved, DecisionNote: "ok", DecidedAt: ptr(at(8)), CreatedAt: at(4), ExpiresAt: at(9)})
 	// Still pending in the database but past its deadline: a decision answers 410.
-	seedRow(t, db, &storage.ApprovalRequest{ID: "appr-3", TaskID: "task-wait", SessionID: "sess-wait", Provider: "claude",
+	seed(t, db, domain.ApprovalRequest{ID: "appr-3", TaskID: "task-wait", SessionID: "sess-wait", Provider: "claude",
 		Action: "Bash", Target: "rm -rf build", RiskLevel: "high", ToolInput: `{"command":"rm -rf build"}`,
-		Status: storage.ApprovalPending, CreatedAt: at(3), ExpiresAt: at(4)})
+		Status: domain.ApprovalPending, CreatedAt: at(3), ExpiresAt: at(4)})
 
-	events := []storage.Event{
+	events := []domain.Event{
 		{Seq: 1, ID: "ev-1", Type: event.TaskCreated, Source: "task-manager", Severity: event.SevInfo, TaskID: "task-wait",
 			Message: "Task created", Payload: `{"title":"Fix the login test"}`, CreatedAt: at(1)},
 		{Seq: 2, ID: "ev-2", Type: event.AgentStarted, Source: "task-manager", Severity: event.SevInfo, TaskID: "task-wait",
@@ -174,7 +167,7 @@ func seedGolden(t *testing.T, db *gorm.DB, inbox *notification.Inbox) {
 			Payload: `{"kind":"build","check":"go build ./...","result":"fail","session_id":"sess-done"}`, CreatedAt: at(10)},
 	}
 	for i := range events {
-		seedRow(t, db, &events[i])
+		seed(t, db, events[i])
 		// The real projection writes the Inbox rows, so their actions are the real ones.
 		if err := inbox.Project(context.Background(), domain.Event(events[i])); err != nil {
 			t.Fatal(err)
@@ -185,28 +178,28 @@ func seedGolden(t *testing.T, db *gorm.DB, inbox *notification.Inbox) {
 		t.Fatal(err)
 	}
 
-	seedRow(t, db, &storage.CheckRun{ID: "run-1", TaskID: "task-done", SessionID: "sess-done", Provider: "codex", Ref: "a",
-		Kind: "build", CheckText: "go build ./...", Result: storage.CheckFail, ExitCode: goldenPtr(1), OutputTail: "undefined: foo",
+	seed(t, db, domain.CheckRun{ID: "run-1", TaskID: "task-done", SessionID: "sess-done", Provider: "codex", Ref: "a",
+		Kind: "build", CheckText: "go build ./...", Result: domain.CheckFail, ExitCode: goldenPtr(1), OutputTail: "undefined: foo",
 		DurationMs: 4210, RecordedHead: "h", Fingerprint: "f", ObservedAt: at(10), CreatedAt: at(10)})
-	seedRow(t, db, &storage.CheckRun{ID: "run-2", TaskID: "task-done", SessionID: "sess-done", Provider: "codex", Ref: "b",
-		Kind: "test", CheckText: "go test ./...", Result: storage.CheckPass, ExitCode: goldenPtr(0), DurationMs: 900,
+	seed(t, db, domain.CheckRun{ID: "run-2", TaskID: "task-done", SessionID: "sess-done", Provider: "codex", Ref: "b",
+		Kind: "test", CheckText: "go test ./...", Result: domain.CheckPass, ExitCode: goldenPtr(0), DurationMs: 900,
 		ObservedAt: at(8), CreatedAt: at(8)})
 
-	seedRow(t, db, &storage.AgentUsage{TaskID: "task-wait", Provider: "claude", SessionID: "sess-wait", InputTokens: 1200,
+	seed(t, db, domain.AgentUsage{TaskID: "task-wait", Provider: "claude", SessionID: "sess-wait", InputTokens: 1200,
 		OutputTokens: 340, CacheReadTokens: 5000, CacheCreationTokens: 100, CostUSD: goldenPtr(0.42), Source: "hook",
 		CreatedAt: at(3), UpdatedAt: at(6)})
-	seedRow(t, db, &storage.AgentUsage{TaskID: "task-done", Provider: "codex", SessionID: "sess-done", InputTokens: 800,
+	seed(t, db, domain.AgentUsage{TaskID: "task-done", Provider: "codex", SessionID: "sess-done", InputTokens: 800,
 		OutputTokens: 90, Source: "transcript", CreatedAt: at(5), UpdatedAt: at(9)})
 
-	seedRow(t, db, &storage.CommandHistory{Input: "status", Command: "status", Args: `{}`, Status: "ok",
+	seed(t, db, domain.CommandHistory{Input: "status", Command: "status", Args: `{}`, Status: "ok",
 		Result: `{"message":"2 tasks"}`, CreatedAt: at(11)})
-	seedRow(t, db, &storage.AuditLog{Actor: "phone#0000c11e", Action: "task.create", Target: "task-wait", Detail: "claude", CreatedAt: at(1)})
-	seedRow(t, db, &storage.AuditLog{Actor: "phone#0000c11e", Action: "approval.approve", Target: "appr-2", Detail: "Edit go.mod", CreatedAt: at(8)})
+	seed(t, db, domain.AuditLog{Actor: "phone#0000c11e", Action: "task.create", Target: "task-wait", Detail: "claude", CreatedAt: at(1)})
+	seed(t, db, domain.AuditLog{Actor: "phone#0000c11e", Action: "approval.approve", Target: "appr-2", Detail: "Edit go.mod", CreatedAt: at(8)})
 
 	// Host samples are only returned for recent hours, so they cannot use goldenT0; their
 	// created_at is blanked in the golden file.
 	for i, cpu := range []float64{12.5, 40} {
-		seedRow(t, db, &storage.HostMetric{CPUPercent: cpu, MemPercent: 61.2, DiskPercent: 70.1, Load1: 1.25,
+		seed(t, db, domain.HostMetric{CPUPercent: cpu, MemPercent: 61.2, DiskPercent: 70.1, Load1: 1.25,
 			ActiveSessions: 1, RunningTasks: i + 1, CreatedAt: time.Now().UTC().Add(-time.Duration(10-i) * time.Minute)})
 	}
 }
@@ -258,12 +251,12 @@ func TestGoldenResponses(t *testing.T) {
 		{name: "command-open-session", method: post, path: "/api/v1/commands/execute",
 			body: `{"command":"open_session","args":{"task_id":"abcdef12"}}`,
 			setup: func(t *testing.T, s goldenServer) string {
-				seedRow(t, s.db, &storage.Task{ID: "abcdef12-0000-4000-8000-000000000001", Title: "Hex task", Provider: "claude",
-					Category: "coding", Mode: agent.ModeInteractive, Status: storage.StatusRunning, SessionID: "sess-hex",
+				seed(t, s.db, domain.Task{ID: "abcdef12-0000-4000-8000-000000000001", Title: "Hex task", Provider: "claude",
+					Category: "coding", Mode: agent.ModeInteractive, Status: domain.StatusRunning, SessionID: "sess-hex",
 					CreatedAt: goldenAt(20), UpdatedAt: goldenAt(20), LastActivityAt: goldenAt(20)})
-				seedRow(t, s.db, &storage.AgentSession{ID: "sess-hex", TaskID: "abcdef12-0000-4000-8000-000000000001",
+				seed(t, s.db, domain.AgentSession{ID: "sess-hex", TaskID: "abcdef12-0000-4000-8000-000000000001",
 					Provider: "claude", TmuxSession: "golden-abcdef12", WorkingDir: "/golden/repos/app",
-					State: storage.SessionActive, LogPath: "/golden/logs/sess-hex.log", CreatedAt: goldenAt(20), UpdatedAt: goldenAt(21)})
+					State: domain.SessionActive, LogPath: "/golden/logs/sess-hex.log", CreatedAt: goldenAt(20), UpdatedAt: goldenAt(21)})
 				return ""
 			}},
 		{name: "approve", method: post, body: `{"task_id":"task-wait","note":"looks safe"}`,

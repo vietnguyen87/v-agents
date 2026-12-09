@@ -563,7 +563,7 @@ answers "does anything need me" without opening anything:
   - `hostd --sandbox-serve`: the self-test sandbox (mock agent by default), kept running for tests.
   - Five Playwright specs (WebKit, iPhone preset): connect, approve, question, reply, new task.
   Each was checked against the bug it guards (`a2d2016`, `cfa5915`, `8d1d487`).
-  - `scripts/gate.sh fast|full` and a GitHub Actions workflow running `full` on push and PR.
+  - `scripts/gate.sh fast|full` and a GitHub Actions workflow running `full` on pull requests and pushes to `main`.
   - iOS-only paths stay on the iPhone checklist ([testing](testing.md#browser-playwright),
   [plan](../plans/261209-1329-browser-e2e-gate/plan.md)).
 

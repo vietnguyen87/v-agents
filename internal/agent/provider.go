@@ -9,9 +9,7 @@ package agent
 import (
 	"errors"
 	"fmt"
-	"os/exec"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 )
@@ -208,32 +206,6 @@ func SupportsMode(p Provider, mode string) bool {
 		}
 	}
 	return false
-}
-
-// DetectBinary runs `<path> --version` with a short timeout.
-func DetectBinary(path string) (bool, string) {
-	if path == "" {
-		return false, "not configured"
-	}
-	resolved, err := exec.LookPath(path)
-	if err != nil {
-		return false, "not installed (" + path + " not found on PATH)"
-	}
-	cmd := exec.Command(resolved, "--version")
-	done := make(chan struct{})
-	var out []byte
-	go func() { out, _ = cmd.CombinedOutput(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		_ = cmd.Process.Kill()
-		return true, "installed (version check timed out)"
-	}
-	v := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
-	if v == "" {
-		v = "installed"
-	}
-	return true, v
 }
 
 // ErrUnsupported marks a capability a provider does not offer.

@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"personal-ai-workspace/internal/agent"
+	"personal-ai-workspace/internal/agent/clibin"
 )
 
 type Provider struct {
@@ -45,7 +46,7 @@ func (p *Provider) Capabilities() agent.Capabilities {
 	}
 }
 
-func (p *Provider) Detect() (bool, string) { return agent.DetectBinary(p.Path) }
+func (p *Provider) Detect() (bool, string) { return clibin.Detect(p.Path) }
 
 // DetectPrompt reports Claude's workspace-trust screen (first run in a new folder, such as
 // a fresh worktree). It appears before hooks load, so no hook can report it.

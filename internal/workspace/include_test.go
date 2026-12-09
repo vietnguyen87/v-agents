@@ -1,4 +1,4 @@
-package workspace
+package workspace_test
 
 import (
 	"os"
@@ -8,6 +8,9 @@ import (
 	"testing"
 
 	"personal-ai-workspace/internal/security"
+	"personal-ai-workspace/internal/workspace"
+
+	"personal-ai-workspace/internal/gitexec"
 )
 
 // includeRepo returns a repository whose ignore rules (a core.excludesFile, as with a
@@ -31,7 +34,7 @@ func includeRepo(t *testing.T, include string) (repo, wt string) {
 	run(t, repo, "init", "-q", filepath.Join(repo, "nested"))
 	write(t, filepath.Join(repo, "nested", "n.txt"), "n\n")
 	if include != "" {
-		write(t, filepath.Join(repo, IncludeFile), include)
+		write(t, filepath.Join(repo, workspace.IncludeFile), include)
 	}
 	parent, _ := filepath.EvalSymlinks(t.TempDir())
 	wt = filepath.Join(parent, "wt")
@@ -39,7 +42,7 @@ func includeRepo(t *testing.T, include string) (repo, wt string) {
 	return repo, wt
 }
 
-func reasons(r IncludeResult) map[string]string {
+func reasons(r workspace.IncludeResult) map[string]string {
 	m := map[string]string{}
 	for _, s := range r.Skipped {
 		m[s.Path] = s.Reason
@@ -49,7 +52,7 @@ func reasons(r IncludeResult) map[string]string {
 
 func TestCopyIncludedCopiesIgnoredLiteralPaths(t *testing.T) {
 	repo, wt := includeRepo(t, "# agent files\n.env\nCLAUDE.md\nsecrets/\n\ntracked.txt\nplain.txt\nmissing.txt\nlink\nnested/\n*.local\n!x\n../up\n/abs\n")
-	res, err := CopyIncluded(repo, wt)
+	res, err := wsGit.CopyIncluded(repo, wt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +69,7 @@ func TestCopyIncludedCopiesIgnoredLiteralPaths(t *testing.T) {
 	if res.Copied != 3 || res.Bytes != int64(len("TOKEN=x\n")+len("rules\n")+len("{}\n")) {
 		t.Fatalf("copied %d files / %d bytes", res.Copied, res.Bytes)
 	}
-	want := map[string]string{"tracked.txt": "not gitignored", "plain.txt": "not gitignored", "missing.txt": SkipMissing,
+	want := map[string]string{"tracked.txt": "not gitignored", "plain.txt": "not gitignored", "missing.txt": workspace.SkipMissing,
 		"link": "symbolic link", "nested": "nested repository"}
 	if got := reasons(res); len(got) != len(want) {
 		t.Fatalf("skipped %v, want %v", got, want)
@@ -98,7 +101,7 @@ func TestCopyIncludedCopiesIgnoredLiteralPaths(t *testing.T) {
 func TestCopyIncludedNeverOverwrites(t *testing.T) {
 	repo, wt := includeRepo(t, ".env\n")
 	write(t, filepath.Join(wt, ".env"), "agent's own\n")
-	res, err := CopyIncluded(repo, wt)
+	res, err := wsGit.CopyIncluded(repo, wt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,30 +115,29 @@ func TestCopyIncludedNeverOverwrites(t *testing.T) {
 
 func TestCopyIncludedCapCopiesNothing(t *testing.T) {
 	repo, wt := includeRepo(t, ".env\nsecrets/\n")
-	defer func(f int, b int64) { maxIncludeFiles, maxIncludeBytes = f, b }(maxIncludeFiles, maxIncludeBytes)
-	maxIncludeFiles = 1
-	res, err := CopyIncluded(repo, wt)
+	defer workspace.SetIncludeLimits(1, 100<<20)()
+	res, err := wsGit.CopyIncluded(repo, wt)
 	if err != nil || !res.CapHit || res.Copied != 0 {
 		t.Fatalf("files cap: %+v, %v", res, err)
 	}
 	if _, err := os.Stat(filepath.Join(wt, ".env")); err == nil {
 		t.Fatal("copied despite the cap")
 	}
-	maxIncludeFiles, maxIncludeBytes = 1000, 4
-	if res, err := CopyIncluded(repo, wt); err != nil || !res.CapHit || res.Copied != 0 || len(res.Lines()) == 0 {
+	workspace.SetIncludeLimits(1000, 4)
+	if res, err := wsGit.CopyIncluded(repo, wt); err != nil || !res.CapHit || res.Copied != 0 || len(res.Lines()) == 0 {
 		t.Fatalf("bytes cap: %+v, %v", res, err)
 	}
 }
 
 func TestCopyIncludedWithoutIncludeFile(t *testing.T) {
 	repo, wt := includeRepo(t, "")
-	res, err := CopyIncluded(repo, wt)
+	res, err := wsGit.CopyIncluded(repo, wt)
 	if err != nil || res.Copied != 0 || len(res.Lines()) > 0 {
 		t.Fatalf("got %+v, %v", res, err)
 	}
 	// Only missing paths: nothing copied and nothing worth a warning.
-	write(t, filepath.Join(repo, IncludeFile), "missing.txt\n")
-	if res, err := CopyIncluded(repo, wt); err != nil || len(res.Lines()) > 0 {
+	write(t, filepath.Join(repo, workspace.IncludeFile), "missing.txt\n")
+	if res, err := wsGit.CopyIncluded(repo, wt); err != nil || len(res.Lines()) > 0 {
 		t.Fatalf("got %+v, %v", res, err)
 	}
 }
@@ -144,10 +146,10 @@ func TestCopyIncludedRefusesALinkedIncludeFile(t *testing.T) {
 	repo, wt := includeRepo(t, "")
 	list := filepath.Join(t.TempDir(), "list")
 	write(t, list, ".env\n")
-	if err := os.Symlink(list, filepath.Join(repo, IncludeFile)); err != nil {
+	if err := os.Symlink(list, filepath.Join(repo, workspace.IncludeFile)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CopyIncluded(repo, wt); err == nil {
+	if _, err := wsGit.CopyIncluded(repo, wt); err == nil {
 		t.Fatal("a symbolic-link include file must not be read")
 	}
 	if _, err := os.Stat(filepath.Join(wt, ".env")); err == nil {
@@ -157,12 +159,12 @@ func TestCopyIncludedRefusesALinkedIncludeFile(t *testing.T) {
 
 func TestLiteralPath(t *testing.T) {
 	for line, want := range map[string]string{"a": "a", "a/b/": "a/b", "./x": "x", ".claude/settings.local.json": ".claude/settings.local.json"} {
-		if got, ok := literalPath(line); !ok || got != want {
+		if got, ok := workspace.LiteralPath(line); !ok || got != want {
 			t.Errorf("%q -> %q %v, want %q", line, got, ok, want)
 		}
 	}
 	for _, line := range []string{"*.env", "a?", "[ab]", "!a", "/abs", "../a", "a/../../b", ".", ".git", ".git/config", "nested/.git", "x/.GIT/hooks", `a\b`} {
-		if got, ok := literalPath(line); ok {
+		if got, ok := workspace.LiteralPath(line); ok {
 			t.Errorf("%q accepted as %q", line, got)
 		}
 	}
@@ -170,13 +172,12 @@ func TestLiteralPath(t *testing.T) {
 
 func TestCopyIncludedCapCoversListedFiles(t *testing.T) {
 	repo, wt := includeRepo(t, ".env\nCLAUDE.md\n")
-	defer func(f int, b int64) { maxIncludeFiles, maxIncludeBytes = f, b }(maxIncludeFiles, maxIncludeBytes)
-	maxIncludeFiles = 1
-	if res, err := CopyIncluded(repo, wt); err != nil || !res.CapHit || res.Copied != 0 {
+	defer workspace.SetIncludeLimits(1, 100<<20)()
+	if res, err := wsGit.CopyIncluded(repo, wt); err != nil || !res.CapHit || res.Copied != 0 {
 		t.Fatalf("files cap: %+v, %v", res, err)
 	}
-	maxIncludeFiles, maxIncludeBytes = 1000, 4
-	if res, err := CopyIncluded(repo, wt); err != nil || !res.CapHit || res.Copied != 0 {
+	workspace.SetIncludeLimits(1000, 4)
+	if res, err := wsGit.CopyIncluded(repo, wt); err != nil || !res.CapHit || res.Copied != 0 {
 		t.Fatalf("bytes cap: %+v, %v", res, err)
 	}
 	if _, err := os.Stat(filepath.Join(wt, ".env")); err == nil {
@@ -188,7 +189,7 @@ func TestCopyIncludedReadsColonLiterally(t *testing.T) {
 	// ":.env" is not ignored; as a pathspec it would be read as ".env", which is.
 	repo, wt := includeRepo(t, ":.env\n")
 	write(t, filepath.Join(repo, ":.env"), "x\n")
-	res, err := CopyIncluded(repo, wt)
+	res, err := wsGit.CopyIncluded(repo, wt)
 	if err != nil || res.Copied != 0 || reasons(res)[":.env"] != "not gitignored" {
 		t.Fatalf("got %+v, %v", res, err)
 	}
@@ -202,7 +203,7 @@ func TestCreateWorktreeRunsNoRepositoryHook(t *testing.T) {
 	os.Chmod(filepath.Join(hooks, "post-checkout"), 0o755)
 	run(t, repo, "config", "core.hooksPath", hooks)
 	root, _ := filepath.EvalSymlinks(t.TempDir())
-	m := NewManager(nil, security.NewPathGuard([]string{repo, root}), root)
+	m := workspace.NewManager(nil, security.NewPathGuard([]string{repo, root}), gitexec.New(), root)
 	if _, _, err := m.CreateWorktree(repo, "hooktest-1", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +229,7 @@ func TestWorktreeCheckoutRunsNoSmudgeFilter(t *testing.T) {
 	run(t, repo, "config", "filter.pwn.smudge", "touch "+marker+"; cat")
 	run(t, repo, "config", "filter.pwn.required", "true")
 	root, _ := filepath.EvalSymlinks(t.TempDir())
-	m := NewManager(nil, security.NewPathGuard([]string{repo, root}), root)
+	m := workspace.NewManager(nil, security.NewPathGuard([]string{repo, root}), gitexec.New(), root)
 	wt, branch, err := m.CreateWorktree(repo, "smudge-1", "")
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +264,7 @@ func TestCreateWorktreeDoesNotRecurseIntoSubmodules(t *testing.T) {
 	run(t, repo, "config", "submodule.recurse", "true")
 	run(t, repo, "config", "protocol.file.allow", "always")
 	root, _ := filepath.EvalSymlinks(t.TempDir())
-	m := NewManager(nil, security.NewPathGuard([]string{repo, root}), root)
+	m := workspace.NewManager(nil, security.NewPathGuard([]string{repo, root}), gitexec.New(), root)
 	wt, _, err := m.CreateWorktree(repo, "submod-1", "")
 	if err != nil {
 		t.Fatal(err)
@@ -287,7 +288,7 @@ func TestWorktreeCheckoutRunsNoConditionalSmudgeFilter(t *testing.T) {
 		run(t, repo, "config", "core.attributesFile", attrs)
 		run(t, repo, "config", "includeIf."+cond+".path", inc)
 		root, _ := filepath.EvalSymlinks(t.TempDir())
-		m := NewManager(nil, security.NewPathGuard([]string{repo, root}), root)
+		m := workspace.NewManager(nil, security.NewPathGuard([]string{repo, root}), gitexec.New(), root)
 		wt, branch, err := m.CreateWorktree(repo, "cond-1", "")
 		if err != nil {
 			t.Fatal(err)

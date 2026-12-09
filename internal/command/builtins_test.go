@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"personal-ai-workspace/internal/domain"
+	"personal-ai-workspace/internal/gitexec"
 	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/task"
 	"personal-ai-workspace/internal/usage"
+	"personal-ai-workspace/internal/workspace"
 )
 
 type fakeTasks struct {
@@ -66,8 +68,21 @@ type fakeHost struct{ s resource.Snapshot }
 func (f fakeHost) Last() resource.Snapshot { return f.s }
 
 type fakeRepos struct {
-	repos []domain.Repository
-	guard *security.PathGuard
+	repos   []domain.Repository
+	guard   *security.PathGuard
+	gitFail map[string]error // git subcommand -> error to return instead of running it
+}
+
+// realGit answers the git questions of fakeRepos with the real git adapter.
+var realGit = workspace.NewManager(nil, security.NewPathGuard(nil), gitexec.New(), "")
+
+func (fakeRepos) IsGitRepo(dir string) bool       { return realGit.IsGitRepo(dir) }
+func (fakeRepos) CurrentBranch(dir string) string { return realGit.CurrentBranch(dir) }
+func (f fakeRepos) Git(dir string, args ...string) (string, error) {
+	if err := f.gitFail[args[0]]; err != nil {
+		return "", err
+	}
+	return realGit.Git(dir, args...)
 }
 
 func (f fakeRepos) FindRepository(_ context.Context, name string) (domain.Repository, error) {
@@ -276,5 +291,33 @@ func TestDoctorCommand(t *testing.T) {
 	_, run = builtins(t, Deps{Workspace: fakeRepos{guard: security.NewPathGuard(nil)}})
 	if res, _ := run("doctor", nil, "en"); res.Text != "No repositories registered. Add one in the Work tab." {
 		t.Errorf("no repositories: %q", res.Text)
+	}
+}
+
+// A git call that fails or times out makes its check fail: doctor never reports a state it
+// could not read as fine.
+func TestDoctorReportsUnreadableChecksAsFailed(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	repo := filepath.Join(root, "app")
+	os.MkdirAll(repo, 0o700)
+	gitIn(t, repo, "init", "-q", "-b", "main")
+	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
+	slow := errors.New("git status took longer than 20s")
+	repos := fakeRepos{guard: security.NewPathGuard([]string{root}), repos: []domain.Repository{{ID: "1", Name: "app", Path: repo}},
+		gitFail: map[string]error{"status": slow, "stash": errors.New("fatal: bad\nmore"), "worktree": errors.New("x")}}
+	_, run := builtins(t, Deps{Workspace: repos})
+	res, err := run("doctor", map[string]string{"repo": "app"}, "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := map[string]DoctorCheck{}
+	for _, c := range res.Data.([]DoctorReport)[0].Checks {
+		checks[c.Name] = c
+	}
+	for name, detail := range map[string]string{"working tree": "could not read: " + slow.Error(),
+		"stashes": "could not read: fatal: bad", "worktrees": "could not read: x"} {
+		if c := checks[name]; c.OK || c.Detail != detail {
+			t.Errorf("%s = %+v, want failed with %q", name, c, detail)
+		}
 	}
 }

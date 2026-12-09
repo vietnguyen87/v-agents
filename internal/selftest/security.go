@@ -7,25 +7,26 @@ import (
 	"time"
 
 	"personal-ai-workspace/internal/agent/mock"
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/api"
+	"personal-ai-workspace/internal/domain"
 )
 
 // nextPending waits for the next pending approval of a task.
-func (s *Sandbox) nextPending(taskID string, timeout time.Duration) (storage.ApprovalRequest, error) {
+func (s *Sandbox) nextPending(taskID string, timeout time.Duration) (api.ApprovalDTO, error) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		var list struct {
-			Approvals []storage.ApprovalRequest `json:"approvals"`
+			Approvals []api.ApprovalDTO `json:"approvals"`
 		}
 		if _, err := s.API("GET", "/api/v1/approvals?status=pending&task_id="+taskID, nil, &list); err != nil {
-			return storage.ApprovalRequest{}, err
+			return api.ApprovalDTO{}, err
 		}
 		if len(list.Approvals) == 1 {
 			return list.Approvals[0], nil
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return storage.ApprovalRequest{}, errors.New("no pending approval in time")
+	return api.ApprovalDTO{}, errors.New("no pending approval in time")
 }
 
 // stepApprovalReview: a command whose tail is pushed out of view is stored and shown whole,
@@ -59,7 +60,7 @@ func stepApprovalReview(sb *Sandbox) (string, error) {
 	if _, err := sb.API("POST", "/api/v1/approvals/"+cut.ID+"/reject", map[string]string{"task_id": t.ID}, nil); err != nil {
 		return "", err
 	}
-	if _, err := sb.WaitStatus(t.ID, 15*time.Second, storage.StatusCompleted); err != nil {
+	if _, err := sb.WaitStatus(t.ID, 15*time.Second, domain.StatusCompleted); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%d-byte command with a hidden tail stored whole, risk high, no Inbox quick approve; %d-byte request marked cut, approve → 409, reject delivered",

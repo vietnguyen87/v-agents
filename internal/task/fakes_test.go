@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -19,6 +20,8 @@ import (
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/gitexec"
+	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/terminal"
 	"personal-ai-workspace/internal/workspace"
 )
@@ -773,6 +776,30 @@ func (f *fakeWorktrees) RestoreWorktree(_, wtPath, _, _ string) error {
 	defer f.mu.Unlock()
 	f.restored = append(f.restored, wtPath)
 	return nil
+}
+
+func (f *fakeWorktrees) ObjectExists(string, string) bool { return false }
+func (f *fakeWorktrees) BranchStart(string, string) (string, error) {
+	return "", errors.New("not a git repository")
+}
+func (f *fakeWorktrees) Changes(string, string) ([]workspace.FileChange, bool, error) {
+	return nil, false, errors.New("not a git repository")
+}
+func (f *fakeWorktrees) FindChange(string, string, string) (workspace.FileChange, error) {
+	return workspace.FileChange{}, errors.New("not a git repository")
+}
+func (f *fakeWorktrees) FilePatch(string, string, workspace.FileChange) (string, bool, bool, error) {
+	return "", false, false, errors.New("not a git repository")
+}
+func (f *fakeWorktrees) HeadOrEmptyTree(string) string { return "" }
+func (f *fakeWorktrees) Fingerprint(context.Context, string, string) (string, error) {
+	return "", errors.New("not a git repository")
+}
+
+// realGit is a workspace.Manager on the real git adapter, for tests that run git; it
+// allows every folder under the system temp dir.
+func realGit() *workspace.Manager {
+	return workspace.NewManager(&memRepoStore{}, security.NewPathGuard([]string{os.TempDir()}), gitexec.New(), "")
 }
 
 func (f *fakeWorktrees) CopyIncluded(string, string) (workspace.IncludeResult, error) {

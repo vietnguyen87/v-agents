@@ -6,9 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os/exec"
 	"os/user"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -52,7 +50,7 @@ func (s *Server) hostStatus(c *gin.Context) {
 	})
 }
 
-func countPending(ctx context.Context, a *approval.Manager) int {
+func countPending(ctx context.Context, a Approvals) int {
 	l, _ := a.List(ctx, "pending", "", 500)
 	return len(l)
 }
@@ -94,12 +92,8 @@ func (s *Server) hostSSH(c *gin.Context) {
 		name = u.Username
 	}
 	var fps []string
-	keys, _ := filepath.Glob("/etc/ssh/ssh_host_*_key.pub")
-	for _, k := range keys {
-		out, err := exec.Command("ssh-keygen", "-lf", k).Output()
-		if err == nil {
-			fps = append(fps, strings.TrimSpace(string(out)))
-		}
+	if s.d.Host != nil {
+		fps = s.d.Host.SSHHostKeyFingerprints()
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"username": name, "port": s.d.Config.Terminal.SSHPort, "host_key_fingerprints": fps,

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/domain"
 )
 
 func TestMigrateIsIdempotentAndBackupRestores(t *testing.T) {
@@ -27,7 +27,7 @@ func TestMigrateIsIdempotentAndBackupRestores(t *testing.T) {
 		t.Fatalf("journal_mode = %s, want wal", mode)
 	}
 	now := time.Now().UTC()
-	db.Create(&storage.Task{ID: "t1", Title: "kept", Provider: "claude", Category: "coding", Status: storage.StatusCreated, CreatedAt: now, UpdatedAt: now, LastActivityAt: now})
+	db.Create(&taskRow{ID: "t1", Title: "kept", Provider: "claude", Category: "coding", Status: domain.StatusCreated, CreatedAt: now, UpdatedAt: now, LastActivityAt: now})
 	backup := filepath.Join(dir, "backup.db")
 	if err := Backup(db, backup); err != nil {
 		t.Fatal(err)
@@ -35,7 +35,7 @@ func TestMigrateIsIdempotentAndBackupRestores(t *testing.T) {
 	if err := Backup(db, backup); err == nil {
 		t.Fatal("backup must not overwrite an existing file")
 	}
-	db.Create(&storage.Task{ID: "t2", Title: "after backup", Provider: "claude", Category: "coding", Status: storage.StatusCreated, CreatedAt: now, UpdatedAt: now, LastActivityAt: now})
+	db.Create(&taskRow{ID: "t2", Title: "after backup", Provider: "claude", Category: "coding", Status: domain.StatusCreated, CreatedAt: now, UpdatedAt: now, LastActivityAt: now})
 	if c, err := db.DB(); err == nil {
 		c.Close()
 	}
@@ -47,7 +47,7 @@ func TestMigrateIsIdempotentAndBackupRestores(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int64
-	db2.Model(&storage.Task{}).Count(&n)
+	db2.Model(&taskRow{}).Count(&n)
 	if n != 1 {
 		t.Fatalf("restored database has %d tasks, want 1", n)
 	}
@@ -73,7 +73,7 @@ func TestNotificationDetailMigrationKeepsOldRows(t *testing.T) {
 	if err := Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	var n storage.Notification
+	var n notificationRow
 	if err := db.First(&n, "id = ?", "n1").Error; err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestPushSubscriptionsMigrationUpgradesAndCascades(t *testing.T) {
 		}
 	}
 	now := time.Now().UTC()
-	if err := db.Create(&storage.ClientToken{ID: "tok", Name: "phone", TokenHash: "h", CreatedAt: now}).Error; err != nil {
+	if err := db.Create(&clientTokenRow{ID: "tok", Name: "phone", TokenHash: "h", CreatedAt: now}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(db); err != nil {
@@ -105,7 +105,7 @@ func TestPushSubscriptionsMigrationUpgradesAndCascades(t *testing.T) {
 	if SchemaVersion(db) < 5 {
 		t.Fatalf("schema version %d after upgrade", SchemaVersion(db))
 	}
-	row := storage.PushSubscription{ID: "s1", TokenID: "tok", Endpoint: "https://web.push.apple.com/x", P256dh: "p", Auth: "a", KeyHash: "k", CreatedAt: now}
+	row := pushSubscriptionRow{ID: "s1", TokenID: "tok", Endpoint: "https://web.push.apple.com/x", P256dh: "p", Auth: "a", KeyHash: "k", CreatedAt: now}
 	if err := db.Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestPushSubscriptionsMigrationUpgradesAndCascades(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int64
-	db.Model(&storage.PushSubscription{}).Count(&n)
+	db.Model(&pushSubscriptionRow{}).Count(&n)
 	if n != 0 {
 		t.Fatal("subscription survived its token's deletion")
 	}

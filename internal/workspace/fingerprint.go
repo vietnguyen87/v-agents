@@ -24,11 +24,11 @@ const (
 
 // HeadOrEmptyTree returns the commit checked out in dir, or the empty tree when the
 // repository has no commits yet.
-func HeadOrEmptyTree(dir string) string {
-	if head, err := HeadCommit(dir); err == nil {
+func (m *Manager) HeadOrEmptyTree(dir string) string {
+	if head, err := m.HeadCommit(dir); err == nil {
 		return head
 	}
-	return EmptyTree(dir)
+	return m.EmptyTree(dir)
 }
 
 // Fingerprint hashes the work tree at dir relative to head: every path that differs from
@@ -39,16 +39,20 @@ func HeadOrEmptyTree(dir string) string {
 //
 // It runs no repository-configured program (no textconv, external diff or filter),
 // follows no symbolic link and never blocks on a FIFO.
-func Fingerprint(ctx context.Context, dir, head string) (string, error) {
+func (m *Manager) Fingerprint(ctx context.Context, dir, head string) (string, error) {
 	if head == "" {
 		return "", errors.New("no head to fingerprint against")
 	}
-	r := newReader(dir)
+	r := m.reader(dir)
 	bound := func() error {
 		if dl, ok := ctx.Deadline(); ok {
-			r.timeout = time.Until(dl)
+			left := time.Until(dl)
+			if left <= 0 {
+				return fmt.Errorf("fingerprint: %w", context.DeadlineExceeded)
+			}
+			r = r.withTimeout(left)
 		}
-		if r.timeout <= 0 || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return fmt.Errorf("fingerprint: %w", context.DeadlineExceeded)
 		}
 		return nil

@@ -10,7 +10,6 @@ import (
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
-	"personal-ai-workspace/internal/storage"
 )
 
 var _ notification.Repository = (*NotificationRepo)(nil)
@@ -167,7 +166,7 @@ func TestInboxPruneKeepsUnread(t *testing.T) {
 	ctx := context.Background()
 	old := time.Now().UTC().Add(-48 * time.Hour)
 	readAt := old
-	for i, n := range []storage.Notification{
+	for i, n := range []notificationRow{
 		{ID: "old-read", EventSeq: 1, CreatedAt: old, ReadAt: &readAt},
 		{ID: "old-unread", EventSeq: 2, CreatedAt: old},
 		{ID: "new-read", EventSeq: 3, CreatedAt: time.Now().UTC(), ReadAt: &readAt},
@@ -180,7 +179,7 @@ func TestInboxPruneKeepsUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ids []string
-	db.Model(&storage.Notification{}).Order("id").Pluck("id", &ids)
+	db.Model(&notificationRow{}).Order("id").Pluck("id", &ids)
 	if strings.Join(ids, ",") != "new-read,old-unread" {
 		t.Fatalf("kept %v", ids)
 	}

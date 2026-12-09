@@ -1,4 +1,4 @@
-package workspace
+package workspace_test
 
 import (
 	"context"
@@ -9,9 +9,12 @@ import (
 
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
+	"personal-ai-workspace/internal/workspace"
+
+	"personal-ai-workspace/internal/gitexec"
 )
 
-// memStore is an in-memory RepositoryStore that refuses a taken name or path.
+// memStore is an in-memory workspace.RepositoryStore that refuses a taken name or path.
 type memStore struct {
 	rows []domain.Repository
 	err  error
@@ -23,7 +26,7 @@ func (m *memStore) Insert(_ context.Context, r domain.Repository) error {
 	}
 	for _, x := range m.rows {
 		if x.Name == r.Name || x.Path == r.Path {
-			return ErrRepositoryExists
+			return workspace.ErrRepositoryExists
 		}
 	}
 	m.rows = append(m.rows, r)
@@ -51,7 +54,7 @@ func TestAddRepositoryRules(t *testing.T) {
 	run(t, repo, "init", "-q", "-b", "trunk")
 	run(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
 	store := &memStore{}
-	m := NewManager(store, security.NewPathGuard([]string{root}), filepath.Join(root, "wt"))
+	m := workspace.NewManager(store, security.NewPathGuard([]string{root}), gitexec.New(), filepath.Join(root, "wt"))
 
 	rec, err := m.AddRepository(ctx, "", repo)
 	if err != nil {
@@ -63,8 +66,8 @@ func TestAddRepositoryRules(t *testing.T) {
 	if len(store.rows) != 1 || store.rows[0] != rec {
 		t.Fatalf("stored %+v", store.rows)
 	}
-	if _, err := m.AddRepository(ctx, "other", repo); !errors.Is(err, ErrRepositoryExists) {
-		t.Errorf("same path again: %v, want ErrRepositoryExists", err)
+	if _, err := m.AddRepository(ctx, "other", repo); !errors.Is(err, workspace.ErrRepositoryExists) {
+		t.Errorf("same path again: %v, want workspace.ErrRepositoryExists", err)
 	}
 	if _, err := m.AddRepository(ctx, "bad name!", repo); err == nil {
 		t.Error("invalid name accepted")
@@ -83,7 +86,7 @@ func TestAddRepositoryRules(t *testing.T) {
 func TestFindRepository(t *testing.T) {
 	ctx := context.Background()
 	store := &memStore{rows: []domain.Repository{{ID: "id-1", Name: "app"}}}
-	m := NewManager(store, security.NewPathGuard(nil), "")
+	m := workspace.NewManager(store, security.NewPathGuard(nil), gitexec.New(), "")
 	for _, key := range []string{"id-1", "app"} {
 		if r, err := m.FindRepository(ctx, key); err != nil || r.ID != "id-1" {
 			t.Errorf("FindRepository(%q) = %+v, %v", key, r, err)

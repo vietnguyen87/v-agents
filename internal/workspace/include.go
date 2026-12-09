@@ -75,7 +75,7 @@ type includeFile struct {
 // for a link cannot reach outside either checkout. No include file: an empty result.
 // Per-file problems are reported in the result; the error is for an unreadable list or
 // checkout.
-func CopyIncluded(repoPath, worktreePath string) (IncludeResult, error) {
+func (m *Manager) CopyIncluded(repoPath, worktreePath string) (IncludeResult, error) {
 	var res IncludeResult
 	src, err := os.OpenRoot(repoPath)
 	if err != nil {
@@ -115,7 +115,7 @@ func CopyIncluded(repoPath, worktreePath string) (IncludeResult, error) {
 	for i, c := range cands {
 		rels[i] = c.rel
 	}
-	ignored, ierr := ignoredPaths(repoPath, rels)
+	ignored, ierr := m.ignoredPaths(repoPath, rels)
 	var files []includeFile
 	seen := map[string]bool{}
 	var total int64
@@ -205,7 +205,7 @@ func CopyIncluded(repoPath, worktreePath string) (IncludeResult, error) {
 // passed as "./path" so git reads it literally (a leading ":" would be pathspec magic);
 // git prints the ignored ones as given (exit 1: none is). A path git prints quoted is
 // taken as not ignored.
-func ignoredPaths(repo string, rels []string) (map[string]bool, error) {
+func (m *Manager) ignoredPaths(repo string, rels []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	if len(rels) == 0 {
 		return out, nil
@@ -214,8 +214,7 @@ func ignoredPaths(repo string, rels []string) (map[string]bool, error) {
 	for _, rel := range rels {
 		args = append(args, "./"+rel)
 	}
-	r := newReader(repo).patterned()
-	r.pre = append(r.pre, "-c", "core.quotePath=false")
+	r := m.reader(repo).patterned().withConfig("core.quotePath=false")
 	listed, err := r.git(args...)
 	if exitCode(err) == 1 {
 		return out, nil

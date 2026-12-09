@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -15,8 +16,9 @@ import (
 
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/task"
 )
@@ -35,21 +37,21 @@ func TestListNotificationsAttachesState(t *testing.T) {
 	tasks := testTasks(db, log, task.Options{}, func(d *task.Deps) { d.Approvals = approvals })
 	now := time.Now().UTC()
 
-	for id, st := range map[string]storage.TaskStatus{
-		"appr": storage.StatusWaitingForApproval, "screen": storage.StatusWaitingForApproval,
-		"again": storage.StatusWaitingForApproval, "wait": storage.StatusWaitingForInput,
-		"done": storage.StatusCompleted, "cancel": storage.StatusCancelled,
+	for id, st := range map[string]domain.TaskStatus{
+		"appr": domain.StatusWaitingForApproval, "screen": domain.StatusWaitingForApproval,
+		"again": domain.StatusWaitingForApproval, "wait": domain.StatusWaitingForInput,
+		"done": domain.StatusCompleted, "cancel": domain.StatusCancelled,
 	} {
-		db.Create(&storage.Task{ID: id, Title: id, Provider: "codex", Category: "coding", Mode: agent.ModeInteractive,
+		seed(t, db, domain.Task{ID: id, Title: id, Provider: "codex", Category: "coding", Mode: agent.ModeInteractive,
 			Status: st, WorkingDir: "/repos/" + id, Archived: id == "done", CreatedAt: now, UpdatedAt: now, LastActivityAt: now})
 	}
-	for _, a := range []storage.ApprovalRequest{
-		{ID: "p-short", TaskID: "appr", Status: storage.ApprovalPending, Target: "go test ./..."},
-		{ID: "p-long", TaskID: "again", Status: storage.ApprovalPending, Target: strings.Repeat("x", 200)},
-		{ID: "a-rej", TaskID: "done", Status: storage.ApprovalRejected, Target: "rm -rf build"},
+	for _, a := range []domain.ApprovalRequest{
+		{ID: "p-short", TaskID: "appr", Status: domain.ApprovalPending, Target: "go test ./..."},
+		{ID: "p-long", TaskID: "again", Status: domain.ApprovalPending, Target: strings.Repeat("x", 200)},
+		{ID: "a-rej", TaskID: "done", Status: domain.ApprovalRejected, Target: "rm -rf build"},
 	} {
 		a.Action, a.CreatedAt, a.ExpiresAt = "Bash", now, now.Add(time.Minute)
-		db.Create(&a)
+		seed(t, db, a)
 	}
 	type note struct {
 		seq             int64
@@ -71,7 +73,7 @@ func TestListNotificationsAttachesState(t *testing.T) {
 		{13, event.AgentCompleted, "done", ""},
 	} {
 		id := string(rune('a' + n.seq))
-		db.Create(&storage.Notification{ID: id, EventSeq: n.seq, EventID: id, Type: n.typ, Severity: "warning",
+		seed(t, db, domain.Notification{ID: id, EventSeq: n.seq, EventID: id, Type: n.typ, Severity: "warning",
 			TaskID: n.task, ApprovalID: n.appr, Message: n.typ, Actions: "[]", CreatedAt: now})
 	}
 
@@ -121,7 +123,7 @@ func TestListNotificationsAttachesState(t *testing.T) {
 				seq, it.Type, it.TaskID, it.Open, it.Outcome, it.InboxFit, w.open, w.outcome, w.inboxFit)
 		}
 	}
-	if tr := got[9].Task; tr == nil || tr.Status != storage.StatusCompleted || tr.WorkingDir != "/repos/done" {
+	if tr := got[9].Task; tr == nil || tr.Status != domain.StatusCompleted || tr.WorkingDir != "/repos/done" {
 		t.Errorf("archived task's ref = %+v, want COMPLETED in /repos/done", tr)
 	}
 	if got[11].Task != nil {
@@ -130,7 +132,11 @@ func TestListNotificationsAttachesState(t *testing.T) {
 
 	// A cut list still knows the newest items: with only the oldest of each pair listed, the
 	// open ones stay open and the older ones stay closed.
-	db.Model(&storage.Notification{}).Where("event_seq IN ?", []int64{4, 8}).Update("read_at", now)
+	for _, seq := range []int64{4, 8} {
+		if _, err := sqlite.NewNotificationRepo(db).MarkRead(context.Background(), notification.ReadScope{ID: string(rune('a' + seq))}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
 	unread := get("?unread=1")
 	if it := unread[3]; it.Open || it.Outcome != "answered" {
 		t.Errorf("older screen in an unread-only list: open=%v outcome=%q", it.Open, it.Outcome)
@@ -152,19 +158,19 @@ func TestInboxCarriesOpenQuestion(t *testing.T) {
 	approvals := testApprovals(db)
 	tasks := testTasks(db, log, task.Options{}, func(d *task.Deps) { d.Approvals = approvals })
 	now := time.Now().UTC()
-	db.Create(&storage.Task{ID: "q", Title: "q", Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
-		Status: storage.StatusWaitingForApproval, CreatedAt: now, UpdatedAt: now, LastActivityAt: now})
+	seed(t, db, domain.Task{ID: "q", Title: "q", Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
+		Status: domain.StatusWaitingForApproval, CreatedAt: now, UpdatedAt: now, LastActivityAt: now})
 	input := `{"questions":[{"question":"Which database?","header":"DB","options":[{"label":"SQLite","description":"file"}],"multiSelect":false}]}`
-	for _, a := range []storage.ApprovalRequest{
-		{ID: "open", Status: storage.ApprovalPending, ToolInput: input},
-		{ID: "cut", Status: storage.ApprovalPending, ToolInput: input[:40] + "…", InputCut: true},
-		{ID: "done", Status: storage.ApprovalAnswered, ToolInput: input},
+	for _, a := range []domain.ApprovalRequest{
+		{ID: "open", Status: domain.ApprovalPending, ToolInput: input},
+		{ID: "cut", Status: domain.ApprovalPending, ToolInput: input[:40] + "…", InputCut: true},
+		{ID: "done", Status: domain.ApprovalAnswered, ToolInput: input},
 	} {
 		a.TaskID, a.Action, a.CreatedAt, a.ExpiresAt = "q", approval.AskUserQuestion, now, now.Add(time.Minute)
-		db.Create(&a)
+		seed(t, db, a)
 	}
 	for i, appr := range []string{"open", "cut", "done"} {
-		db.Create(&storage.Notification{ID: appr, EventSeq: int64(i + 1), EventID: appr, Type: event.AgentPermission,
+		seed(t, db, domain.Notification{ID: appr, EventSeq: int64(i + 1), EventID: appr, Type: event.AgentPermission,
 			Severity: "warning", TaskID: "q", ApprovalID: appr, Message: "q", Actions: "[]", CreatedAt: now})
 	}
 	s := &Server{d: Deps{Tasks: tasks, Approvals: approvals, Inbox: testInbox(db, log), Log: log}}

@@ -12,8 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"personal-ai-workspace/internal/api"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/selftest"
-	"personal-ai-workspace/internal/storage"
 )
 
 // TestSandboxServe starts `hostd --sandbox-serve`, reads its JSON line, runs one mock
@@ -73,19 +74,19 @@ func TestSandboxServe(t *testing.T) {
 		t.Fatalf("/health: %d", resp.StatusCode)
 	}
 
-	var task storage.Task
+	var task api.TaskDTO
 	call(t, info, "POST", "/api/v1/tasks", map[string]any{
 		"title": "Sandbox serve", "description": "scenario:quick", "provider": "mock", "category": "testing",
 		"mode": "interactive", "working_dir": info.Repo, "isolation": "auto", "start": true,
 	}, &task)
 	deadline := time.Now().Add(20 * time.Second)
-	for task.Status != storage.StatusCompleted {
+	for task.Status != domain.StatusCompleted {
 		if time.Now().After(deadline) {
 			t.Fatalf("task stayed %s: %s", task.Status, task.StatusReason)
 		}
 		time.Sleep(150 * time.Millisecond)
 		var d struct {
-			Task storage.Task `json:"task"`
+			Task api.TaskDTO `json:"task"`
 		}
 		call(t, info, "GET", "/api/v1/tasks/"+task.ID, nil, &d)
 		task = d.Task

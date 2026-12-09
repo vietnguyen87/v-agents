@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"time"
 
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/snapshot"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/task"
 )
 
@@ -24,13 +24,13 @@ func Screenshot(path, exe, version string, web fs.FS) error {
 	defer sb.Close()
 	type job struct {
 		title, category, mode, scenario string
-		want                            storage.TaskStatus
+		want                            domain.TaskStatus
 	}
 	jobs := []job{
-		{"Fix flaky login test", "debugging", "interactive", "approve", storage.StatusWaitingForApproval},
-		{"Review payment refactor", "code_review", "interactive", "idle", storage.StatusWaitingForInput},
-		{"Nightly dependency audit", "research", "headless", "long", storage.StatusRunning},
-		{"Update API docs", "documentation", "headless", "quick", storage.StatusCompleted},
+		{"Fix flaky login test", "debugging", "interactive", "approve", domain.StatusWaitingForApproval},
+		{"Review payment refactor", "code_review", "interactive", "idle", domain.StatusWaitingForInput},
+		{"Nightly dependency audit", "research", "headless", "long", domain.StatusRunning},
+		{"Update API docs", "documentation", "headless", "quick", domain.StatusCompleted},
 	}
 	for _, j := range jobs {
 		t, err := sb.CreateTask(j.title, j.category, j.mode, j.scenario)

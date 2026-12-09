@@ -7,8 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"personal-ai-workspace/internal/api"
 	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/domain"
 )
 
 // stepQuestion: an agent question (Claude's AskUserQuestion) is answered from the API, not
@@ -38,7 +39,7 @@ func stepQuestion(sb *Sandbox) (string, error) {
 	if _, err := sb.API("POST", "/api/v1/approvals/"+a.ID+"/answer", full, nil); err != nil {
 		return "", err
 	}
-	done, err := sb.WaitStatus(t.ID, 15*time.Second, storage.StatusCompleted)
+	done, err := sb.WaitStatus(t.ID, 15*time.Second, domain.StatusCompleted)
 	if err != nil {
 		return "", err
 	}
@@ -51,10 +52,10 @@ func stepQuestion(sb *Sandbox) (string, error) {
 		return "", errors.New("agent output does not show the answers it received")
 	}
 	var list struct {
-		Approvals []storage.ApprovalRequest `json:"approvals"`
+		Approvals []api.ApprovalDTO `json:"approvals"`
 	}
 	sb.API("GET", "/api/v1/approvals?task_id="+t.ID, nil, &list)
-	if len(list.Approvals) != 1 || list.Approvals[0].Status != storage.ApprovalAnswered {
+	if len(list.Approvals) != 1 || list.Approvals[0].Status != domain.ApprovalAnswered {
 		return "", fmt.Errorf("question request not recorded as answered: %+v", list.Approvals)
 	}
 	return "question answered over the API → agent printed both answers (multi-select joined) → COMPLETED, request answered; plain approve 409, incomplete answer 400", nil
