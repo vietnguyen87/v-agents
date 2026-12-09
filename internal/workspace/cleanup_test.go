@@ -1,4 +1,4 @@
-package workspace
+package workspace_test
 
 import (
 	"errors"
@@ -9,10 +9,13 @@ import (
 	"time"
 
 	"personal-ai-workspace/internal/security"
+	"personal-ai-workspace/internal/workspace"
+
+	"personal-ai-workspace/internal/gitexec"
 )
 
 type wtFixture struct {
-	m                      *Manager
+	m                      *workspace.Manager
 	repo, wt, branch, base string
 }
 
@@ -26,14 +29,14 @@ func newWorktreeFixture(t *testing.T) wtFixture {
 	run(t, repo, "config", "core.excludesFile", excl)
 	write(t, filepath.Join(repo, ".env"), "TOKEN=main\n")
 	root, _ := filepath.EvalSymlinks(t.TempDir())
-	m := NewManager(nil, security.NewPathGuard([]string{repo, root}), root)
+	m := workspace.NewManager(nil, security.NewPathGuard([]string{repo, root}), gitexec.New(), root)
 	f := wtFixture{m: m, repo: repo, wt: filepath.Join(root, "repo-abcd1234"), branch: "agent/abcd1234", base: base}
 	run(t, repo, "worktree", "add", "-q", "-b", f.branch, f.wt, base)
 	write(t, filepath.Join(f.wt, ".env"), "TOKEN=main\n") // the copy made at launch
 	return f
 }
 
-func (f wtFixture) preview(t *testing.T) Preview {
+func (f wtFixture) preview(t *testing.T) workspace.Preview {
 	t.Helper()
 	p, err := f.m.PreviewRemoval(f.repo, f.wt, f.branch, f.base)
 	if err != nil {
@@ -42,14 +45,14 @@ func (f wtFixture) preview(t *testing.T) Preview {
 	return p
 }
 
-func (f wtFixture) remove(t *testing.T) (RemoveResult, Preview, error) {
+func (f wtFixture) remove(t *testing.T) (workspace.RemoveResult, workspace.Preview, error) {
 	t.Helper()
 	return f.m.RemoveWorktree(f.repo, f.wt, f.branch, f.base, f.preview(t).LossHash)
 }
 
 func (f wtFixture) branchExists(t *testing.T) bool {
 	t.Helper()
-	_, err := newReader(f.repo).git("rev-parse", "--verify", "--quiet", "refs/heads/"+f.branch)
+	_, _, err := gitexec.New().Reader(f.repo).Run(0, "rev-parse", "--verify", "--quiet", "refs/heads/"+f.branch)
 	return err == nil
 }
 
@@ -61,17 +64,17 @@ func kinds[T any](items []T, kind func(T) string) string {
 	return strings.Join(ks, ",")
 }
 
-func blockerKinds(p Preview) string {
-	return kinds(p.Blockers, func(b Blocker) string { return b.Kind })
+func blockerKinds(p workspace.Preview) string {
+	return kinds(p.Blockers, func(b workspace.Blocker) string { return b.Kind })
 }
-func lossKinds(p Preview) string {
-	return kinds(p.Losses, func(l Loss) string { return l.Path + ":" + l.Kind })
+func lossKinds(p workspace.Preview) string {
+	return kinds(p.Losses, func(l workspace.Loss) string { return l.Path + ":" + l.Kind })
 }
 
 func TestRemoveCleanWorktreeDeletesTheEmptyBranch(t *testing.T) {
 	f := newWorktreeFixture(t)
 	p := f.preview(t)
-	if !p.Exists || len(p.Blockers) != 0 || len(p.Losses) != 0 || p.BranchAction != BranchDelete {
+	if !p.Exists || len(p.Blockers) != 0 || len(p.Losses) != 0 || p.BranchAction != workspace.BranchDelete {
 		t.Fatalf("preview %+v", p)
 	}
 	res, _, err := f.remove(t)
@@ -92,7 +95,7 @@ func TestBranchWithCommitsIsKept(t *testing.T) {
 	run(t, f.wt, "add", "work.txt")
 	run(t, f.wt, "commit", "-q", "-m", "agent work")
 	p := f.preview(t)
-	if p.BranchAction != BranchKeep || p.BranchReason != "the branch has commits" || len(p.Losses) != 0 {
+	if p.BranchAction != workspace.BranchKeep || p.BranchReason != "the branch has commits" || len(p.Losses) != 0 {
 		t.Fatalf("preview %+v", p)
 	}
 	if res, _, err := f.remove(t); err != nil || !res.Removed || res.BranchDeleted || !f.branchExists(t) {
@@ -105,10 +108,10 @@ func TestResetAwayCommitIsALossAndKeepsTheBranch(t *testing.T) {
 	run(t, f.wt, "commit", "-q", "--allow-empty", "-m", "agent work")
 	run(t, f.wt, "reset", "-q", "--hard", f.base)
 	p := f.preview(t)
-	if lossKinds(p) != "HEAD:"+LossReflog || p.Losses[0].Commits != 1 {
+	if lossKinds(p) != "HEAD:"+workspace.LossReflog || p.Losses[0].Commits != 1 {
 		t.Fatalf("losses %+v", p.Losses)
 	}
-	if p.BranchAction != BranchKeep || p.BranchReason != "the branch history has other commits" {
+	if p.BranchAction != workspace.BranchKeep || p.BranchReason != "the branch history has other commits" {
 		t.Fatalf("branch %s: %s", p.BranchAction, p.BranchReason)
 	}
 }
@@ -118,10 +121,10 @@ func TestUncommittedAndDetachedWorkBlocksRemoval(t *testing.T) {
 	write(t, filepath.Join(f.wt, "keep.txt"), "changed\n")
 	write(t, filepath.Join(f.wt, "new.txt"), "new\n")
 	p := f.preview(t)
-	if blockerKinds(p) != BlockUncommitted || strings.Join(p.Blockers[0].Paths, ",") != "keep.txt,new.txt" {
+	if blockerKinds(p) != workspace.BlockUncommitted || strings.Join(p.Blockers[0].Paths, ",") != "keep.txt,new.txt" {
 		t.Fatalf("blockers %+v", p.Blockers)
 	}
-	if _, _, err := f.m.RemoveWorktree(f.repo, f.wt, f.branch, f.base, p.LossHash); !errors.Is(err, ErrRemovalBlocked) {
+	if _, _, err := f.m.RemoveWorktree(f.repo, f.wt, f.branch, f.base, p.LossHash); !errors.Is(err, workspace.ErrRemovalBlocked) {
 		t.Fatalf("removal not refused: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(f.wt, "new.txt")); err != nil {
@@ -134,7 +137,7 @@ func TestUncommittedAndDetachedWorkBlocksRemoval(t *testing.T) {
 		t.Fatalf("detached on a reachable commit must not block: %+v", p.Blockers)
 	}
 	run(t, g.wt, "commit", "-q", "--allow-empty", "-m", "detached work")
-	if p := g.preview(t); blockerKinds(p) != BlockDetached {
+	if p := g.preview(t); blockerKinds(p) != workspace.BlockDetached {
 		t.Fatalf("blockers %+v", p.Blockers)
 	}
 }
@@ -147,7 +150,7 @@ func TestIgnoredFilesThatDifferFromTheMainCheckoutAreLosses(t *testing.T) {
 	write(t, filepath.Join(f.wt, "plans", "r.md"), "report\n")
 	run(t, f.repo, "init", "-q", filepath.Join(f.wt, "nested"))
 	p := f.preview(t)
-	if lossKinds(p) != "nested/:"+LossNested+",plans/:"+LossIgnored || p.Losses[1].Files != 1 || p.Losses[1].Bytes != 7 {
+	if lossKinds(p) != "nested/:"+workspace.LossNested+",plans/:"+workspace.LossIgnored || p.Losses[1].Files != 1 || p.Losses[1].Bytes != 7 {
 		t.Fatalf("losses %+v", p.Losses)
 	}
 	before := p.LossHash
@@ -156,11 +159,11 @@ func TestIgnoredFilesThatDifferFromTheMainCheckoutAreLosses(t *testing.T) {
 	}
 	write(t, filepath.Join(f.wt, ".env"), "TOKEN=edited\n")
 	p = f.preview(t)
-	if lossKinds(p) != ".env:"+LossIgnored+",nested/:"+LossNested+",plans/:"+LossIgnored || p.LossHash == before {
+	if lossKinds(p) != ".env:"+workspace.LossIgnored+",nested/:"+workspace.LossNested+",plans/:"+workspace.LossIgnored || p.LossHash == before {
 		t.Fatalf("edited .env: %+v", p.Losses)
 	}
 	// A stale confirmation is refused and nothing is removed.
-	if _, _, err := f.m.RemoveWorktree(f.repo, f.wt, f.branch, f.base, before); !errors.Is(err, ErrPreviewChanged) {
+	if _, _, err := f.m.RemoveWorktree(f.repo, f.wt, f.branch, f.base, before); !errors.Is(err, workspace.ErrPreviewChanged) {
 		t.Fatalf("stale hash: %v", err)
 	}
 	// Touching a lost file changes the hash even with the same size.
@@ -176,11 +179,10 @@ func TestIgnoredFilesThatDifferFromTheMainCheckoutAreLosses(t *testing.T) {
 
 func TestPreviewBudgetMarksLargeTrees(t *testing.T) {
 	f := newWorktreeFixture(t)
-	defer func(n int) { maxPreviewFiles = n }(maxPreviewFiles)
-	maxPreviewFiles = 1
+	defer workspace.SetPreviewLimits(1, 0)()
 	write(t, filepath.Join(f.wt, "plans", "a.md"), "a\n")
 	write(t, filepath.Join(f.wt, "plans", "b.md"), "b\n")
-	if p := f.preview(t); lossKinds(p) != "plans/:"+LossTooLarge {
+	if p := f.preview(t); lossKinds(p) != "plans/:"+workspace.LossTooLarge {
 		t.Fatalf("losses %+v", p.Losses)
 	}
 }
@@ -189,19 +191,19 @@ func TestLocationBlockers(t *testing.T) {
 	f := newWorktreeFixture(t)
 	link := filepath.Join(filepath.Dir(f.wt), "link")
 	os.Symlink(f.wt, link)
-	if p, _ := f.m.PreviewRemoval(f.repo, link, f.branch, f.base); blockerKinds(p) != BlockLocation {
+	if p, _ := f.m.PreviewRemoval(f.repo, link, f.branch, f.base); blockerKinds(p) != workspace.BlockLocation {
 		t.Fatalf("symlinked folder: %+v", p.Blockers)
 	}
-	if p, _ := f.m.PreviewRemoval(f.repo, f.repo, f.branch, f.base); blockerKinds(p) != BlockLocation {
+	if p, _ := f.m.PreviewRemoval(f.repo, f.repo, f.branch, f.base); blockerKinds(p) != workspace.BlockLocation {
 		t.Fatalf("main checkout: %+v", p.Blockers)
 	}
 	stray := filepath.Join(filepath.Dir(f.wt), "stray")
 	os.Mkdir(stray, 0o700)
-	if p, _ := f.m.PreviewRemoval(f.repo, stray, f.branch, f.base); blockerKinds(p) != BlockLocation ||
+	if p, _ := f.m.PreviewRemoval(f.repo, stray, f.branch, f.base); blockerKinds(p) != workspace.BlockLocation ||
 		!strings.Contains(p.Blockers[0].Message, "not a registered worktree") {
 		t.Fatalf("unregistered: %+v", p.Blockers)
 	}
-	if _, _, err := f.m.RemoveWorktree(f.repo, stray, f.branch, f.base, ""); !errors.Is(err, ErrRemovalBlocked) {
+	if _, _, err := f.m.RemoveWorktree(f.repo, stray, f.branch, f.base, ""); !errors.Is(err, workspace.ErrRemovalBlocked) {
 		t.Fatalf("stray folder: %v", err)
 	}
 }
@@ -210,7 +212,7 @@ func TestMissingFolderIsPrunedAndRestored(t *testing.T) {
 	f := newWorktreeFixture(t)
 	os.RemoveAll(f.wt)
 	p := f.preview(t)
-	if p.Exists || len(p.Blockers) != 0 || p.BranchAction != BranchDelete {
+	if p.Exists || len(p.Blockers) != 0 || p.BranchAction != workspace.BranchDelete {
 		t.Fatalf("preview %+v", p)
 	}
 	if res, _, err := f.remove(t); err != nil || !res.Removed || !res.BranchDeleted {
@@ -267,7 +269,7 @@ func TestBranchCheckedOutElsewhereIsKept(t *testing.T) {
 	other := filepath.Join(t.TempDir(), "other")
 	run(t, f.repo, "worktree", "add", "-q", other, f.branch)
 	p := f.preview(t)
-	if p.BranchAction != BranchKeep || !strings.Contains(p.BranchReason, "checked out at") {
+	if p.BranchAction != workspace.BranchKeep || !strings.Contains(p.BranchReason, "checked out at") {
 		t.Fatalf("branch %s: %s", p.BranchAction, p.BranchReason)
 	}
 }
@@ -275,20 +277,19 @@ func TestBranchCheckedOutElsewhereIsKept(t *testing.T) {
 func TestNoBaseKeepsTheBranch(t *testing.T) {
 	f := newWorktreeFixture(t)
 	p, err := f.m.PreviewRemoval(f.repo, f.wt, f.branch, "")
-	if err != nil || p.BranchAction != BranchKeep {
+	if err != nil || p.BranchAction != workspace.BranchKeep {
 		t.Fatalf("got %+v %v", p, err)
 	}
 }
 
 func TestPreviewByteBudgetAndLinkedEntries(t *testing.T) {
 	f := newWorktreeFixture(t)
-	defer func(n int64) { maxPreviewBytes = n }(maxPreviewBytes)
-	maxPreviewBytes = int64(len("TOKEN=main\n")) + 1 // the identical .env fits, plans/ does not
+	defer workspace.SetPreviewLimits(0, int64(len("TOKEN=main\n"))+1)() // the identical .env fits, plans/ does not
 	write(t, filepath.Join(f.wt, "plans", "a.md"), "four\n")
-	if p := f.preview(t); lossKinds(p) != "plans/:"+LossTooLarge {
+	if p := f.preview(t); lossKinds(p) != "plans/:"+workspace.LossTooLarge {
 		t.Fatalf("byte budget: %+v", p.Losses)
 	}
-	maxPreviewBytes = 512 << 20
+	workspace.SetPreviewLimits(0, 512<<20)
 	// An ignored link at the top level is compared as a link, never walked.
 	g := newWorktreeFixture(t)
 	write(t, filepath.Join(g.wt, "plans", "r.md"), "r\n")
@@ -299,13 +300,13 @@ func TestPreviewByteBudgetAndLinkedEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := g.preview(t)
-	if lossKinds(p) != "link:"+LossIgnored+",plans/:"+LossIgnored || p.Losses[0].Files != 1 {
+	if lossKinds(p) != "link:"+workspace.LossIgnored+",plans/:"+workspace.LossIgnored || p.Losses[0].Files != 1 {
 		t.Fatalf("linked entry: %+v", p.Losses)
 	}
 }
 
 func TestStatusPathsReadsRenamesInEitherColumn(t *testing.T) {
-	got := statusPaths("R  new.txt\x00old.txt\x00 R moved.txt\x00orig.txt\x00?? u.txt\x00")
+	got := workspace.StatusPaths("R  new.txt\x00old.txt\x00 R moved.txt\x00orig.txt\x00?? u.txt\x00")
 	if strings.Join(got, ",") != "new.txt,moved.txt,u.txt" {
 		t.Fatalf("got %q", got)
 	}

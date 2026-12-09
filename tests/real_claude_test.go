@@ -7,6 +7,7 @@
 package tests
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,8 +16,9 @@ import (
 	"time"
 
 	"personal-ai-workspace/apps/mobile"
+	"personal-ai-workspace/internal/api"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/selftest"
-	"personal-ai-workspace/internal/storage"
 )
 
 func TestRealClaudeApprovalAndUsage(t *testing.T) {
@@ -34,11 +36,16 @@ func TestRealClaudeApprovalAndUsage(t *testing.T) {
 
 	// 1. Interactive session: a Bash call must surface as a structured approval,
 	//    and approving it from the API must let Claude run the command.
-	task, err := sb.CreateTaskFor("claude", "Hook check", "Use the Bash tool to run exactly this command: touch hook-check.txt\nThen reply DONE. Do nothing else.", "testing", "interactive")
+	// A new file name on every run, so no stored "always allow" rule can match it.
+	check := fmt.Sprintf("hook-check-%d.txt", time.Now().UnixNano())
+	task, err := sb.CreateTaskFor("claude", "Hook check", "Use the Bash tool to run exactly this command: touch "+check+"\nThen reply DONE. Do nothing else.", "testing", "interactive")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var approvalID string
+	// The trust prompt is answered once: the output includes scrollback, and pressing Down,
+	// Enter again could land on Claude's own permission dialog ("don't ask again").
+	trusted := false
 	deadline := time.Now().Add(150 * time.Second)
 	for time.Now().Before(deadline) && approvalID == "" {
 		var out struct {
@@ -46,14 +53,15 @@ func TestRealClaudeApprovalAndUsage(t *testing.T) {
 		}
 		sb.API("GET", "/api/v1/sessions/"+task.SessionID+"/output?lines=80", nil, &out)
 		low := strings.ToLower(out.Output)
-		if strings.Contains(low, "yes, i trust this folder") {
+		if !trusted && strings.Contains(low, "yes, i trust this folder") {
+			trusted = true
 			// First run in a new directory: answer Claude's workspace-trust prompt through
 			// the terminal API exactly as a user would on the Terminal tab (Down, Enter).
 			sb.API("POST", "/api/v1/sessions/"+task.SessionID+"/input", map[string]any{"keys": []string{"Down", "Enter"}}, nil)
 			time.Sleep(2 * time.Second)
 		}
 		var list struct {
-			Approvals []storage.ApprovalRequest `json:"approvals"`
+			Approvals []api.ApprovalDTO `json:"approvals"`
 		}
 		sb.API("GET", "/api/v1/approvals?status=pending&task_id="+task.ID, nil, &list)
 		if len(list.Approvals) > 0 {
@@ -72,7 +80,7 @@ func TestRealClaudeApprovalAndUsage(t *testing.T) {
 	if _, err := sb.API("POST", "/api/v1/approvals/"+approvalID+"/approve", map[string]string{"task_id": task.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(sb.Repo, "hook-check.txt")
+	file := filepath.Join(sb.Repo, check)
 	for i := 0; i < 90 && !exists(file); i++ {
 		time.Sleep(time.Second)
 	}
@@ -81,7 +89,7 @@ func TestRealClaudeApprovalAndUsage(t *testing.T) {
 	}
 	t.Log("approved command executed by Claude Code")
 	// The Stop hook should move the interactive task to WAITING_FOR_INPUT.
-	if w, err := sb.WaitStatus(task.ID, 60*time.Second, storage.StatusWaitingForInput); err != nil {
+	if w, err := sb.WaitStatus(task.ID, 60*time.Second, domain.StatusWaitingForInput); err != nil {
 		t.Errorf("Stop hook not observed: %v", err)
 	} else {
 		t.Logf("task now %s (provider session %s)", w.Status, w.ProviderSessionID)
@@ -93,12 +101,12 @@ func TestRealClaudeApprovalAndUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err = sb.WaitStatus(h.ID, 120*time.Second, storage.StatusCompleted, storage.StatusFailed)
-	if err != nil || h.Status != storage.StatusCompleted {
+	h, err = sb.WaitStatus(h.ID, 120*time.Second, domain.StatusCompleted, domain.StatusFailed)
+	if err != nil || h.Status != domain.StatusCompleted {
 		t.Fatalf("headless task: %v %s", err, h.StatusReason)
 	}
 	var d struct {
-		Usage []storage.AgentUsage `json:"usage"`
+		Usage []api.AgentUsageDTO `json:"usage"`
 	}
 	sb.API("GET", "/api/v1/tasks/"+h.ID, nil, &d)
 	if len(d.Usage) == 0 || d.Usage[0].OutputTokens == 0 || d.Usage[0].CostUSD == nil {

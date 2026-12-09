@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/storage"
 )
 
 // TestMappersCopyEveryField fills every field of a domain value with a non-zero value and
@@ -56,66 +55,6 @@ func TestMapAllKeepsNil(t *testing.T) {
 	if got := mapAll([]domain.Event{}, toEventDTO); got == nil || len(got) != 0 {
 		t.Fatalf("empty list mapped to %#v", got)
 	}
-}
-
-// TestDTOJSONMatchesRows compares, field by field, the JSON of each stored row (what the
-// API returned before DTOs) with the JSON of its DTO. Every field holds a distinct value,
-// so a mapper that copies the wrong field or a DTO with a wrong tag fails. It lasts while
-// the rows carry json tags.
-func TestDTOJSONMatchesRows(t *testing.T) {
-	cases := map[string]func() (row, dto any){
-		"task": func() (any, any) { r := filled[storage.Task](); return r, toTaskDTO(domain.Task(r)) },
-		"repository": func() (any, any) {
-			r := filled[storage.Repository]()
-			return r, toRepositoryDTO(domain.Repository(r))
-		},
-		"session": func() (any, any) {
-			r := filled[storage.AgentSession]()
-			return r, toAgentSessionDTO(domain.AgentSession(r))
-		},
-		"event": func() (any, any) { r := filled[storage.Event](); return r, toEventDTO(domain.Event(r)) },
-		"notification": func() (any, any) {
-			r := filled[storage.Notification]()
-			return r, toNotificationDTO(domain.Notification(r))
-		},
-		"approval": func() (any, any) {
-			r := filled[storage.ApprovalRequest]()
-			return r, toApprovalDTO(domain.ApprovalRequest(r))
-		},
-		"usage": func() (any, any) {
-			r := filled[storage.AgentUsage]()
-			return r, toAgentUsageDTO(domain.AgentUsage(r))
-		},
-		"metric": func() (any, any) {
-			r := filled[storage.HostMetric]()
-			return r, toHostMetricDTO(domain.HostMetric(r))
-		},
-		"command": func() (any, any) {
-			r := filled[storage.CommandHistory]()
-			return r, toCommandHistoryDTO(domain.CommandHistory(r))
-		},
-		"audit": func() (any, any) {
-			r := filled[storage.AuditLog]()
-			return r, toAuditLogDTO(domain.AuditLog(r))
-		},
-	}
-	for name, pair := range cases {
-		row, dto := pair()
-		if want, got := jsonObject(t, row), jsonObject(t, dto); !reflect.DeepEqual(want, got) {
-			t.Errorf("%s: DTO JSON differs from the row's\n row: %v\n dto: %v", name, want, got)
-		}
-	}
-}
-
-func jsonObject(t *testing.T, v any) map[string]any {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]any
-	decodeGoldenJSON(t, b, &m)
-	return m
 }
 
 // filled returns a T whose every field holds a non-zero value, distinct from the other

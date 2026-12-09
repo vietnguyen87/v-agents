@@ -47,11 +47,11 @@ func (lc *Lifecycle) Diff(ctx context.Context, id string) (TaskDiff, error) {
 	if err != nil {
 		return TaskDiff{}, err
 	}
-	tg, err := diffTarget(t)
+	tg, err := diffTarget(lc.d.Worktrees, t)
 	if err != nil {
 		return TaskDiff{}, err
 	}
-	files, truncated, err := workspace.Changes(tg.dir, tg.base)
+	files, truncated, err := lc.d.Worktrees.Changes(tg.dir, tg.base)
 	if err != nil {
 		return TaskDiff{}, err
 	}
@@ -77,15 +77,15 @@ func (lc *Lifecycle) DiffFile(ctx context.Context, id, path string) (FileDiff, e
 	if err != nil {
 		return FileDiff{}, err
 	}
-	tg, err := diffTarget(t)
+	tg, err := diffTarget(lc.d.Worktrees, t)
 	if err != nil {
 		return FileDiff{}, err
 	}
-	f, err := workspace.FindChange(tg.dir, tg.base, path)
+	f, err := lc.d.Worktrees.FindChange(tg.dir, tg.base, path)
 	if err != nil {
 		return FileDiff{}, err
 	}
-	patch, binary, truncated, err := workspace.FilePatch(tg.dir, tg.base, f)
+	patch, binary, truncated, err := lc.d.Worktrees.FilePatch(tg.dir, tg.base, f)
 	return FileDiff{Path: f.Path, Patch: patch, Binary: binary, Truncated: truncated}, err
 }
 
@@ -94,37 +94,37 @@ type target struct{ dir, base, source, note string }
 // diffTarget resolves the work tree root and the base of a task's diff: the commit recorded
 // at the task's first launch, else (older worktree tasks) the commit its branch was created
 // at, else the current HEAD. A recorded base that no longer exists falls through, with a note.
-func diffTarget(t domain.Task) (target, error) {
+func diffTarget(ws Worktrees, t domain.Task) (target, error) {
 	if t.WorkingDir == "" {
 		return target{}, fmt.Errorf("%w: the task has no working directory", ErrInvalidState)
 	}
 	if _, err := os.Stat(t.WorkingDir); err != nil {
 		return target{}, ErrWorkdirGone
 	}
-	dir, err := workspace.Toplevel(t.WorkingDir)
+	dir, err := ws.Toplevel(t.WorkingDir)
 	if err != nil {
 		return target{}, fmt.Errorf("%w: the working directory is not a git repository", ErrInvalidState)
 	}
 	tg := target{dir: dir}
 	if t.BaseCommit != "" {
-		if workspace.ObjectExists(dir, t.BaseCommit) {
+		if ws.ObjectExists(dir, t.BaseCommit) {
 			tg.base, tg.source = t.BaseCommit, BaseTaskStart
 			return tg, nil
 		}
 		tg.note = "The commit this task started from no longer exists (history rewritten?)."
 	}
 	if t.WorktreePath != "" && t.Branch != "" {
-		if start, err := workspace.BranchStart(dir, t.Branch); err == nil && workspace.ObjectExists(dir, start) {
+		if start, err := ws.BranchStart(dir, t.Branch); err == nil && ws.ObjectExists(dir, start) {
 			tg.base, tg.source = start, BaseBranchStart
 			return tg, nil
 		}
 	}
 	tg.source = BaseHead
 	tg.note = strings.TrimSpace(tg.note + " Only uncommitted changes are shown: the task's starting commit is unknown.")
-	if head, err := workspace.HeadCommit(dir); err == nil {
+	if head, err := ws.HeadCommit(dir); err == nil {
 		tg.base = head
 	} else {
-		tg.base = workspace.EmptyTree(dir)
+		tg.base = ws.EmptyTree(dir)
 	}
 	return tg, nil
 }

@@ -1,4 +1,4 @@
-package workspace
+package workspace_test
 
 import (
 	"context"
@@ -13,7 +13,7 @@ func fingerprint(t *testing.T, dir, head string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	fp, err := Fingerprint(ctx, dir, head)
+	fp, err := wsGit.Fingerprint(ctx, dir, head)
 	if err != nil || fp == "" {
 		t.Fatalf("fingerprint: %q %v", fp, err)
 	}
@@ -91,8 +91,8 @@ func TestFingerprintWithoutCommitsAndDeadline(t *testing.T) {
 	dir, _ := filepath.EvalSymlinks(t.TempDir())
 	run(t, dir, "init", "-q")
 	write(t, filepath.Join(dir, "a.txt"), "a\n")
-	head := HeadOrEmptyTree(dir)
-	if head != EmptyTree(dir) {
+	head := wsGit.HeadOrEmptyTree(dir)
+	if head != wsGit.EmptyTree(dir) {
 		t.Fatalf("head = %q, want the empty tree", head)
 	}
 	fp := fingerprint(t, dir, head)
@@ -102,7 +102,7 @@ func TestFingerprintWithoutCommitsAndDeadline(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if fp, err := Fingerprint(ctx, dir, head); err == nil || fp != "" {
+	if fp, err := wsGit.Fingerprint(ctx, dir, head); err == nil || fp != "" {
 		t.Fatalf("ended context: %q %v", fp, err)
 	}
 }

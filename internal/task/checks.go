@@ -13,7 +13,6 @@ import (
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/workspace"
 )
 
 const (
@@ -84,7 +83,7 @@ func (h *HookHandler) recordCommandRuns(ctx context.Context, t domain.Task, runs
 	workTree := func() string {
 		if !resolved {
 			resolved = true
-			if tg, err := diffTarget(t); err == nil {
+			if tg, err := diffTarget(h.d.Worktrees, t); err == nil {
 				dir = tg.dir
 			}
 		}
@@ -116,7 +115,7 @@ func (h *HookHandler) recordCommandRuns(ctx context.Context, t domain.Task, runs
 			row.OutputTail = lastRunes(security.Redact(r.Output), maxCheckTail)
 		}
 		if age := now.Sub(r.FinishedAt); r.MatchesHook && age >= 0 && age <= hookMatchWindow && workTree() != "" {
-			row.RecordedHead, row.Fingerprint = fingerprintNow(dir)
+			row.RecordedHead, row.Fingerprint = fingerprintNow(h.d.Worktrees, dir)
 		}
 		stored, err := h.d.Checks.InsertNew(ctx, row)
 		if err != nil {
@@ -137,13 +136,13 @@ func (h *HookHandler) recordCommandRuns(ctx context.Context, t domain.Task, runs
 
 // fingerprintNow returns the work tree's head and fingerprint, or two empty strings when
 // they cannot be taken within the budget.
-func fingerprintNow(dir string) (string, string) {
+func fingerprintNow(ws Worktrees, dir string) (string, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), fingerprintBudget)
 	defer cancel()
 	var head string
 	fp, ok := bounded(ctx, func() (string, error) {
-		head = workspace.HeadOrEmptyTree(dir)
-		return workspace.Fingerprint(ctx, dir, head)
+		head = ws.HeadOrEmptyTree(dir)
+		return ws.Fingerprint(ctx, dir, head)
 	})
 	if !ok {
 		return "", ""
@@ -255,7 +254,7 @@ func (lc *Lifecycle) Checks(ctx context.Context, id string) (CheckList, error) {
 		seen[key] = true
 		out.Checks = append(out.Checks, CheckResult{CheckRun: r})
 	}
-	tg, err := diffTarget(t)
+	tg, err := diffTarget(lc.d.Worktrees, t)
 	if err != nil {
 		return out, nil
 	}
@@ -270,7 +269,7 @@ func (lc *Lifecycle) Checks(ctx context.Context, id string) (CheckList, error) {
 		fp, done := current[c.RecordedHead]
 		if !done {
 			head := c.RecordedHead
-			if v, ok := bounded(ctx, func() (string, error) { return workspace.Fingerprint(ctx, tg.dir, head) }); ok {
+			if v, ok := bounded(ctx, func() (string, error) { return lc.d.Worktrees.Fingerprint(ctx, tg.dir, head) }); ok {
 				fp = &v
 			}
 			current[c.RecordedHead] = fp

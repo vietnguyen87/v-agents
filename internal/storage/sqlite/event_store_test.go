@@ -14,7 +14,6 @@ import (
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
-	"personal-ai-workspace/internal/storage"
 )
 
 var _ event.Store = (*EventStore)(nil)
@@ -94,7 +93,7 @@ func TestPublishInsideTxIsAtomicWithInbox(t *testing.T) {
 	if !errors.Is(err, boom) {
 		t.Fatalf("err %v", err)
 	}
-	if n := count(t, db, &storage.Event{}) + count(t, db, &storage.Notification{}) + settings(t, db); n != 0 || len(sub.C) != 0 {
+	if n := count(t, db, &eventRow{}) + count(t, db, &notificationRow{}) + settings(t, db); n != 0 || len(sub.C) != 0 {
 		t.Fatalf("rows left %d, delivered %d; want 0 and 0", n, len(sub.C))
 	}
 
@@ -104,7 +103,7 @@ func TestPublishInsideTxIsAtomicWithInbox(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if count(t, db, &storage.Event{}) != 1 || count(t, db, &storage.Notification{}) != 1 || len(sub.C) != 1 {
+	if count(t, db, &eventRow{}) != 1 || count(t, db, &notificationRow{}) != 1 || len(sub.C) != 1 {
 		t.Fatal("committed event, its Inbox entry or its delivery is missing")
 	}
 }
@@ -116,7 +115,7 @@ func TestProjectorErrorRollsBackStoredEvent(t *testing.T) {
 	if _, err := b.Publish(context.Background(), event.Draft{Type: event.AgentFailed, TaskID: "t1"}); err == nil {
 		t.Fatal("publish succeeded")
 	}
-	if count(t, db, &storage.Event{}) != 0 || count(t, db, &storage.Notification{}) != 0 {
+	if count(t, db, &eventRow{}) != 0 || count(t, db, &notificationRow{}) != 0 {
 		t.Fatal("rows left after a failed projector")
 	}
 }
@@ -132,8 +131,8 @@ func TestEventStoreDeleteBefore(t *testing.T) {
 			t.Fatalf("append: seq %d, err %v", e.Seq, err)
 		}
 	}
-	if err := s.DeleteBefore(ctx, t0); err != nil || count(t, db, &storage.Event{}) != 2 {
-		t.Fatalf("err %v, rows %d, want 2", err, count(t, db, &storage.Event{}))
+	if err := s.DeleteBefore(ctx, t0); err != nil || count(t, db, &eventRow{}) != 2 {
+		t.Fatalf("err %v, rows %d, want 2", err, count(t, db, &eventRow{}))
 	}
 }
 

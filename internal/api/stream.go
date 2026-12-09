@@ -29,7 +29,7 @@ type wsIn struct {
 
 type wsOut struct {
 	Type      string     `json:"type"`
-	Event     *eventDTO  `json:"event,omitempty"`
+	Event     *EventDTO  `json:"event,omitempty"`
 	LatestSeq int64      `json:"latest_seq,omitempty"`
 	Time      *time.Time `json:"time,omitempty"`
 	Client    string     `json:"client,omitempty"`

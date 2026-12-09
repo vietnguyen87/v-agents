@@ -8,7 +8,6 @@ import (
 	"gorm.io/gorm"
 
 	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/storage"
 )
 
 // TokenRepo implements security.TokenRepository on the client_tokens table.
@@ -17,22 +16,22 @@ type TokenRepo struct{ db *gorm.DB }
 func NewTokenRepo(db *gorm.DB) *TokenRepo { return &TokenRepo{db: db} }
 
 func (r *TokenRepo) Insert(ctx context.Context, t domain.ClientToken) error {
-	row := storage.ClientToken(t)
+	row := clientTokenRow(t)
 	return conn(ctx, r.db).Create(&row).Error
 }
 
 func (r *TokenRepo) CountActive(ctx context.Context) (int64, error) {
 	var n int64
-	err := conn(ctx, r.db).Model(&storage.ClientToken{}).Where("revoked_at IS NULL").Count(&n).Error
+	err := conn(ctx, r.db).Model(&clientTokenRow{}).Where("revoked_at IS NULL").Count(&n).Error
 	return n, err
 }
 
 func (r *TokenRepo) List(ctx context.Context) ([]domain.ClientToken, error) {
-	var rows []storage.ClientToken
+	var rows []clientTokenRow
 	if err := conn(ctx, r.db).Order("created_at").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return mapRows(rows, func(t storage.ClientToken) domain.ClientToken { return domain.ClientToken(t) }), nil
+	return mapRows(rows, func(t clientTokenRow) domain.ClientToken { return domain.ClientToken(t) }), nil
 }
 
 func (r *TokenRepo) ActiveByID(ctx context.Context, id string) (domain.ClientToken, bool, error) {
@@ -44,7 +43,7 @@ func (r *TokenRepo) ActiveByHash(ctx context.Context, hash string) (domain.Clien
 }
 
 func (r *TokenRepo) active(ctx context.Context, where string, arg string) (domain.ClientToken, bool, error) {
-	var row storage.ClientToken
+	var row clientTokenRow
 	err := conn(ctx, r.db).First(&row, where, arg).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return domain.ClientToken{}, false, nil
@@ -56,11 +55,11 @@ func (r *TokenRepo) active(ctx context.Context, where string, arg string) (domai
 }
 
 func (r *TokenRepo) Revoke(ctx context.Context, id string, at time.Time) (bool, error) {
-	res := conn(ctx, r.db).Model(&storage.ClientToken{}).Where("id = ? AND revoked_at IS NULL", id).
+	res := conn(ctx, r.db).Model(&clientTokenRow{}).Where("id = ? AND revoked_at IS NULL", id).
 		Update("revoked_at", at)
 	return res.RowsAffected > 0, res.Error
 }
 
 func (r *TokenRepo) TouchLastUsed(ctx context.Context, id string, at time.Time) error {
-	return conn(ctx, r.db).Model(&storage.ClientToken{}).Where("id = ?", id).Update("last_used_at", at).Error
+	return conn(ctx, r.db).Model(&clientTokenRow{}).Where("id = ?", id).Update("last_used_at", at).Error
 }

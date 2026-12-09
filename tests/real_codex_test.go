@@ -11,6 +11,7 @@
 package tests
 
 import (
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -18,8 +19,9 @@ import (
 	"time"
 
 	"personal-ai-workspace/apps/mobile"
+	"personal-ai-workspace/internal/api"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/selftest"
-	"personal-ai-workspace/internal/storage"
 )
 
 func TestRealCodexHooksAndApproval(t *testing.T) {
@@ -42,30 +44,39 @@ func TestRealCodexHooksAndApproval(t *testing.T) {
 	}
 
 	// 1. Interactive session: an escalated command must surface as a structured approval,
-	//    and approving it from the API must let Codex run the command.
+	//    and approving it from the API must let Codex run the command. The file name is new
+	//    on every run, so an "always allow" rule Codex stored earlier can never match it.
+	check := fmt.Sprintf("hook-check-%d.txt", time.Now().UnixNano())
 	task, err := sb.CreateTaskFor("codex", "Hook check",
-		"Run exactly this shell command, requesting escalated permissions (outside the sandbox) so that I am asked to approve it: touch hook-check.txt\nThen reply DONE. Do nothing else.",
+		"Run exactly this shell command, requesting escalated permissions (outside the sandbox) so that I am asked to approve it: touch "+check+"\nThen reply DONE. Do nothing else.",
 		"testing", "interactive")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var approvalID string
+	// Each startup prompt is answered once. The output includes scrollback, so its text is
+	// still there when Codex's own approval dialog opens; answering it again would press
+	// Down, Enter on that dialog and pick "don't ask again", which Codex stores in
+	// ~/.codex/rules/default.rules.
+	trusted, hooksReviewed := false, false
 	// Generous: Codex retries rate-limited model requests with long backoffs.
 	deadline := time.Now().Add(6 * time.Minute)
 	for time.Now().Before(deadline) && approvalID == "" {
 		low := strings.ToLower(output(task.SessionID))
 		switch {
-		case strings.Contains(low, "trust this folder?"):
+		case !trusted && strings.Contains(low, "trust this folder?"):
+			trusted = true
 			// New directory: answer Codex's folder-trust prompt as a user would ("Trust and continue").
 			sb.API("POST", "/api/v1/sessions/"+task.SessionID+"/input", map[string]any{"keys": []string{"Enter"}}, nil)
 			time.Sleep(3 * time.Second)
-		case strings.Contains(low, "hooks need review"):
+		case !hooksReviewed && strings.Contains(low, "hooks need review"):
+			hooksReviewed = true
 			// First launch with these hooks: "Trust all and continue" (Down, Enter).
 			sb.API("POST", "/api/v1/sessions/"+task.SessionID+"/input", map[string]any{"keys": []string{"Down", "Enter"}}, nil)
 			time.Sleep(3 * time.Second)
 		}
 		var list struct {
-			Approvals []storage.ApprovalRequest `json:"approvals"`
+			Approvals []api.ApprovalDTO `json:"approvals"`
 		}
 		sb.API("GET", "/api/v1/approvals?status=pending&task_id="+task.ID, nil, &list)
 		if len(list.Approvals) > 0 {
@@ -77,13 +88,13 @@ func TestRealCodexHooksAndApproval(t *testing.T) {
 	if approvalID == "" {
 		t.Fatalf("no structured approval request arrived; terminal shows:\n%s", output(task.SessionID))
 	}
-	if w, _ := sb.WaitStatus(task.ID, 5*time.Second, storage.StatusWaitingForApproval); w.Status != storage.StatusWaitingForApproval {
+	if w, _ := sb.WaitStatus(task.ID, 5*time.Second, domain.StatusWaitingForApproval); w.Status != domain.StatusWaitingForApproval {
 		t.Errorf("task status during approval = %s, want WAITING_FOR_APPROVAL", w.Status)
 	}
 	if _, err := sb.API("POST", "/api/v1/approvals/"+approvalID+"/approve", map[string]string{"task_id": task.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(sb.Repo, "hook-check.txt")
+	file := filepath.Join(sb.Repo, check)
 	for i := 0; i < 180 && !exists(file); i++ {
 		time.Sleep(time.Second)
 	}
@@ -93,7 +104,7 @@ func TestRealCodexHooksAndApproval(t *testing.T) {
 	t.Log("approved command executed by Codex")
 
 	// 2. The Stop hook moves the interactive task to WAITING_FOR_INPUT; SessionStart records the session id.
-	w, err := sb.WaitStatus(task.ID, 5*time.Minute, storage.StatusWaitingForInput)
+	w, err := sb.WaitStatus(task.ID, 5*time.Minute, domain.StatusWaitingForInput)
 	if err != nil {
 		t.Fatalf("Stop hook not observed: %v; terminal shows:\n%s", err, output(task.SessionID))
 	}
@@ -104,10 +115,10 @@ func TestRealCodexHooksAndApproval(t *testing.T) {
 
 	// 3. A new prompt typed in the terminal moves the task back to RUNNING (UserPromptSubmit).
 	sb.API("POST", "/api/v1/sessions/"+task.SessionID+"/input", map[string]any{"text": "Reply with exactly OK. Do not run any command.", "keys": []string{"Enter"}}, nil)
-	if _, err := sb.WaitStatus(task.ID, 60*time.Second, storage.StatusRunning); err != nil {
+	if _, err := sb.WaitStatus(task.ID, 60*time.Second, domain.StatusRunning); err != nil {
 		t.Errorf("UserPromptSubmit hook not observed: %v", err)
 	}
-	if _, err := sb.WaitStatus(task.ID, 5*time.Minute, storage.StatusWaitingForInput); err != nil {
+	if _, err := sb.WaitStatus(task.ID, 5*time.Minute, domain.StatusWaitingForInput); err != nil {
 		t.Errorf("second turn did not end: %v", err)
 	}
 	sb.API("POST", "/api/v1/tasks/"+task.ID+"/cancel", nil, nil)
@@ -117,13 +128,13 @@ func TestRealCodexHooksAndApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err = sb.WaitStatus(h.ID, 5*time.Minute, storage.StatusCompleted, storage.StatusFailed)
-	if err != nil || h.Status != storage.StatusCompleted {
+	h, err = sb.WaitStatus(h.ID, 5*time.Minute, domain.StatusCompleted, domain.StatusFailed)
+	if err != nil || h.Status != domain.StatusCompleted {
 		t.Fatalf("headless task: %v %s", err, h.StatusReason)
 	}
 	var d struct {
-		Task  storage.Task         `json:"task"`
-		Usage []storage.AgentUsage `json:"usage"`
+		Task  api.TaskDTO         `json:"task"`
+		Usage []api.AgentUsageDTO `json:"usage"`
 	}
 	sb.API("GET", "/api/v1/tasks/"+h.ID, nil, &d)
 	if len(d.Usage) == 0 || d.Usage[0].OutputTokens == 0 {

@@ -10,7 +10,6 @@ import (
 	"gorm.io/gorm"
 
 	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/storage"
 )
 
 var _ domain.TxRunner = (*TxRunner)(nil)
@@ -25,13 +24,13 @@ func openTx(t *testing.T) (*gorm.DB, *TxRunner) {
 }
 
 func setting(ctx context.Context, db *gorm.DB, key string) error {
-	return conn(ctx, db).Create(&storage.ApplicationSetting{Key: key, Value: "v", UpdatedAt: time.Now().UTC()}).Error
+	return conn(ctx, db).Create(&settingRow{Key: key, Value: "v", UpdatedAt: time.Now().UTC()}).Error
 }
 
 func settings(t *testing.T, db *gorm.DB) int64 {
 	t.Helper()
 	var n int64
-	if err := db.Model(&storage.ApplicationSetting{}).Count(&n).Error; err != nil {
+	if err := db.Model(&settingRow{}).Count(&n).Error; err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -96,7 +95,7 @@ func TestWithinTxReadAndWriteDoNotDeadlock(t *testing.T) {
 	defer cancel()
 	err := tx.WithinTx(ctx, func(ctx context.Context) error {
 		var n int64
-		if err := conn(ctx, db).Model(&storage.ApplicationSetting{}).Count(&n).Error; err != nil {
+		if err := conn(ctx, db).Model(&settingRow{}).Count(&n).Error; err != nil {
 			return err
 		}
 		return setting(ctx, db, "a")

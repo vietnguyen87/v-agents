@@ -8,7 +8,6 @@ import (
 	"gorm.io/gorm"
 
 	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/workspace"
 )
 
@@ -20,7 +19,7 @@ func NewRepositoryRepo(db *gorm.DB) *RepositoryRepo { return &RepositoryRepo{db:
 // Insert maps a unique-constraint failure (name or path taken) to
 // workspace.ErrRepositoryExists.
 func (r *RepositoryRepo) Insert(ctx context.Context, repo domain.Repository) error {
-	row := storage.Repository(repo)
+	row := repositoryRow(repo)
 	err := conn(ctx, r.db).Create(&row).Error
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return workspace.ErrRepositoryExists
@@ -29,15 +28,15 @@ func (r *RepositoryRepo) Insert(ctx context.Context, repo domain.Repository) err
 }
 
 func (r *RepositoryRepo) List(ctx context.Context) ([]domain.Repository, error) {
-	var rows []storage.Repository
+	var rows []repositoryRow
 	if err := conn(ctx, r.db).Order("name").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return mapRows(rows, func(x storage.Repository) domain.Repository { return domain.Repository(x) }), nil
+	return mapRows(rows, func(x repositoryRow) domain.Repository { return domain.Repository(x) }), nil
 }
 
 func (r *RepositoryRepo) Find(ctx context.Context, idOrName string) (domain.Repository, bool, error) {
-	var row storage.Repository
+	var row repositoryRow
 	err := conn(ctx, r.db).Where("id = ? OR name = ?", idOrName, idOrName).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return domain.Repository{}, false, nil

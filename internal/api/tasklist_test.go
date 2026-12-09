@@ -16,7 +16,6 @@ import (
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/task"
 )
@@ -33,11 +32,11 @@ func TestListTasksIncludesLastReplies(t *testing.T) {
 	tasks := testTasks(db, log, task.Options{})
 	inbox := testInbox(db, log)
 	now := time.Now().UTC()
-	for id, st := range map[string]storage.TaskStatus{"run": storage.StatusRunning, "wait": storage.StatusWaitingForInput} {
-		db.Create(&storage.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
+	for id, st := range map[string]domain.TaskStatus{"run": domain.StatusRunning, "wait": domain.StatusWaitingForInput} {
+		seed(t, db, domain.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
 			Status: st, CreatedAt: now, UpdatedAt: now, LastActivityAt: now})
 	}
-	ev := storage.Event{Seq: 1, ID: "ev-1", Type: event.AgentWaitingInput, Source: "test", Severity: "info",
+	ev := domain.Event{Seq: 1, ID: "ev-1", Type: event.AgentWaitingInput, Source: "test", Severity: "info",
 		TaskID: "wait", Message: "m", Payload: `{"last_message":"Which test should I fix first?"}`, CreatedAt: now}
 	if err := inbox.Project(context.Background(), domain.Event(ev)); err != nil {
 		t.Fatal(err)
@@ -52,7 +51,7 @@ func TestListTasksIncludesLastReplies(t *testing.T) {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
 	var resp struct {
-		Tasks       []storage.Task    `json:"tasks"`
+		Tasks       []TaskDTO         `json:"tasks"`
 		LastReplies map[string]string `json:"last_replies"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {

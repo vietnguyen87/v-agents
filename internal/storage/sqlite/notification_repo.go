@@ -8,7 +8,6 @@ import (
 
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/notification"
-	"personal-ai-workspace/internal/storage"
 )
 
 // NotificationRepo implements notification.Repository on the notifications table.
@@ -17,12 +16,12 @@ type NotificationRepo struct{ db *gorm.DB }
 func NewNotificationRepo(db *gorm.DB) *NotificationRepo { return &NotificationRepo{db: db} }
 
 func (r *NotificationRepo) Insert(ctx context.Context, n domain.Notification) error {
-	row := storage.Notification(n)
+	row := notificationRow(n)
 	return conn(ctx, r.db).Create(&row).Error
 }
 
 func (r *NotificationRepo) Get(ctx context.Context, id string) (domain.Notification, error) {
-	var row storage.Notification
+	var row notificationRow
 	if err := conn(ctx, r.db).First(&row, "id = ?", id).Error; err != nil {
 		return domain.Notification{}, err
 	}
@@ -30,7 +29,7 @@ func (r *NotificationRepo) Get(ctx context.Context, id string) (domain.Notificat
 }
 
 func (r *NotificationRepo) List(ctx context.Context, f notification.Filter) ([]domain.Notification, error) {
-	tx := conn(ctx, r.db).Model(&storage.Notification{}).Where("event_seq > ?", f.SinceSeq)
+	tx := conn(ctx, r.db).Model(&notificationRow{}).Where("event_seq > ?", f.SinceSeq)
 	if f.UnreadOnly {
 		tx = tx.Where("read_at IS NULL")
 	}
@@ -43,11 +42,11 @@ func (r *NotificationRepo) List(ctx context.Context, f notification.Filter) ([]d
 	if f.TaskID != "" {
 		tx = tx.Where("task_id = ?", f.TaskID)
 	}
-	var rows []storage.Notification
+	var rows []notificationRow
 	if err := tx.Order("event_seq DESC").Limit(f.Limit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return mapRows(rows, func(n storage.Notification) domain.Notification { return domain.Notification(n) }), nil
+	return mapRows(rows, func(n notificationRow) domain.Notification { return domain.Notification(n) }), nil
 }
 
 // LatestDetails runs one query for the whole id list.
@@ -77,12 +76,12 @@ func (r *NotificationRepo) MaxSeqs(ctx context.Context, taskIDs, types []string)
 
 func (r *NotificationRepo) CountUnread(ctx context.Context) (int64, error) {
 	var c int64
-	err := conn(ctx, r.db).Model(&storage.Notification{}).Where("read_at IS NULL").Count(&c).Error
+	err := conn(ctx, r.db).Model(&notificationRow{}).Where("read_at IS NULL").Count(&c).Error
 	return c, err
 }
 
 func (r *NotificationRepo) MarkRead(ctx context.Context, s notification.ReadScope, at time.Time) (int64, error) {
-	q := conn(ctx, r.db).Model(&storage.Notification{}).Where("read_at IS NULL")
+	q := conn(ctx, r.db).Model(&notificationRow{}).Where("read_at IS NULL")
 	if s.ID != "" {
 		q = q.Where("id = ?", s.ID)
 	}
@@ -98,5 +97,5 @@ func (r *NotificationRepo) MarkRead(ctx context.Context, s notification.ReadScop
 
 func (r *NotificationRepo) DeleteReadBefore(ctx context.Context, cutoff time.Time) error {
 	return conn(ctx, r.db).Where("created_at < ? AND read_at IS NOT NULL", cutoff).
-		Delete(&storage.Notification{}).Error
+		Delete(&notificationRow{}).Error
 }

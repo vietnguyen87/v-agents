@@ -7,7 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/api"
+	"personal-ai-workspace/internal/domain"
 )
 
 // stepStartPoint: with default settings a task gets a worktree that starts from freshly
@@ -41,17 +42,17 @@ func stepStartPoint(sb *Sandbox) (string, error) {
 		return "", err
 	}
 
-	run := func(title string, extra map[string]any) (storage.Task, error) {
+	run := func(title string, extra map[string]any) (api.TaskDTO, error) {
 		body := map[string]any{"title": title, "description": "scenario:quick", "provider": "mock",
 			"category": "testing", "mode": "interactive", "working_dir": repo, "start": true}
 		for k, v := range extra {
 			body[k] = v
 		}
-		var t storage.Task
+		var t api.TaskDTO
 		if _, err := sb.API("POST", "/api/v1/tasks", body, &t); err != nil {
 			return t, err
 		}
-		return sb.WaitStatus(t.ID, 15*time.Second, storage.StatusCompleted)
+		return sb.WaitStatus(t.ID, 15*time.Second, domain.StatusCompleted)
 	}
 
 	a, err := run("Start point default", nil)
@@ -95,7 +96,7 @@ func stepStartPoint(sb *Sandbox) (string, error) {
 		return "", fmt.Errorf("offline start %s, want the local origin/master %s", c.BaseCommit, fresh)
 	}
 	var inbox struct {
-		Notifications []storage.Notification `json:"notifications"`
+		Notifications []api.NotificationDTO `json:"notifications"`
 	}
 	sb.API("GET", "/api/v1/notifications?type=worktree.warning&task_id="+c.ID, nil, &inbox)
 	if len(inbox.Notifications) != 1 || !strings.Contains(inbox.Notifications[0].Detail, "Fetch failed") ||
@@ -143,7 +144,7 @@ func diffHas(sb *Sandbox, id, path string) (bool, error) {
 // warnings counts the task's worktree warnings in the Inbox.
 func warnings(sb *Sandbox, id string) (int, error) {
 	var inbox struct {
-		Notifications []storage.Notification `json:"notifications"`
+		Notifications []api.NotificationDTO `json:"notifications"`
 	}
 	if _, err := sb.API("GET", "/api/v1/notifications?type=worktree.warning&task_id="+id, nil, &inbox); err != nil {
 		return 0, err

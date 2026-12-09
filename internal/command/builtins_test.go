@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"personal-ai-workspace/internal/domain"
+	"personal-ai-workspace/internal/gitexec"
 	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/task"
 	"personal-ai-workspace/internal/usage"
+	"personal-ai-workspace/internal/workspace"
 )
 
 type fakeTasks struct {
@@ -69,6 +71,13 @@ type fakeRepos struct {
 	repos []domain.Repository
 	guard *security.PathGuard
 }
+
+// realGit answers the git questions of fakeRepos with the real git adapter.
+var realGit = workspace.NewManager(nil, security.NewPathGuard(nil), gitexec.New(), "")
+
+func (fakeRepos) IsGitRepo(dir string) bool                      { return realGit.IsGitRepo(dir) }
+func (fakeRepos) CurrentBranch(dir string) string                { return realGit.CurrentBranch(dir) }
+func (fakeRepos) Git(dir string, args ...string) (string, error) { return realGit.Git(dir, args...) }
 
 func (f fakeRepos) FindRepository(_ context.Context, name string) (domain.Repository, error) {
 	for _, r := range f.repos {

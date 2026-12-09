@@ -1,4 +1,4 @@
-package workspace
+package workspace_test
 
 import (
 	"os"
@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"personal-ai-workspace/internal/workspace"
 )
 
 func run(t *testing.T, dir string, args ...string) string {
@@ -42,8 +44,8 @@ func newRepo(t *testing.T) (string, string) {
 	return dir, run(t, dir, "rev-parse", "HEAD")
 }
 
-func byPath(files []FileChange) map[string]FileChange {
-	m := map[string]FileChange{}
+func byPath(files []workspace.FileChange) map[string]workspace.FileChange {
+	m := map[string]workspace.FileChange{}
 	for _, f := range files {
 		m[f.Path] = f
 	}
@@ -65,12 +67,12 @@ func TestChangesCoversCommitsWorkingTreeAndUntracked(t *testing.T) {
 	write(t, filepath.Join(dir, "debug.log"), "ignored\n")
 	write(t, filepath.Join(dir, "image.bin"), "PNG\x00\x01\x02")
 
-	files, truncated, err := Changes(dir, base)
+	files, truncated, err := wsGit.Changes(dir, base)
 	if err != nil || truncated {
 		t.Fatalf("Changes: %v truncated=%v", err, truncated)
 	}
 	got := byPath(files)
-	want := map[string]FileChange{
+	want := map[string]workspace.FileChange{
 		"committed.txt": {Status: "added", Additions: 2},
 		"keep.txt":      {Status: "modified", Additions: 2, Deletions: 1},
 		"gone.txt":      {Status: "deleted", Deletions: 1},
@@ -101,13 +103,13 @@ func TestFilePatchRedactsAndRendersUntrackedFiles(t *testing.T) {
 	secret := "pat_" + strings.Repeat("x", 24)
 	write(t, filepath.Join(dir, "keep.txt"), "one\ntoken = "+secret+"\nthree\n")
 	write(t, filepath.Join(dir, "fresh.txt"), "first\nsecond "+secret)
-	files, _, err := Changes(dir, base)
+	files, _, err := wsGit.Changes(dir, base)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := byPath(files)
 
-	patch, _, cut, err := FilePatch(dir, base, got["keep.txt"])
+	patch, _, cut, err := wsGit.FilePatch(dir, base, got["keep.txt"])
 	if err != nil || cut {
 		t.Fatalf("FilePatch: %v cut=%v", err, cut)
 	}
@@ -115,7 +117,7 @@ func TestFilePatchRedactsAndRendersUntrackedFiles(t *testing.T) {
 		t.Errorf("tracked patch:\n%s", patch)
 	}
 
-	patch, _, _, err = FilePatch(dir, base, got["fresh.txt"])
+	patch, _, _, err = wsGit.FilePatch(dir, base, got["fresh.txt"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,14 +136,14 @@ func TestFilePatchRedactsAndRendersUntrackedFiles(t *testing.T) {
 func TestFilePatchRedactsBeforeCutting(t *testing.T) {
 	dir, base := newRepo(t)
 	key := "-----BEGIN OPENSSH PRIVATE KEY-----\n" + strings.Repeat("QUJDREVGR0hJSktMTU5PUA==\n", 200) + "-----END OPENSSH PRIVATE KEY-----\n"
-	filler := strings.Repeat("f", MaxPatchBytes-2000) + "\n" // the key starts just before the cut
-	tail := strings.Repeat("t\n", 50000)                     // and the text goes on after it
+	filler := strings.Repeat("f", workspace.MaxPatchBytes-2000) + "\n" // the key starts just before the cut
+	tail := strings.Repeat("t\n", 50000)                               // and the text goes on after it
 	write(t, filepath.Join(dir, "keyfile.txt"), filler+key+tail)
-	f, err := FindChange(dir, base, "keyfile.txt")
+	f, err := wsGit.FindChange(dir, base, "keyfile.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	patch, _, cut, err := FilePatch(dir, base, f)
+	patch, _, cut, err := wsGit.FilePatch(dir, base, f)
 	if err != nil || !cut {
 		t.Fatalf("err=%v cut=%v", err, cut)
 	}
@@ -157,11 +159,11 @@ func TestUntrackedSymlinkIsNotFollowed(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "link.txt")); err != nil {
 		t.Fatal(err)
 	}
-	files, _, err := Changes(dir, base)
+	files, _, err := wsGit.Changes(dir, base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	patch, _, _, err := FilePatch(dir, base, byPath(files)["link.txt"])
+	patch, _, _, err := wsGit.FilePatch(dir, base, byPath(files)["link.txt"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,17 +174,17 @@ func TestUntrackedSymlinkIsNotFollowed(t *testing.T) {
 
 func TestLargeFilesAreCutAndFlagged(t *testing.T) {
 	dir, base := newRepo(t)
-	big := strings.Repeat("0123456789abcdef\n", MaxPatchBytes/16+100)
+	big := strings.Repeat("0123456789abcdef\n", workspace.MaxPatchBytes/16+100)
 	write(t, filepath.Join(dir, "keep.txt"), big) // tracked
 	write(t, filepath.Join(dir, "big.txt"), big)  // untracked
-	files, _, _ := Changes(dir, base)
+	files, _, _ := wsGit.Changes(dir, base)
 	got := byPath(files)
 	if !got["big.txt"].Truncated || got["keep.txt"].Truncated {
 		t.Errorf("only the large untracked file should be flagged: %+v %+v", got["big.txt"], got["keep.txt"])
 	}
 	for _, name := range []string{"keep.txt", "big.txt"} {
-		patch, _, cut, err := FilePatch(dir, base, got[name])
-		if err != nil || !cut || len(patch) > MaxPatchBytes || !strings.HasSuffix(patch, "\n") {
+		patch, _, cut, err := wsGit.FilePatch(dir, base, got[name])
+		if err != nil || !cut || len(patch) > workspace.MaxPatchBytes || !strings.HasSuffix(patch, "\n") {
 			t.Errorf("%s: err=%v cut=%v len=%d", name, err, cut, len(patch))
 		}
 	}
@@ -200,12 +202,12 @@ func TestRepositoryFiltersDoNotRun(t *testing.T) {
 	write(t, filepath.Join(dir, run(t, dir, "rev-parse", "--git-path", "info/attributes")), "gone.txt filter=evil2\n")
 	write(t, filepath.Join(dir, "keep.txt"), "changed\n")
 	write(t, filepath.Join(dir, "gone.txt"), "changed\n")
-	files, _, err := Changes(dir, base)
+	files, _, err := wsGit.Changes(dir, base)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range files {
-		if _, _, _, err := FilePatch(dir, base, f); err != nil {
+		if _, _, _, err := wsGit.FilePatch(dir, base, f); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -220,15 +222,15 @@ func TestPathsAreLiteral(t *testing.T) {
 	write(t, filepath.Join(dir, "*"), "star\n")
 	run(t, dir, "add", "*")
 	write(t, filepath.Join(dir, "keep.txt"), "changed\n")
-	f, err := FindChange(dir, base, "*")
+	f, err := wsGit.FindChange(dir, base, "*")
 	if err != nil {
 		t.Fatal(err)
 	}
-	patch, _, _, err := FilePatch(dir, base, f)
+	patch, _, _, err := wsGit.FilePatch(dir, base, f)
 	if err != nil || strings.Contains(patch, "keep.txt") || !strings.Contains(patch, "+star") {
 		t.Fatalf("err=%v patch:\n%s", err, patch)
 	}
-	if _, err := FindChange(dir, base, "keep*"); err != ErrNotInChanges {
+	if _, err := wsGit.FindChange(dir, base, "keep*"); err != workspace.ErrNotInChanges {
 		t.Fatalf("a pattern matched a change: %v", err)
 	}
 }
@@ -237,29 +239,29 @@ func TestFindChangeRefusesUnchangedPaths(t *testing.T) {
 	dir, base := newRepo(t)
 	write(t, filepath.Join(dir, "new.txt"), "x\n")
 	for _, p := range []string{"keep.txt", "../outside", "/etc/passwd", "debug.log"} {
-		if _, err := FindChange(dir, base, p); err != ErrNotInChanges {
-			t.Errorf("FindChange(%q) = %v, want ErrNotInChanges", p, err)
+		if _, err := wsGit.FindChange(dir, base, p); err != workspace.ErrNotInChanges {
+			t.Errorf("wsGit.FindChange(%q) = %v, want workspace.ErrNotInChanges", p, err)
 		}
 	}
-	if f, err := FindChange(dir, base, "new.txt"); err != nil || f.Status != "untracked" {
-		t.Errorf("FindChange(new.txt) = %+v, %v", f, err)
+	if f, err := wsGit.FindChange(dir, base, "new.txt"); err != nil || f.Status != "untracked" {
+		t.Errorf("wsGit.FindChange(new.txt) = %+v, %v", f, err)
 	}
 }
 
 func TestEmptyRepositoryUsesTheEmptyTree(t *testing.T) {
 	dir, _ := filepath.EvalSymlinks(t.TempDir())
 	run(t, dir, "init", "-q")
-	if _, err := HeadCommit(dir); err == nil {
+	if _, err := wsGit.HeadCommit(dir); err == nil {
 		t.Fatal("HeadCommit succeeded in a repository without commits")
 	}
-	empty := EmptyTree(dir)
-	if !ObjectExists(dir, empty) {
+	empty := wsGit.EmptyTree(dir)
+	if !wsGit.ObjectExists(dir, empty) {
 		t.Fatalf("empty tree %s not usable as a base", empty)
 	}
 	write(t, filepath.Join(dir, "a.txt"), "a\n")
 	run(t, dir, "add", "a.txt")
 	run(t, dir, "commit", "-q", "-m", "first")
-	files, _, err := Changes(dir, empty)
+	files, _, err := wsGit.Changes(dir, empty)
 	if err != nil || len(files) != 1 || files[0].Status != "added" {
 		t.Fatalf("Changes from the empty tree = %+v, %v", files, err)
 	}
@@ -271,7 +273,7 @@ func TestBranchStartFindsTheCreationCommit(t *testing.T) {
 	write(t, filepath.Join(dir, "x.txt"), "x\n")
 	run(t, dir, "add", "x.txt")
 	run(t, dir, "commit", "-q", "-m", "work")
-	got, err := BranchStart(dir, "agent/1234")
+	got, err := wsGit.BranchStart(dir, "agent/1234")
 	if err != nil || got != base {
 		t.Fatalf("BranchStart = %q, %v; want %q", got, err, base)
 	}
@@ -296,7 +298,7 @@ func TestBranchStartDoesNotRunTheSignatureProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(t, dir, "branch", "agent/signed", strings.TrimSpace(string(out)))
-	if _, err := BranchStart(dir, "agent/signed"); err != nil {
+	if _, err := wsGit.BranchStart(dir, "agent/signed"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(marker); err == nil {
@@ -311,11 +313,11 @@ func TestRequiredFilterDoesNotBreakTheDiff(t *testing.T) {
 	run(t, dir, "config", "filter.strict.required", "true")
 	write(t, filepath.Join(dir, ".gitattributes"), "keep.txt filter=strict\n")
 	write(t, filepath.Join(dir, "keep.txt"), "changed\n")
-	files, _, err := Changes(dir, base)
+	files, _, err := wsGit.Changes(dir, base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := FilePatch(dir, base, byPath(files)["keep.txt"]); err != nil {
+	if _, _, _, err := wsGit.FilePatch(dir, base, byPath(files)["keep.txt"]); err != nil {
 		t.Fatal(err)
 	}
 }

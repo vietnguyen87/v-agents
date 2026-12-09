@@ -34,7 +34,7 @@ func repoWithCommit(t *testing.T) (string, string) {
 func TestDiffTargetUsesTheRecordedBase(t *testing.T) {
 	dir, base := repoWithCommit(t)
 	gitT(t, dir, "commit", "-q", "--allow-empty", "-m", "agent work")
-	tg, err := diffTarget(domain.Task{WorkingDir: dir, BaseCommit: base})
+	tg, err := diffTarget(realGit(), domain.Task{WorkingDir: dir, BaseCommit: base})
 	if err != nil || tg.base != base || tg.source != BaseTaskStart || tg.note != "" {
 		t.Fatalf("got %+v, %v", tg, err)
 	}
@@ -45,7 +45,7 @@ func TestDiffTargetFallsBackToTheBranchStartForOlderWorktreeTasks(t *testing.T) 
 	wt := filepath.Join(t.TempDir(), "wt")
 	gitT(t, repo, "worktree", "add", "-q", "-b", "agent/abcd1234", wt, "HEAD")
 	gitT(t, wt, "commit", "-q", "--allow-empty", "-m", "agent work")
-	tg, err := diffTarget(domain.Task{WorkingDir: wt, WorktreePath: wt, Branch: "agent/abcd1234"})
+	tg, err := diffTarget(realGit(), domain.Task{WorkingDir: wt, WorktreePath: wt, Branch: "agent/abcd1234"})
 	if err != nil || tg.base != base || tg.source != BaseBranchStart {
 		t.Fatalf("got %+v, %v; want base %s", tg, err, base)
 	}
@@ -58,7 +58,7 @@ func TestDiffTargetExplainsAMissingOrUnknownBase(t *testing.T) {
 		"unknown": {WorkingDir: dir},
 		"missing": {WorkingDir: dir, BaseCommit: strings.Repeat("ab", 20)},
 	} {
-		tg, err := diffTarget(task)
+		tg, err := diffTarget(realGit(), task)
 		if err != nil || tg.base != head || tg.source != BaseHead || !strings.Contains(tg.note, "Only uncommitted changes") {
 			t.Errorf("%s: got %+v, %v", name, tg, err)
 		}
@@ -79,7 +79,7 @@ func TestDiffTargetErrors(t *testing.T) {
 		"removed":        {domain.Task{WorkingDir: gone}, ErrWorkdirGone},
 		"not a repo":     {domain.Task{WorkingDir: plain}, ErrInvalidState},
 	} {
-		if _, err := diffTarget(c.task); !errors.Is(err, c.want) {
+		if _, err := diffTarget(realGit(), c.task); !errors.Is(err, c.want) {
 			t.Errorf("%s: err = %v, want %v", name, err, c.want)
 		}
 	}

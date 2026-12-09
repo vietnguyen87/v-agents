@@ -103,8 +103,8 @@ type worktreeEntry struct {
 }
 
 // listWorktrees parses `git worktree list --porcelain -z` of the repository.
-func listWorktrees(repo string) ([]worktreeEntry, error) {
-	out, err := newReader(repo).git("worktree", "list", "--porcelain", "-z")
+func (m *Manager) listWorktrees(repo string) ([]worktreeEntry, error) {
+	out, err := m.reader(repo).git("worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return nil, fmt.Errorf("git worktree list: %w", err)
 	}
@@ -141,7 +141,7 @@ func within(root, p string) bool {
 // would be deleted.
 func (m *Manager) PreviewRemoval(repo, wtPath, branch, base string) (Preview, error) {
 	p := Preview{Path: wtPath, Branch: branch, Blockers: []Blocker{}, Losses: []Loss{}}
-	wts, err := listWorktrees(repo)
+	wts, err := m.listWorktrees(repo)
 	if err != nil {
 		return p, err
 	}
@@ -157,10 +157,10 @@ func (m *Manager) PreviewRemoval(repo, wtPath, branch, base string) (Preview, er
 			p.Blockers = append(p.Blockers, Blocker{Kind: BlockLocation, Message: b})
 		}
 	}
-	p.BranchAction, p.BranchReason = branchAction(repo, branch, base, self, wts)
+	p.BranchAction, p.BranchReason = m.branchAction(repo, branch, base, self, wts)
 	var differing []fileStamp
 	if p.Exists && len(p.Blockers) == 0 {
-		if differing, err = inspectWorktree(repo, wtPath, &p); err != nil {
+		if differing, err = m.inspectWorktree(repo, wtPath, &p); err != nil {
 			return p, err
 		}
 	}
@@ -192,7 +192,7 @@ func (m *Manager) checkLocation(fi fs.FileInfo, self string, wts []worktreeEntry
 // branchAction deletes the task branch only when it holds nothing: its tip and every
 // entry of its history are the commit the task started at, and no other worktree has it
 // checked out. Without a recorded start the branch is kept.
-func branchAction(repo, branch, base, self string, wts []worktreeEntry) (string, string) {
+func (m *Manager) branchAction(repo, branch, base, self string, wts []worktreeEntry) (string, string) {
 	if branch == "" {
 		return BranchKeep, "the task has no branch"
 	}
@@ -200,7 +200,7 @@ func branchAction(repo, branch, base, self string, wts []worktreeEntry) (string,
 		return BranchKeep, "the task's starting commit is unknown"
 	}
 	ref := "refs/heads/" + branch
-	r := newReader(repo)
+	r := m.reader(repo)
 	tip, err := r.git("rev-parse", "--verify", "--quiet", ref)
 	if err != nil {
 		return BranchKeep, "the branch no longer exists"
@@ -227,8 +227,8 @@ func branchAction(repo, branch, base, self string, wts []worktreeEntry) (string,
 
 // inspectWorktree adds the blockers and losses found inside a registered worktree and
 // returns the differing ignored files (for the hash).
-func inspectWorktree(repo, wt string, p *Preview) ([]fileStamp, error) {
-	r := newReader(wt)
+func (m *Manager) inspectWorktree(repo, wt string, p *Preview) ([]fileStamp, error) {
+	r := m.reader(wt)
 	status, err := r.git("status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if err != nil {
 		return nil, fmt.Errorf("git status: %w", err)
@@ -274,11 +274,11 @@ func inspectWorktree(repo, wt string, p *Preview) ([]fileStamp, error) {
 	if err != nil {
 		return nil, fmt.Errorf("git ls-files: %w", err)
 	}
-	return compareIgnored(repo, wt, ignored, p)
+	return m.compareIgnored(repo, wt, ignored, p)
 }
 
 // countOnly counts the commits reachable from revs but from no branch, tag or remote.
-func countOnly(r *reader, revs ...string) (int, error) {
+func countOnly(r reader, revs ...string) (int, error) {
 	args := append([]string{"rev-list", "--count", "--ignore-missing"}, revs...)
 	out, err := r.git(append(args, "--not", "--branches", "--tags", "--remotes", "--")...)
 	if err != nil {
@@ -326,7 +326,7 @@ type fileStamp struct {
 // compareIgnored groups the ignored entries per top-level path and records as losses the
 // files that differ from the same path in the main checkout. Identical copies (the
 // .worktreeinclude files) are disposable. Walks never follow links.
-func compareIgnored(repo, wt, listing string, p *Preview) ([]fileStamp, error) {
+func (m *Manager) compareIgnored(repo, wt, listing string, p *Preview) ([]fileStamp, error) {
 	groups := map[string][]string{}
 	for _, e := range strings.Split(listing, "\x00") {
 		if e == "" {
@@ -537,7 +537,7 @@ func (m *Manager) RemoveWorktree(repo, wtPath, branch, base, confirmedHash strin
 	if p.LossHash != confirmedHash {
 		return res, p, ErrPreviewChanged
 	}
-	mut := newMutator(repo)
+	mut := m.mutator(repo)
 	if p.Exists {
 		if _, err := mut.git("worktree", "remove", wtPath); err != nil {
 			return res, p, fmt.Errorf("git worktree remove: %w", err)
@@ -570,13 +570,13 @@ func (m *Manager) RestoreWorktree(repo, wtPath, branch, base string) error {
 	if err := os.MkdirAll(m.worktreeRoot, 0o700); err != nil {
 		return err
 	}
-	mut := newMutator(repo)
+	mut := m.mutator(repo)
 	if _, err := mut.git("worktree", "prune"); err != nil {
 		return fmt.Errorf("git worktree prune: %w", err)
 	}
 	ref := "refs/heads/" + branch
 	if _, err := mut.git("rev-parse", "--verify", "--quiet", ref); err == nil {
-		wts, err := listWorktrees(repo)
+		wts, err := m.listWorktrees(repo)
 		if err != nil {
 			return err
 		}
@@ -585,10 +585,10 @@ func (m *Manager) RestoreWorktree(repo, wtPath, branch, base string) error {
 				return fmt.Errorf("branch %s is checked out at %s", branch, w.path)
 			}
 		}
-		return addWorktree(repo, wtPath, wtPath, branch)
+		return m.addWorktree(repo, wtPath, wtPath, branch)
 	}
-	if base == "" || !ObjectExists(repo, base+"^{commit}") {
+	if base == "" || !m.ObjectExists(repo, base+"^{commit}") {
 		return fmt.Errorf("branch %s and the task's starting commit are both gone", branch)
 	}
-	return addWorktree(repo, wtPath, "-b", branch, wtPath, base)
+	return m.addWorktree(repo, wtPath, "-b", branch, wtPath, base)
 }

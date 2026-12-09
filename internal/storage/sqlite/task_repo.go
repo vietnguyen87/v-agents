@@ -8,7 +8,6 @@ import (
 	"gorm.io/gorm"
 
 	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/task"
 )
 
@@ -21,12 +20,12 @@ func NewTaskRepo(db *gorm.DB) *TaskRepo { return &TaskRepo{db: db} }
 var activeStatuses = []domain.TaskStatus{domain.StatusRunning, domain.StatusWaitingForInput, domain.StatusWaitingForApproval}
 
 func (r *TaskRepo) Insert(ctx context.Context, t domain.Task) error {
-	row := storage.Task(t)
+	row := taskRow(t)
 	return conn(ctx, r.db).Create(&row).Error
 }
 
 func (r *TaskRepo) Get(ctx context.Context, id string) (domain.Task, error) {
-	var row storage.Task
+	var row taskRow
 	err := conn(ctx, r.db).First(&row, "id = ?", id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return domain.Task{}, task.ErrNotFound
@@ -39,7 +38,7 @@ func (r *TaskRepo) ByIDs(ctx context.Context, ids []string) ([]domain.Task, erro
 }
 
 func (r *TaskRepo) List(ctx context.Context, f task.ListFilter) ([]domain.Task, error) {
-	q := conn(ctx, r.db).Model(&storage.Task{})
+	q := conn(ctx, r.db).Model(&taskRow{})
 	if !f.IncludeArchived {
 		q = q.Where("archived = ?", false)
 	}
@@ -61,7 +60,7 @@ func (r *TaskRepo) CountByStatus(ctx context.Context) (map[domain.TaskStatus]int
 		Status domain.TaskStatus
 		N      int64
 	}
-	err := conn(ctx, r.db).Model(&storage.Task{}).Select("status, COUNT(*) AS n").Where("archived = ?", false).
+	err := conn(ctx, r.db).Model(&taskRow{}).Select("status, COUNT(*) AS n").Where("archived = ?", false).
 		Group("status").Scan(&rows).Error
 	out := map[domain.TaskStatus]int64{}
 	for _, row := range rows {
@@ -72,20 +71,20 @@ func (r *TaskRepo) CountByStatus(ctx context.Context) (map[domain.TaskStatus]int
 
 func (r *TaskRepo) CountActive(ctx context.Context) (int64, error) {
 	var n int64
-	err := conn(ctx, r.db).Model(&storage.Task{}).Where("status IN ?", activeStatuses).Count(&n).Error
+	err := conn(ctx, r.db).Model(&taskRow{}).Where("status IN ?", activeStatuses).Count(&n).Error
 	return n, err
 }
 
 func (r *TaskRepo) CountInMainCheckout(ctx context.Context, repoPath, excludeID string) (int64, error) {
 	var n int64
-	err := conn(ctx, r.db).Model(&storage.Task{}).
+	err := conn(ctx, r.db).Model(&taskRow{}).
 		Where("id <> ? AND repo_path = ? AND worktree_path = '' AND status IN ?", excludeID, repoPath, activeStatuses).
 		Count(&n).Error
 	return n, err
 }
 
 func (r *TaskRepo) OldestQueued(ctx context.Context) (domain.Task, bool, error) {
-	var row storage.Task
+	var row taskRow
 	err := conn(ctx, r.db).Where("status = ?", domain.StatusQueued).Order("created_at ASC").First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return domain.Task{}, false, nil
@@ -122,10 +121,10 @@ func (r *TaskRepo) ApplyTransition(ctx context.Context, id string, tr domain.Tra
 		updates["provider_session_id"] = f.ProviderSessionID
 	}
 	db := conn(ctx, r.db)
-	if err := db.Model(&storage.Task{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+	if err := db.Model(&taskRow{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 		return domain.Task{}, err
 	}
-	var row storage.Task
+	var row taskRow
 	if err := db.First(&row, "id = ?", id).Error; err != nil {
 		return domain.Task{}, err
 	}
@@ -157,13 +156,13 @@ func (r *TaskRepo) SetProviderSessionID(ctx context.Context, id, providerSession
 }
 
 func (r *TaskRepo) update(ctx context.Context, id string, updates map[string]any) error {
-	return conn(ctx, r.db).Model(&storage.Task{}).Where("id = ?", id).Updates(updates).Error
+	return conn(ctx, r.db).Model(&taskRow{}).Where("id = ?", id).Updates(updates).Error
 }
 
 func (r *TaskRepo) find(q *gorm.DB) ([]domain.Task, error) {
-	var rows []storage.Task
+	var rows []taskRow
 	if err := q.Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return mapRows(rows, func(t storage.Task) domain.Task { return domain.Task(t) }), nil
+	return mapRows(rows, func(t taskRow) domain.Task { return domain.Task(t) }), nil
 }

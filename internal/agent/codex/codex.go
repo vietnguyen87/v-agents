@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"personal-ai-workspace/internal/agent"
+	"personal-ai-workspace/internal/agent/clibin"
 )
 
 type Provider struct {
@@ -44,7 +45,7 @@ func (p *Provider) Capabilities() agent.Capabilities {
 	}
 }
 
-func (p *Provider) Detect() (bool, string) { return agent.DetectBinary(p.Path) }
+func (p *Provider) Detect() (bool, string) { return clibin.Detect(p.Path) }
 
 // startupPrompts are Codex screens shown before any hook can run: hook trust ("Hooks need
 // review") and per-folder trust ("Trust this folder?"), matched case-insensitively.

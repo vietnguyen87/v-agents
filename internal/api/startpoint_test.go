@@ -16,6 +16,7 @@ import (
 
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/agent/mock"
+	"personal-ai-workspace/internal/gitexec"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/task"
@@ -41,7 +42,7 @@ func TestRepositoriesAndBranchFrom(t *testing.T) {
 		gitCmd(t, dir, "branch", "feat/x")
 	}
 	wtRoot, _ := filepath.EvalSymlinks(t.TempDir())
-	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{root, wtRoot}), wtRoot)
+	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{root, wtRoot}), gitexec.New(), wtRoot)
 	for _, name := range []string{"svc", "web"} {
 		if _, err := ws.AddRepository(context.Background(), name, filepath.Join(root, name)); err != nil {
 			t.Fatal(err)

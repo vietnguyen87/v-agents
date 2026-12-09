@@ -8,7 +8,6 @@ import (
 
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/storage"
 )
 
 // EventStore implements event.Store on the events table.
@@ -24,7 +23,7 @@ func (s *EventStore) NextSessionSeq(ctx context.Context, sessionID string) (int6
 }
 
 func (s *EventStore) Append(ctx context.Context, e *domain.Event) error {
-	row := storage.Event(*e)
+	row := eventRow(*e)
 	if err := conn(ctx, s.db).Create(&row).Error; err != nil {
 		return err
 	}
@@ -33,7 +32,7 @@ func (s *EventStore) Append(ctx context.Context, e *domain.Event) error {
 }
 
 func (s *EventStore) Query(ctx context.Context, q event.Query) ([]domain.Event, error) {
-	tx := conn(ctx, s.db).Model(&storage.Event{}).Where("seq > ?", q.SinceSeq)
+	tx := conn(ctx, s.db).Model(&eventRow{}).Where("seq > ?", q.SinceSeq)
 	if q.TaskID != "" {
 		tx = tx.Where("task_id = ?", q.TaskID)
 	}
@@ -43,11 +42,11 @@ func (s *EventStore) Query(ctx context.Context, q event.Query) ([]domain.Event, 
 	if len(q.Types) > 0 {
 		tx = tx.Where("type IN ?", q.Types)
 	}
-	var rows []storage.Event
+	var rows []eventRow
 	if err := tx.Order("seq ASC").Limit(q.Limit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return mapRows(rows, func(r storage.Event) domain.Event { return domain.Event(r) }), nil
+	return mapRows(rows, func(r eventRow) domain.Event { return domain.Event(r) }), nil
 }
 
 func (s *EventStore) LatestSeq(ctx context.Context) (int64, error) {
@@ -57,7 +56,7 @@ func (s *EventStore) LatestSeq(ctx context.Context) (int64, error) {
 }
 
 func (s *EventStore) DeleteBefore(ctx context.Context, cutoff time.Time) error {
-	return conn(ctx, s.db).Where("created_at < ?", cutoff).Delete(&storage.Event{}).Error
+	return conn(ctx, s.db).Where("created_at < ?", cutoff).Delete(&eventRow{}).Error
 }
 
 // mapRows converts stored rows to domain values.

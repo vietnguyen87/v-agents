@@ -11,7 +11,8 @@ import (
 // the domain types so the stored schema, the business rules and what the phone reads can
 // change independently. testdata/golden locks their shape.
 
-type taskDTO struct {
+// TaskDTO is the JSON shape of a task (also decoded by the self-test and e2e clients).
+type TaskDTO struct {
 	ID                string            `json:"id"`
 	Title             string            `json:"title"`
 	Description       string            `json:"description"`
@@ -42,8 +43,8 @@ type taskDTO struct {
 }
 
 // toTaskDTO leaves out the hook token hash.
-func toTaskDTO(t domain.Task) taskDTO {
-	return taskDTO{
+func toTaskDTO(t domain.Task) TaskDTO {
+	return TaskDTO{
 		ID: t.ID, Title: t.Title, Description: t.Description, RepositoryID: t.RepositoryID, RepoPath: t.RepoPath,
 		WorkingDir: t.WorkingDir, Branch: t.Branch, WorktreePath: t.WorktreePath, WorktreeRemovedAt: t.WorktreeRemovedAt,
 		BaseCommit: t.BaseCommit, BaseRef: t.BaseRef, Provider: t.Provider, Category: t.Category, Mode: t.Mode,
@@ -57,12 +58,12 @@ func toTaskDTO(t domain.Task) taskDTO {
 // taskResultDTO is a task after an archive or worktree removal, with what happened to
 // its worktree.
 type taskResultDTO struct {
-	taskDTO
+	TaskDTO
 	Worktree *task.WorktreeOutcome `json:"worktree,omitempty"`
 }
 
 func toTaskResultDTO(r task.TaskResult) taskResultDTO {
-	return taskResultDTO{taskDTO: toTaskDTO(r.Task), Worktree: r.Worktree}
+	return taskResultDTO{TaskDTO: toTaskDTO(r.Task), Worktree: r.Worktree}
 }
 
 type repositoryDTO struct {
@@ -154,7 +155,8 @@ func commandDataDTO(v any) any {
 	return v
 }
 
-type eventDTO struct {
+// EventDTO is the JSON shape of an event (also decoded by the self-test and e2e clients).
+type EventDTO struct {
 	Seq        int64     `json:"seq"`
 	ID         string    `json:"id"`
 	Type       string    `json:"type"`
@@ -168,14 +170,15 @@ type eventDTO struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
-func toEventDTO(e domain.Event) eventDTO {
-	return eventDTO{
+func toEventDTO(e domain.Event) EventDTO {
+	return EventDTO{
 		Seq: e.Seq, ID: e.ID, Type: e.Type, Source: e.Source, Severity: e.Severity, TaskID: e.TaskID,
 		SessionID: e.SessionID, SessionSeq: e.SessionSeq, Message: e.Message, Payload: e.Payload, CreatedAt: e.CreatedAt,
 	}
 }
 
-type notificationDTO struct {
+// NotificationDTO is the JSON shape of an Inbox entry (also decoded by the self-test and e2e clients).
+type NotificationDTO struct {
 	ID         string     `json:"id"`
 	EventSeq   int64      `json:"event_seq"`
 	EventID    string     `json:"event_id"`
@@ -192,15 +195,16 @@ type notificationDTO struct {
 	CreatedAt  time.Time  `json:"created_at"`
 }
 
-func toNotificationDTO(n domain.Notification) notificationDTO {
-	return notificationDTO{
+func toNotificationDTO(n domain.Notification) NotificationDTO {
+	return NotificationDTO{
 		ID: n.ID, EventSeq: n.EventSeq, EventID: n.EventID, Type: n.Type, Source: n.Source, Severity: n.Severity,
 		TaskID: n.TaskID, SessionID: n.SessionID, ApprovalID: n.ApprovalID, Message: n.Message, Detail: n.Detail,
 		Actions: n.Actions, ReadAt: n.ReadAt, CreatedAt: n.CreatedAt,
 	}
 }
 
-type approvalDTO struct {
+// ApprovalDTO is the JSON shape of an approval request (also decoded by the self-test and e2e clients).
+type ApprovalDTO struct {
 	ID           string                `json:"id"`
 	TaskID       string                `json:"task_id"`
 	SessionID    string                `json:"session_id"`
@@ -220,8 +224,8 @@ type approvalDTO struct {
 	InboxFit     bool                  `json:"inbox_fit"`
 }
 
-func toApprovalDTO(a domain.ApprovalRequest) approvalDTO {
-	return approvalDTO{
+func toApprovalDTO(a domain.ApprovalRequest) ApprovalDTO {
+	return ApprovalDTO{
 		ID: a.ID, TaskID: a.TaskID, SessionID: a.SessionID, Provider: a.Provider, Action: a.Action, Target: a.Target,
 		Reason: a.Reason, RiskLevel: a.RiskLevel, ToolInput: a.ToolInput, InputCut: a.InputCut, Status: a.Status,
 		DecisionNote: a.DecisionNote, DecidedAt: a.DecidedAt, CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt,
@@ -229,7 +233,8 @@ func toApprovalDTO(a domain.ApprovalRequest) approvalDTO {
 	}
 }
 
-type agentUsageDTO struct {
+// AgentUsageDTO is the JSON shape of one agent usage record (also decoded by the self-test and e2e clients).
+type AgentUsageDTO struct {
 	ID                  int64     `json:"id"`
 	TaskID              string    `json:"task_id"`
 	Provider            string    `json:"provider"`
@@ -244,8 +249,8 @@ type agentUsageDTO struct {
 	UpdatedAt           time.Time `json:"updated_at"`
 }
 
-func toAgentUsageDTO(u domain.AgentUsage) agentUsageDTO {
-	return agentUsageDTO{
+func toAgentUsageDTO(u domain.AgentUsage) AgentUsageDTO {
+	return AgentUsageDTO{
 		ID: u.ID, TaskID: u.TaskID, Provider: u.Provider, SessionID: u.SessionID, InputTokens: u.InputTokens,
 		OutputTokens: u.OutputTokens, CacheReadTokens: u.CacheReadTokens, CacheCreationTokens: u.CacheCreationTokens,
 		CostUSD: u.CostUSD, Source: u.Source, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,

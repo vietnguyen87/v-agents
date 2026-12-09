@@ -17,12 +17,11 @@ import (
 	"personal-ai-workspace/internal/config"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
 )
 
 // authRouter serves the real router with token auth, audit and the event stream.
-func authRouter(t *testing.T) (http.Handler, *security.TokenStore, func() []storage.AuditLog) {
+func authRouter(t *testing.T) (http.Handler, *security.TokenStore, func() []domain.AuditLog) {
 	t.Helper()
 	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
 	if err != nil {
@@ -38,11 +37,7 @@ func authRouter(t *testing.T) (http.Handler, *security.TokenStore, func() []stor
 	audit := security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log)
 	h := NewRouter(Deps{Config: cfg, Log: log, Tokens: tokens, Audit: audit, Bus: testBus(db, log),
 		WebFS: fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}})
-	rows := func() []storage.AuditLog {
-		var out []storage.AuditLog
-		db.Order("id").Find(&out)
-		return out
-	}
+	rows := func() []domain.AuditLog { return auditRows(t, db) }
 	return h, tokens, rows
 }
 

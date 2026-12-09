@@ -10,7 +10,6 @@ import (
 
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/workspace"
 )
 
 // Deps are the modules the built-in commands use.
@@ -215,12 +214,12 @@ func Doctor(ws Repositories, repo domain.Repository) DoctorReport {
 		rep.Checks = append(rep.Checks, DoctorCheck{"path", false, err.Error()})
 		return rep
 	}
-	if !workspace.IsGitRepo(path) {
+	if !ws.IsGitRepo(path) {
 		rep.Checks = append(rep.Checks, DoctorCheck{"git", false, "not a git repository"})
 		return rep
 	}
-	rep.Branch = workspace.CurrentBranch(path)
-	status, _ := workspace.Git(path, "status", "--porcelain")
+	rep.Branch = ws.CurrentBranch(path)
+	status, _ := ws.Git(path, "status", "--porcelain")
 	changed := 0
 	untracked := 0
 	for _, l := range strings.Split(strings.TrimSpace(status), "\n") {
@@ -233,7 +232,7 @@ func Doctor(ws Repositories, repo domain.Repository) DoctorReport {
 		}
 	}
 	rep.Checks = append(rep.Checks, DoctorCheck{"working tree", changed == 0, fmt.Sprintf("%d changed, %d untracked files", changed, untracked)})
-	if out, err := workspace.Git(path, "rev-list", "--left-right", "--count", "@{u}...HEAD"); err == nil {
+	if out, err := ws.Git(path, "rev-list", "--left-right", "--count", "@{u}...HEAD"); err == nil {
 		f := strings.Fields(out)
 		if len(f) == 2 {
 			rep.Checks = append(rep.Checks, DoctorCheck{"upstream", f[0] == "0", fmt.Sprintf("%s behind, %s ahead (as of last fetch)", f[0], f[1])})
@@ -241,16 +240,16 @@ func Doctor(ws Repositories, repo domain.Repository) DoctorReport {
 	} else {
 		rep.Checks = append(rep.Checks, DoctorCheck{"upstream", false, "no upstream branch configured"})
 	}
-	if out, err := workspace.Git(path, "log", "-1", "--format=%h %s (%cr)"); err == nil {
+	if out, err := ws.Git(path, "log", "-1", "--format=%h %s (%cr)"); err == nil {
 		rep.Checks = append(rep.Checks, DoctorCheck{"last commit", true, strings.TrimSpace(out)})
 	}
-	stash, _ := workspace.Git(path, "stash", "list")
+	stash, _ := ws.Git(path, "stash", "list")
 	n := 0
 	if s := strings.TrimSpace(stash); s != "" {
 		n = len(strings.Split(s, "\n"))
 	}
 	rep.Checks = append(rep.Checks, DoctorCheck{"stashes", n == 0, fmt.Sprintf("%d stash entries", n)})
-	wt, _ := workspace.Git(path, "worktree", "list", "--porcelain")
+	wt, _ := ws.Git(path, "worktree", "list", "--porcelain")
 	rep.Checks = append(rep.Checks, DoctorCheck{"worktrees", true, fmt.Sprintf("%d worktrees", strings.Count(wt, "worktree "))})
 	var ctx []string
 	for _, f := range []string{"CLAUDE.md", "AGENTS.md", "README.md"} {

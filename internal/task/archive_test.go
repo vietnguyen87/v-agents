@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,8 +35,7 @@ func finishedWorktreeTask(t *testing.T, m *Manager, id, repo string) domain.Task
 
 func branchExists(t *testing.T, repo, branch string) bool {
 	t.Helper()
-	_, err := workspace.Git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
-	return err == nil
+	return exec.Command("git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Run() == nil
 }
 
 func TestArchiveRemovesACleanWorktree(t *testing.T) {

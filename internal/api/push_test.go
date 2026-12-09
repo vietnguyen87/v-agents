@@ -21,7 +21,6 @@ import (
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/notification/webpush"
 	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
 )
 
@@ -36,7 +35,7 @@ func pushRouter(t *testing.T, enabled bool) (*gin.Engine, *gorm.DB, string) {
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for _, id := range []string{"tok-a", "tok-b"} {
-		db.Create(&storage.ClientToken{ID: id, Name: id, TokenHash: "h-" + id, CreatedAt: time.Now().UTC()})
+		seed(t, db, domain.ClientToken{ID: id, Name: id, TokenHash: "h-" + id, CreatedAt: time.Now().UTC()})
 	}
 	subs := testSubs(db)
 	d := Deps{Audit: security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), PushSubs: subs}
@@ -112,7 +111,7 @@ func TestPushDisabled(t *testing.T) {
 		t.Fatalf("delete while disabled: %d %v", code, out)
 	}
 	var n int64
-	db.Model(&storage.PushSubscription{}).Count(&n)
+	db.Table("push_subscriptions").Count(&n)
 	if n != 0 {
 		t.Fatalf("%d rows left after delete", n)
 	}
@@ -176,8 +175,7 @@ func TestPushRoutesOnlyTouchTheCallersOwnDevice(t *testing.T) {
 		t.Fatalf("owner delete: %v", out)
 	}
 
-	var logs []storage.AuditLog
-	db.Order("id").Find(&logs)
+	logs := auditRows(t, db)
 	var actions []string
 	for _, l := range logs {
 		actions = append(actions, l.Action)
@@ -202,7 +200,7 @@ func TestPushEndpointIsCanonicalAndOwnersCanAlwaysDelete(t *testing.T) {
 		t.Fatalf("variant subscribe: %d", code)
 	}
 	var n int64
-	db.Model(&storage.PushSubscription{}).Count(&n)
+	db.Table("push_subscriptions").Count(&n)
 	if n != 1 {
 		t.Fatalf("one device stored as %d rows", n)
 	}
