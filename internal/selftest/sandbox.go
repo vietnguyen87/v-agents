@@ -1,6 +1,7 @@
 // Package selftest runs the daemon in a throwaway sandbox (temporary data dir,
 // private tmux server, mock agent) and drives it through its public API exactly as
-// a client would. It backs `hostd --self-test` and `hostd --screenshot`.
+// a client would. It backs `hostd --self-test`, `hostd --screenshot` and
+// `hostd --sandbox-serve` (the browser suite's server).
 package selftest
 
 import (
@@ -224,7 +225,19 @@ func (s *Sandbox) Restart() error {
 func (s *Sandbox) Close() {
 	s.stop()
 	exec.Command("tmux", "-L", s.socket, "kill-server").Run()
+	// kill-server leaves the socket file behind (tmux 3.8), outside the sandbox dir.
+	os.Remove(tmuxSocketPath(s.socket))
 	os.RemoveAll(s.Dir)
+}
+
+// tmuxSocketPath is where `tmux -L name` puts its socket: $TMUX_TMPDIR (default /tmp),
+// then tmux-<uid>/name.
+func tmuxSocketPath(name string) string {
+	dir := os.Getenv("TMUX_TMPDIR")
+	if dir == "" {
+		dir = "/tmp"
+	}
+	return filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), name)
 }
 
 // KillTmuxSession removes one session behind the daemon's back (failure injection).
