@@ -34,7 +34,7 @@ func TestListNotificationsAttachesState(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	approvals := approval.NewManager(db, time.Minute)
+	approvals := testApprovals(db)
 	tasks := task.NewManager(db, testBus(db, log), nil, nil, nil, approvals,
 		usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
 	now := time.Now().UTC()
@@ -153,7 +153,7 @@ func TestInboxCarriesOpenQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	approvals := approval.NewManager(db, time.Minute)
+	approvals := testApprovals(db)
 	tasks := task.NewManager(db, testBus(db, log), nil, nil, nil, approvals,
 		usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
 	now := time.Now().UTC()

@@ -49,7 +49,7 @@ const (
 // approval item with no request) is open while it is its task's newest approval item and the
 // task waits for approval. A waiting-for-input item is open while it is its task's newest one
 // and the interactive task still waits for input. Other types are never open and get no outcome.
-func inboxItems(ns []domain.Notification, approvals map[string]storage.ApprovalRequest,
+func inboxItems(ns []domain.Notification, approvals map[string]domain.ApprovalRequest,
 	tasks map[string]storage.Task, latest map[string]notification.Latest) []inboxItem {
 	out := make([]inboxItem, len(ns))
 	for i, n := range ns {

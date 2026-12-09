@@ -2,36 +2,27 @@ package approval
 
 import (
 	"errors"
-	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/storage"
-	"personal-ai-workspace/internal/storage/sqlite"
+	"personal-ai-workspace/internal/domain"
 )
 
-func newManager(t *testing.T, timeout time.Duration) *Manager {
-	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return NewManager(db, timeout)
-}
-
 func TestDecisionIsDeliveredOnce(t *testing.T) {
-	m := newManager(t, time.Minute)
-	rec, wait, err := m.Create(Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "rm -rf build"}})
+	m, _, _ := newManager(time.Minute)
+	rec, wait, err := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "rm -rf build"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rec.RiskLevel != "high" || rec.Target != "rm -rf build" {
 		t.Fatalf("risk/target = %s/%s", rec.RiskLevel, rec.Target)
 	}
-	if _, err := m.Decide(Response{ID: rec.ID, TaskID: "other", Approve: true}); !errors.Is(err, ErrMismatch) {
+	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "other", Approve: true}); !errors.Is(err, ErrMismatch) {
 		t.Fatalf("mismatch: %v", err)
 	}
-	if _, err := m.Decide(Response{ID: rec.ID, TaskID: "t1", Approve: true}); err != nil {
+	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -42,32 +33,93 @@ func TestDecisionIsDeliveredOnce(t *testing.T) {
 	default:
 		t.Fatal("decision not delivered to waiter")
 	}
-	if _, err := m.Decide(Response{ID: rec.ID, TaskID: "t1", Approve: false}); !errors.Is(err, ErrDuplicate) {
+	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: false}); !errors.Is(err, ErrDuplicate) {
 		t.Fatalf("duplicate: %v", err)
 	}
-	if _, err := m.Decide(Response{ID: "nope", TaskID: "t1"}); !errors.Is(err, ErrNotFound) {
+	if _, err := m.Decide(ctx, Response{ID: "nope", TaskID: "t1"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown: %v", err)
 	}
 }
 
 func TestExpiredAndOrphanedRequestsAreRefused(t *testing.T) {
-	m := newManager(t, 50*time.Millisecond)
-	rec, _, _ := m.Create(Request{TaskID: "t1", Provider: "claude", Action: "Write", ToolInput: map[string]any{"file_path": "a.go"}})
-	time.Sleep(80 * time.Millisecond)
-	if _, err := m.Decide(Response{ID: rec.ID, TaskID: "t1", Approve: true}); !errors.Is(err, ErrExpired) {
+	m, repo, clock := newManager(time.Minute)
+	rec, wait, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Write", ToolInput: map[string]any{"file_path": "a.go"}})
+	if !rec.ExpiresAt.Equal(clock.now().Add(time.Minute)) {
+		t.Fatalf("expires at %v, want created + timeout", rec.ExpiresAt)
+	}
+	clock.advance(time.Minute) // at ExpiresAt the request is still open
+	if _, err := m.pending(ctx, rec.ID, "t1"); err != nil {
+		t.Fatalf("at the deadline: %v, want still pending", err)
+	}
+	clock.advance(time.Nanosecond)
+	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true}); !errors.Is(err, ErrExpired) {
 		t.Fatalf("expired: %v", err)
 	}
+	if got := repo.get(rec.ID); got.Status != domain.ApprovalExpired || got.DecidedAt == nil || !got.DecidedAt.Equal(clock.now()) {
+		t.Fatalf("expired request stored as %s at %v", got.Status, got.DecidedAt)
+	}
+	select {
+	case d := <-wait:
+		t.Fatalf("expired request signalled its hook: %+v", d)
+	default:
+	}
+	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: false}); !errors.Is(err, ErrExpired) {
+		t.Fatalf("decide after expiry: %v, want ErrExpired", err)
+	}
 
-	m2 := newManager(t, time.Minute)
-	rec2, _, _ := m2.Create(Request{TaskID: "t2", Provider: "claude", Action: "Bash"})
-	m2.ExpireAllPending("restart") // e.g. daemon restarted: nobody is waiting any more
-	if _, err := m2.Decide(Response{ID: rec2.ID, TaskID: "t2", Approve: true}); err == nil {
+	m2, repo2, _ := newManager(time.Minute)
+	rec2, _, _ := m2.Create(ctx, Request{TaskID: "t2", Provider: "claude", Action: "Bash"})
+	if n := m2.ExpireAllPending(ctx, "restart"); n != 1 { // e.g. daemon restarted: nobody is waiting any more
+		t.Fatalf("ExpireAllPending = %d, want 1", n)
+	}
+	if _, err := m2.Decide(ctx, Response{ID: rec2.ID, TaskID: "t2", Approve: true}); err == nil {
 		t.Fatal("decision accepted although no provider hook is waiting")
 	}
-	var after storage.ApprovalRequest
-	m2.db.First(&after, "id = ?", rec2.ID)
-	if after.Status == storage.ApprovalApproved {
+	if after := repo2.get(rec2.ID); after.Status == domain.ApprovalApproved {
 		t.Fatal("orphaned request recorded as approved")
+	}
+}
+
+// A request whose hook is gone (e.g. a waiter from before a restart, with the row still
+// pending) is refused and expired instead of reported as delivered.
+func TestDecisionWithoutWaiterExpires(t *testing.T) {
+	m, repo, _ := newManager(time.Minute)
+	rec, _, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
+	m.mu.Lock()
+	delete(m.waiters, rec.ID)
+	m.mu.Unlock()
+	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true}); !errors.Is(err, ErrNotWaiting) {
+		t.Fatalf("decide: %v, want ErrNotWaiting", err)
+	}
+	if got := repo.get(rec.ID); got.Status != domain.ApprovalExpired {
+		t.Fatalf("status = %s, want expired", got.Status)
+	}
+}
+
+// The status is stored before the hook is signalled: when the store fails or another
+// decision already changed the row, the hook hears nothing.
+func TestDeliverSignalsOnlyAfterTheStatusChanged(t *testing.T) {
+	m, repo, clock := newManager(time.Minute)
+	rec, wait, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
+
+	boom := errors.New("disk full")
+	repo.setErr = boom
+	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true}); !errors.Is(err, boom) {
+		t.Fatalf("store failure: %v", err)
+	}
+	repo.setErr = nil
+	// Another decision wins between the read and the conditional update.
+	read, _ := m.pending(ctx, rec.ID, "t1")
+	if ok, _ := repo.SetStatus(ctx, rec.ID, domain.ApprovalPending, domain.ApprovalRejected, "elsewhere", clock.now()); !ok {
+		t.Fatal("setup: could not decide the request")
+	}
+	if err := m.deliver(ctx, &read, domain.ApprovalApproved, "", Decision{Allow: true}); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("lost race: %v, want ErrDuplicate", err)
+	}
+	select {
+	case d := <-wait:
+		t.Fatalf("hook signalled without a stored status change: %+v", d)
+	default:
 	}
 }
 
@@ -137,7 +189,7 @@ func TestVisibleMarksHiddenCharacters(t *testing.T) {
 // The whole command is stored (up to 8000 bytes) and shown; the Inbox may offer quick
 // approve only when it fits one line of 120 characters with nothing hidden.
 func TestTargetKeptWholeAndInboxFit(t *testing.T) {
-	m := newManager(t, time.Minute)
+	m, _, _ := newManager(time.Minute)
 	hiddenTail := "gh api repos/x --verb" + strings.Repeat(" ", 500) + "; python3 -c 'import os'"
 	cases := []struct {
 		name, cmd string
@@ -151,28 +203,28 @@ func TestTargetKeptWholeAndInboxFit(t *testing.T) {
 		{"hidden tail", hiddenTail, false},
 	}
 	for _, c := range cases {
-		rec, _, err := m.Create(Request{TaskID: "t", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": c.cmd}})
+		rec, _, err := m.Create(ctx, Request{TaskID: "t", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": c.cmd}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if rec.Target != c.cmd || rec.InputCut || rec.InboxFit != c.fit {
 			t.Errorf("%s: target kept=%v cut=%v fit=%v", c.name, rec.Target == c.cmd, rec.InputCut, rec.InboxFit)
 		}
-		list, _ := m.List("", "t", 100)
+		list, _ := m.List(ctx, "", "t", 100)
 		if list[0].ID != rec.ID || list[0].InboxFit != c.fit || list[0].TargetShown != Visible(c.cmd) {
 			t.Errorf("%s: List does not carry the derived fields", c.name)
 		}
 	}
-	if d := Describe(storage.ApprovalRequest{Provider: "claude", Action: "Bash", Target: "ls\n\u202eid", RiskLevel: "high"}); d != "claude wants to run Bash: ls⏎⟨U+202E⟩id (risk high)" {
+	if d := Describe(domain.ApprovalRequest{Provider: "claude", Action: "Bash", Target: "ls\n\u202eid", RiskLevel: "high"}); d != "claude wants to run Bash: ls⏎⟨U+202E⟩id (risk high)" {
 		t.Errorf("Describe = %q", d)
 	}
 	// "&&" must not count sixfold (HTML escaping) towards the stored limit.
-	rec, _, _ := m.Create(Request{TaskID: "t", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": strings.Repeat("a && ", 1500)}})
+	rec, _, _ := m.Create(ctx, Request{TaskID: "t", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": strings.Repeat("a && ", 1500)}})
 	if rec.InputCut {
 		t.Error("a 7500-byte command with && was marked cut")
 	}
 	// A large Write: the phone shows the path, which is whole, so it stays approvable.
-	rec, _, _ = m.Create(Request{TaskID: "t", Provider: "claude", Action: "Write",
+	rec, _, _ = m.Create(ctx, Request{TaskID: "t", Provider: "claude", Action: "Write",
 		ToolInput: map[string]any{"file_path": "a.go", "content": strings.Repeat("x", 9000)}})
 	if rec.InputCut || rec.Target != "a.go" || !rec.InboxFit {
 		t.Errorf("large Write: cut=%v target=%q fit=%v", rec.InputCut, rec.Target, rec.InboxFit)
@@ -182,22 +234,267 @@ func TestTargetKeptWholeAndInboxFit(t *testing.T) {
 // A request whose input was stored cut can be rejected but not approved: the phone never
 // showed all of it.
 func TestCutInputCannotBeApproved(t *testing.T) {
-	m := newManager(t, time.Minute)
+	m, _, _ := newManager(time.Minute)
 	long := strings.Repeat("x", 9000)
-	rec, wait, err := m.Create(Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": long}})
+	rec, wait, err := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": long}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !rec.InputCut || rec.InboxFit || rec.RiskLevel != "high" || len(rec.Target) > maxStored+len("…") {
 		t.Fatalf("cut=%v fit=%v risk=%s len=%d", rec.InputCut, rec.InboxFit, rec.RiskLevel, len(rec.Target))
 	}
-	if _, err := m.Decide(Response{ID: rec.ID, TaskID: "t1", Approve: true}); !errors.Is(err, ErrNotReviewable) {
+	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true}); !errors.Is(err, ErrNotReviewable) {
 		t.Fatalf("approve cut input: %v, want ErrNotReviewable", err)
 	}
-	if _, err := m.Decide(Response{ID: rec.ID, TaskID: "t1", Approve: false}); err != nil {
+	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: false}); err != nil {
 		t.Fatalf("reject cut input: %v", err)
 	}
 	if d := <-wait; d.Allow {
 		t.Fatal("reject delivered as allow")
+	}
+}
+
+// Concurrent decisions on one request: exactly one succeeds and the hook hears exactly
+// one answer. The rest are refused as already decided or no longer waiting.
+func TestConcurrentDecisionsOneWins(t *testing.T) {
+	m, repo, _ := newManager(time.Minute)
+	rec, wait, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
+	const n = 16
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(approve bool) {
+			defer wg.Done()
+			_, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: approve})
+			errs <- err
+		}(i%2 == 0)
+	}
+	waitOrFail(t, &wg)
+	close(errs)
+	wins := 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			wins++
+		case errors.Is(err, ErrDuplicate), errors.Is(err, ErrNotWaiting):
+		default:
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("%d decisions succeeded, want 1", wins)
+	}
+	d := <-wait
+	select {
+	case extra := <-wait:
+		t.Fatalf("hook heard a second answer: %+v", extra)
+	default:
+	}
+	want := map[bool]domain.ApprovalStatus{true: domain.ApprovalApproved, false: domain.ApprovalRejected}[d.Allow]
+	if got := repo.get(rec.ID).Status; got != want {
+		t.Fatalf("stored %s but the hook heard allow=%v", got, d.Allow)
+	}
+}
+
+// A decision racing a task cancel and a terminal answer: exactly one call closes the
+// request, the hook hears at most one signal and only the one matching the stored status,
+// and nothing sends on a closed channel. When the cancel drops the waiter first, a racing
+// decision may expire the request and the hook hears nothing: it then ends on its own
+// timeout or when the cancelled task's session exits (behaviour kept from before).
+func TestDecisionRacingCancelAndTerminalAnswer(t *testing.T) {
+	for i := 0; i < 200; i++ {
+		m, repo, _ := newManager(time.Minute)
+		rec, wait, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() { defer wg.Done(); _, _ = m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true}) }()
+		go func() { defer wg.Done(); m.CancelForTask(ctx, "t1", "task cancelled") }()
+		go func() { defer wg.Done(); m.CloseAnswered(ctx, "t1", "Bash", "ls", "answered in the terminal") }()
+		waitOrFail(t, &wg)
+		status := repo.get(rec.ID).Status
+		var d Decision
+		signalled, open := false, false
+		select {
+		case d, open = <-wait:
+			signalled = true
+		default:
+		}
+		switch {
+		case status == domain.ApprovalPending:
+			t.Fatal("request left pending")
+		case !signalled:
+			// Only a request whose waiter was dropped by the cancel can end unsignalled.
+			if status != domain.ApprovalExpired && status != domain.ApprovalAnswered {
+				t.Fatalf("%s but the hook heard nothing", status)
+			}
+		case status == domain.ApprovalApproved && !(open && d.Allow),
+			status == domain.ApprovalCancelled && open,
+			status == domain.ApprovalAnswered && !(open && d.Settled),
+			status == domain.ApprovalExpired:
+			t.Fatalf("stored %s but the hook got %+v (open=%v)", status, d, open)
+		}
+		if open {
+			select {
+			case extra, ok := <-wait:
+				t.Fatalf("hook signalled twice: %+v (open=%v)", extra, ok)
+			default:
+			}
+		}
+	}
+}
+
+func TestCreateNeedsTaskAndAction(t *testing.T) {
+	m, _, _ := newManager(time.Minute)
+	for _, r := range []Request{{Action: "Bash"}, {TaskID: "t1"}} {
+		if _, _, err := m.Create(ctx, r); err == nil {
+			t.Errorf("Create(%+v) accepted an incomplete request", r)
+		}
+	}
+	if list, _ := m.List(ctx, "", "", 100); len(list) != 0 {
+		t.Fatalf("%d rows stored for refused requests", len(list))
+	}
+}
+
+// A failed insert returns the error with no waiter: no hook waits on a request never stored.
+func TestCreateInsertFailureRegistersNoWaiter(t *testing.T) {
+	m, repo, _ := newManager(time.Minute)
+	boom := errors.New("disk full")
+	repo.insertErr = boom
+	_, wait, err := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
+	if !errors.Is(err, boom) || wait != nil {
+		t.Fatalf("Create = waiter nil %v, err %v; want the insert error and no waiter", wait == nil, err)
+	}
+	m.mu.Lock()
+	n := len(m.waiters)
+	m.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d waiters registered for a request that was not stored", n)
+	}
+}
+
+// Only limits 1..500 are honoured; anything else lists 100 requests, newest first.
+func TestListLimitFallsBackToDefault(t *testing.T) {
+	m, _, clock := newManager(time.Minute)
+	for i := 0; i < 150; i++ {
+		clock.advance(time.Millisecond)
+		if _, _, err := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for limit, want := range map[int]int{0: 100, -3: 100, 501: 100, 50: 50, 500: 150} {
+		if got, _ := m.List(ctx, "", "", limit); len(got) != want {
+			t.Errorf("List(limit %d) = %d rows, want %d", limit, len(got), want)
+		}
+	}
+	list, _ := m.List(ctx, "", "", 2)
+	if len(list) != 2 || !list[0].CreatedAt.After(list[1].CreatedAt) {
+		t.Fatalf("List is not newest first: %+v", list)
+	}
+}
+
+func TestListReportsStoreError(t *testing.T) {
+	m, repo, _ := newManager(time.Minute)
+	boom := errors.New("db locked")
+	repo.listErr = boom
+	if _, err := m.List(ctx, "", "", 10); !errors.Is(err, boom) {
+		t.Fatalf("List err = %v, want the store error", err)
+	}
+}
+
+func TestByIDsDecoratesAndSkipsUnknown(t *testing.T) {
+	m, repo, _ := newManager(time.Minute)
+	a, _, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
+	b, _, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "pwd"}})
+	if _, err := m.Decide(ctx, Response{ID: b.ID, TaskID: "t1", Approve: false}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.ByIDs(ctx, []string{a.ID, b.ID, "missing"})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("ByIDs = %d rows, %v; want the two known requests", len(got), err)
+	}
+	if got[b.ID].Status != domain.ApprovalRejected {
+		t.Errorf("decided request of any status: status = %s", got[b.ID].Status)
+	}
+	if got[a.ID].TargetShown != "ls" || !got[a.ID].InboxFit {
+		t.Errorf("ByIDs did not decorate: shown=%q fit=%v", got[a.ID].TargetShown, got[a.ID].InboxFit)
+	}
+	if _, ok := got["missing"]; ok {
+		t.Error("unknown id present in the result")
+	}
+
+	// An empty list is answered without asking the store.
+	repo.byIDsErr = errors.New("store must not be asked")
+	if empty, err := m.ByIDs(ctx, nil); err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("ByIDs(nil) = %v, %v; want an empty map and no error", empty, err)
+	}
+	boom := errors.New("db locked")
+	repo.byIDsErr = boom
+	if _, err := m.ByIDs(ctx, []string{a.ID}); !errors.Is(err, boom) {
+		t.Fatalf("ByIDs err = %v, want the store error", err)
+	}
+}
+
+// A read failure counts as no open request, so the phone does not hold a task open on an error.
+func TestPendingForTaskFollowsDecisions(t *testing.T) {
+	m, repo, _ := newManager(time.Minute)
+	if m.PendingForTask(ctx, "t1") {
+		t.Fatal("task with no requests reported open")
+	}
+	rec, _, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
+	if !m.PendingForTask(ctx, "t1") || m.PendingForTask(ctx, "t2") {
+		t.Fatal("pending request not reported for its own task only")
+	}
+	repo.pendingErr = errors.New("db locked")
+	if m.PendingForTask(ctx, "t1") {
+		t.Fatal("a failed read reported an open request")
+	}
+	repo.pendingErr = nil
+	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true}); err != nil {
+		t.Fatal(err)
+	}
+	if m.PendingForTask(ctx, "t1") {
+		t.Fatal("decided request still reported open")
+	}
+}
+
+// A failed read of the request during a decision is refused as not found, and the request
+// is left pending.
+func TestDecideReadFailureReportsNotFound(t *testing.T) {
+	m, repo, _ := newManager(time.Minute)
+	rec, wait, _ := m.Create(ctx, Request{TaskID: "t1", Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "ls"}})
+	repo.getErr = errors.New("db locked")
+	if _, err := m.Decide(ctx, Response{ID: rec.ID, TaskID: "t1", Approve: true}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("decide on read failure: %v, want ErrNotFound", err)
+	}
+	select {
+	case d := <-wait:
+		t.Fatalf("hook signalled on a failed read: %+v", d)
+	default:
+	}
+	repo.getErr = nil
+	if got := repo.get(rec.ID); got.Status != domain.ApprovalPending {
+		t.Fatalf("status = %s, want pending", got.Status)
+	}
+}
+
+func TestDescribeCutsLongTargets(t *testing.T) {
+	long := strings.Repeat("a", inboxWidth+1)
+	got := Describe(domain.ApprovalRequest{Provider: "claude", Action: "Bash", Target: long, RiskLevel: "high"})
+	want := "claude wants to run Bash: " + strings.Repeat("a", inboxWidth) + "… (risk high)"
+	if got != want {
+		t.Fatalf("Describe = %q, want the first %d characters and an ellipsis", got, inboxWidth)
+	}
+}
+
+// waitOrFail waits for wg, failing the test instead of hanging when a send blocks.
+func waitOrFail(t *testing.T, wg *sync.WaitGroup) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("goroutines did not finish: a decision is blocked")
 	}
 }

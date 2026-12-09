@@ -35,7 +35,7 @@ func newHookManager(t *testing.T) (*Manager, *event.Bus, *notification.Inbox) {
 	bus := event.NewBus(sqlite.NewEventStore(db), sqlite.NewTxRunner(db), domain.SystemClock, log)
 	inbox := notification.NewInbox(sqlite.NewNotificationRepo(db), domain.SystemClock, log)
 	bus.AddProjector(inbox.Project)
-	m := NewManager(db, bus, nil, nil, nil, approval.NewManager(db, time.Minute), usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock),
+	m := NewManager(db, bus, nil, nil, nil, approval.NewManager(sqlite.NewApprovalRepo(db), domain.SystemClock, time.Minute), usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock),
 		security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), inbox, log, Options{})
 	return m, bus, inbox
 }
@@ -159,7 +159,7 @@ func TestStopWhileWaitingForApprovalWaitsForInput(t *testing.T) {
 	if s := approvalStatus(t, m, aid); s != storage.ApprovalPending {
 		t.Fatalf("approval status after Stop = %s, want %s", s, storage.ApprovalPending)
 	}
-	if _, err := m.approvals.Decide(approval.Response{ID: aid, TaskID: "c", Approve: true}); err != nil {
+	if _, err := m.approvals.Decide(context.Background(), approval.Response{ID: aid, TaskID: "c", Approve: true}); err != nil {
 		t.Fatal(err)
 	}
 	if r := result(t, out); r.err != nil || r.d.Decision != "allow" {

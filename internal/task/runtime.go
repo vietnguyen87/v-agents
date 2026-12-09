@@ -10,6 +10,7 @@ import (
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/agent/hookclient"
 	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
@@ -146,7 +147,7 @@ func (m *Manager) lostLocked(t *storage.Task, s *storage.AgentSession, why strin
 			TaskID: t.ID, SessionID: s.ID, Message: fmt.Sprintf("%s: terminal session %s disappeared", t.Title, s.TmuxSession)})
 	}
 	m.transitionLocked(t, storage.StatusFailed, reason, nil)
-	m.approvals.CancelForTask(t.ID, "agent session lost")
+	m.approvals.CancelForTask(context.Background(), t.ID, "agent session lost")
 	m.bus.Publish(context.Background(), event.Draft{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
 		SessionID: t.SessionID, Message: fmt.Sprintf("%s failed: %s", t.Title, reason)})
 }
@@ -166,7 +167,7 @@ func (m *Manager) finishLocked(t *storage.Task, s *storage.AgentSession, code in
 			}
 		}
 	}
-	m.approvals.CancelForTask(t.ID, "agent exited")
+	m.approvals.CancelForTask(context.Background(), t.ID, "agent exited")
 	if code == 0 {
 		m.transitionLocked(t, storage.StatusCompleted, "agent exited normally", extra)
 		m.bus.Publish(context.Background(), event.Draft{Type: event.AgentCompleted, Source: t.Provider, TaskID: t.ID, SessionID: s.ID,
@@ -229,7 +230,7 @@ type RecoveryReport struct {
 // Nothing is re-run automatically.
 func (m *Manager) Recover() RecoveryReport {
 	rep := RecoveryReport{}
-	rep.ExpiredApprovals = m.approvals.ExpireAllPending("daemon restarted; the provider hook is no longer waiting")
+	rep.ExpiredApprovals = m.approvals.ExpireAllPending(context.Background(), "daemon restarted; the provider hook is no longer waiting")
 	tasks, _ := m.List(ListFilter{ActiveOnly: true, IncludeArchived: true, Limit: 500})
 	for _, t := range tasks {
 		if t.Status == storage.StatusQueued {
@@ -290,7 +291,7 @@ func (m *Manager) HandleHook(ctx context.Context, provider, hookEvent, taskID, t
 	case "PostToolUseFailure":
 		m.closeAnsweredInTerminal(t, p)
 		if interrupt, _ := p["is_interrupt"].(bool); interrupt && t.Provider == "claude" && t.Mode == agent.ModeInteractive &&
-			!m.approvals.PendingForTask(t.ID) {
+			!m.approvals.PendingForTask(context.Background(), t.ID) {
 			// Interrupted in the terminal: Claude waits at its prompt, as after hookGone.
 			m.setStatusIf(t.ID, storage.StatusWaitingForInput, "tool interrupted in the terminal", storage.StatusRunning, storage.StatusWaitingForApproval)
 		} else {
@@ -374,7 +375,7 @@ func (m *Manager) onNotification(t storage.Task, p map[string]any) {
 	kind := agent.Str(p, "notification_type")
 	permission := kind == "permission_prompt" || (kind == "" && strings.Contains(strings.ToLower(msg), "permission"))
 	if permission {
-		if m.approvals.PendingForTask(t.ID) {
+		if m.approvals.PendingForTask(context.Background(), t.ID) {
 			return // already announced with approve/reject actions
 		}
 		if m.setStatusIf(t.ID, storage.StatusWaitingForApproval, "provider prompt shown in terminal", storage.StatusRunning, storage.StatusWaitingForInput) {
@@ -396,12 +397,12 @@ func (m *Manager) closeAnsweredInTerminal(t storage.Task, p map[string]any) {
 	if tool == "" {
 		return
 	}
-	for _, rec := range m.approvals.CloseAnswered(t.ID, tool, approval.TargetFor(tool, agent.Obj(p, "tool_input")), "answered in the terminal") {
+	for _, rec := range m.approvals.CloseAnswered(context.Background(), t.ID, tool, approval.TargetFor(tool, agent.Obj(p, "tool_input")), "answered in the terminal") {
 		m.announceAnsweredInTerminal(t, rec)
 	}
 }
 
-func (m *Manager) announceAnsweredInTerminal(t storage.Task, rec storage.ApprovalRequest) {
+func (m *Manager) announceAnsweredInTerminal(t storage.Task, rec domain.ApprovalRequest) {
 	m.audit.Record(context.Background(), "user", "approval.answered_in_terminal", rec.ID, approval.Describe(rec))
 	m.bus.Publish(context.Background(), event.Draft{Type: event.ApprovalDecided, Source: "permission-manager", TaskID: t.ID, SessionID: t.SessionID,
 		Message: fmt.Sprintf("%s: %s answered in the terminal", t.Title, rec.Action),
@@ -411,7 +412,7 @@ func (m *Manager) announceAnsweredInTerminal(t storage.Task, rec storage.Approva
 func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string]any) (hookclient.Decision, error) {
 	tool := nonEmpty(agent.Str(p, "tool_name"), "tool")
 	input := agent.Obj(p, "tool_input")
-	rec, wait, err := m.approvals.Create(approval.Request{TaskID: t.ID, SessionID: t.SessionID, Provider: t.Provider,
+	rec, wait, err := m.approvals.Create(context.Background(), approval.Request{TaskID: t.ID, SessionID: t.SessionID, Provider: t.Provider,
 		Action: tool, ToolInput: input, Reason: agent.Str(input, "description")})
 	if err != nil {
 		return hookclient.Decision{}, err
@@ -462,7 +463,7 @@ func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string
 		m.hookGone(t, rec)
 		return hookclient.Decision{ApprovalID: rec.ID}, ctx.Err()
 	case <-timer.C:
-		if m.approvals.Expire(rec.ID, "no answer before timeout") {
+		if m.approvals.Expire(context.Background(), rec.ID, "no answer before timeout") {
 			m.audit.Record(context.Background(), "permission-manager", "approval.expired", rec.ID, approval.Describe(rec))
 			m.bus.Publish(context.Background(), event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
 				SessionID: t.SessionID, Message: t.Title + ": no answer in time — the provider's own prompt is now shown in the terminal",
@@ -475,11 +476,11 @@ func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string
 // hookGone handles a permission hook that went away while waiting: the agent killed it after
 // the user answered No or interrupted in the terminal. Claude then waits at its prompt
 // (verified with Claude Code only, so other providers keep their status).
-func (m *Manager) hookGone(t storage.Task, rec storage.ApprovalRequest) {
-	if m.approvals.AnsweredElsewhere(rec.ID, "the agent stopped waiting (answered in the terminal)") {
+func (m *Manager) hookGone(t storage.Task, rec domain.ApprovalRequest) {
+	if m.approvals.AnsweredElsewhere(context.Background(), rec.ID, "the agent stopped waiting (answered in the terminal)") {
 		m.announceAnsweredInTerminal(t, rec)
 	}
-	if t.Provider == "claude" && t.Mode == agent.ModeInteractive && !m.approvals.PendingForTask(t.ID) {
+	if t.Provider == "claude" && t.Mode == agent.ModeInteractive && !m.approvals.PendingForTask(context.Background(), t.ID) {
 		m.setStatusIf(t.ID, storage.StatusWaitingForInput, "prompt answered or interrupted in the terminal", storage.StatusWaitingForApproval)
 	}
 }

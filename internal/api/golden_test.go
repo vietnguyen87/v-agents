@@ -80,7 +80,7 @@ func newGoldenServer(t *testing.T) goldenServer {
 
 	bus := testBus(db, log)
 	inbox := testInbox(db, log)
-	approvals := approval.NewManager(db, time.Minute)
+	approvals := testApprovals(db)
 	use := usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock)
 	audit := security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log)
 	tokens := security.NewTokenStore(sqlite.NewTokenRepo(db), domain.SystemClock, 5, time.Minute)
@@ -266,7 +266,7 @@ func TestGoldenResponses(t *testing.T) {
 			}},
 		{name: "approve", method: post, body: `{"task_id":"task-wait","note":"looks safe"}`,
 			setup: func(t *testing.T, s goldenServer) string {
-				rec, _, err := s.approvals.Create(approval.Request{TaskID: "task-wait", SessionID: "sess-wait",
+				rec, _, err := s.approvals.Create(context.Background(), approval.Request{TaskID: "task-wait", SessionID: "sess-wait",
 					Provider: "claude", Action: "Bash", ToolInput: map[string]any{"command": "go vet ./..."}})
 				if err != nil {
 					t.Fatal(err)
@@ -276,7 +276,7 @@ func TestGoldenResponses(t *testing.T) {
 			volatile: []string{"body.id:string", "body.created_at:time", "body.expires_at:time", "body.decided_at:time"}},
 		{name: "answer", method: post, body: `{"task_id":"task-wait","answers":{"Which test first?":"login"}}`,
 			setup: func(t *testing.T, s goldenServer) string {
-				rec, _, err := s.approvals.Create(approval.Request{TaskID: "task-wait", SessionID: "sess-wait",
+				rec, _, err := s.approvals.Create(context.Background(), approval.Request{TaskID: "task-wait", SessionID: "sess-wait",
 					Provider: "claude", Action: approval.AskUserQuestion, ToolInput: map[string]any{"questions": []any{
 						map[string]any{"question": "Which test first?", "options": []any{
 							map[string]any{"label": "login"}, map[string]any{"label": "signup"}}}}}})

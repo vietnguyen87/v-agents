@@ -11,13 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/agent/mock"
-	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage/sqlite"
@@ -53,7 +51,7 @@ func TestRepositoriesAndBranchFrom(t *testing.T) {
 	}
 	reg := agent.NewRegistry()
 	reg.Register(&mock.Provider{HostdPath: os.Args[0]})
-	tasks := task.NewManager(db, testBus(db, log), reg, nil, ws, approval.NewManager(db, time.Minute),
+	tasks := task.NewManager(db, testBus(db, log), reg, nil, ws, testApprovals(db),
 		usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{
 			DefaultBaseRef: "origin/master", DefaultIsolation: "worktree", RepoIsolation: map[string]string{"web": "auto"}})
 

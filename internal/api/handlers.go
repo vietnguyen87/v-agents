@@ -46,15 +46,15 @@ func (s *Server) hostStatus(c *gin.Context) {
 		"tmux":  gin.H{"available": tmuxOK, "version": tmuxVer, "socket": s.d.Tmux.SocketName()},
 		"tasks": s.d.Tasks.Counts(), "running_tasks": snap.RunningTasks, "active_sessions": snap.ActiveSessions,
 		"max_concurrent_tasks": s.d.Tasks.MaxConcurrent(), "unread_notifications": s.d.Inbox.UnreadCount(c.Request.Context()),
-		"pending_approvals": countPending(s.d.Approvals), "latest_event_seq": s.d.Bus.LatestSeq(c.Request.Context()),
+		"pending_approvals": countPending(c.Request.Context(), s.d.Approvals), "latest_event_seq": s.d.Bus.LatestSeq(c.Request.Context()),
 		"connected_clients": s.d.Bus.SubscriberCount(),
 		"keep_awake": gin.H{"enabled": s.d.Config.Power.KeepAwake && power.Supported(),
 			"active": s.d.Power != nil && s.d.Power.Active()},
 	})
 }
 
-func countPending(a *approval.Manager) int {
-	l, _ := a.List("pending", "", 500)
+func countPending(ctx context.Context, a *approval.Manager) int {
+	l, _ := a.List(ctx, "pending", "", 500)
 	return len(l)
 }
 
@@ -208,10 +208,10 @@ func (s *Server) getTask(c *gin.Context) {
 		return
 	}
 	notes, _ := s.d.Inbox.List(c.Request.Context(), notification.Filter{TaskID: t.ID, Limit: 50})
-	approvals, _ := s.d.Approvals.List("", t.ID, 50)
+	approvals, _ := s.d.Approvals.List(c.Request.Context(), "", t.ID, 50)
 	use, _ := s.d.Usage.ForTask(c.Request.Context(), t.ID)
 	events, _ := s.d.Bus.List(c.Request.Context(), event.Query{TaskID: t.ID, Limit: 200})
-	resp := gin.H{"task": taskRowDTO(t), "notifications": mapAll(notes, toNotificationDTO), "approvals": approvalRowsDTO(approvals),
+	resp := gin.H{"task": taskRowDTO(t), "notifications": mapAll(notes, toNotificationDTO), "approvals": mapAll(approvals, toApprovalDTO),
 		"usage": mapAll(use, toAgentUsageDTO), "events": mapAll(events, toEventDTO)}
 	if t.SessionID != "" {
 		if live, err := s.d.Tasks.LiveSession(t.SessionID); err == nil {
@@ -485,7 +485,7 @@ func (s *Server) inboxState(ctx context.Context, ns []domain.Notification) ([]in
 			taskIDs = append(taskIDs, n.TaskID)
 		}
 	}
-	approvals, err := s.d.Approvals.ByIDs(approvalIDs)
+	approvals, err := s.d.Approvals.ByIDs(ctx, approvalIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -514,12 +514,12 @@ func (s *Server) readAll(c *gin.Context) {
 }
 
 func (s *Server) listApprovals(c *gin.Context) {
-	as, err := s.d.Approvals.List(c.Query("status"), c.Query("task_id"), 100)
+	as, err := s.d.Approvals.List(c.Request.Context(), c.Query("status"), c.Query("task_id"), 100)
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"approvals": approvalRowsDTO(as)})
+	c.JSON(http.StatusOK, gin.H{"approvals": mapAll(as, toApprovalDTO)})
 }
 
 func (s *Server) decide(c *gin.Context, approve bool) {
@@ -531,7 +531,7 @@ func (s *Server) decide(c *gin.Context, approve bool) {
 		fail(c, err)
 		return
 	}
-	rec, err := s.d.Approvals.Decide(approval.Response{ID: c.Param("id"), TaskID: req.TaskID, Approve: approve, Note: req.Note})
+	rec, err := s.d.Approvals.Decide(writeCtx(c), approval.Response{ID: c.Param("id"), TaskID: req.TaskID, Approve: approve, Note: req.Note})
 	verdict := map[bool]string{true: "approve", false: "reject"}[approve]
 	if err != nil {
 		s.d.Audit.Record(c.Request.Context(), actor(c), "approval."+verdict+".refused", c.Param("id"), err.Error())
@@ -539,7 +539,7 @@ func (s *Server) decide(c *gin.Context, approve bool) {
 		return
 	}
 	s.d.Audit.Record(c.Request.Context(), actor(c), "approval."+verdict, rec.ID, approval.Describe(rec))
-	c.JSON(http.StatusOK, approvalRowDTO(rec))
+	c.JSON(http.StatusOK, toApprovalDTO(rec))
 }
 
 // answer delivers the user's answers to an agent question (Claude's AskUserQuestion),
@@ -553,14 +553,14 @@ func (s *Server) answer(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	rec, err := s.d.Approvals.Answer(c.Param("id"), req.TaskID, req.Answers)
+	rec, err := s.d.Approvals.Answer(writeCtx(c), c.Param("id"), req.TaskID, req.Answers)
 	if err != nil {
 		s.d.Audit.Record(c.Request.Context(), actor(c), "approval.answer.refused", c.Param("id"), err.Error())
 		fail(c, err)
 		return
 	}
 	s.d.Audit.Record(c.Request.Context(), actor(c), "approval.answer", rec.ID, approval.Describe(rec))
-	c.JSON(http.StatusOK, approvalRowDTO(rec))
+	c.JSON(http.StatusOK, toApprovalDTO(rec))
 }
 
 func (s *Server) approve(c *gin.Context) { s.decide(c, true) }

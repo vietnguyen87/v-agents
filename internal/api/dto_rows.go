@@ -26,9 +26,3 @@ func sessionStatusRowDTO(s task.SessionStatus) sessionStatusDTO {
 	return sessionStatusDTO{agentSessionDTO: toAgentSessionDTO(domain.AgentSession(s.AgentSession)),
 		Alive: s.Alive, Exists: s.Exists, Attached: s.Attached, AttachCommand: s.AttachCommand}
 }
-
-func approvalRowDTO(a storage.ApprovalRequest) approvalDTO {
-	return toApprovalDTO(domain.ApprovalRequest(a))
-}
-
-func approvalRowsDTO(as []storage.ApprovalRequest) []approvalDTO { return mapAll(as, approvalRowDTO) }

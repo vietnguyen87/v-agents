@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -9,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -27,7 +27,7 @@ func TestApprovalAPIRefusesCutInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approvals := approval.NewManager(db, time.Minute)
+	approvals := testApprovals(db)
 	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
 	r := gin.New()
 	r.GET("/approvals", s.listApprovals)
@@ -39,7 +39,7 @@ func TestApprovalAPIRefusesCutInput(t *testing.T) {
 		return w.Code, w.Body.String()
 	}
 
-	rec, _, _ := approvals.Create(approval.Request{TaskID: "t1", Provider: "claude", Action: "Bash",
+	rec, _, _ := approvals.Create(context.Background(), approval.Request{TaskID: "t1", Provider: "claude", Action: "Bash",
 		ToolInput: map[string]any{"command": strings.Repeat("x", 9000)}})
 	code, body := call(http.MethodGet, "/approvals", "")
 	var list struct {
@@ -66,7 +66,7 @@ func TestApprovalAPIAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approvals := approval.NewManager(db, time.Minute)
+	approvals := testApprovals(db)
 	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
 	r := gin.New()
 	r.POST("/approvals/:id/approve", s.approve)
@@ -76,7 +76,7 @@ func TestApprovalAPIAnswer(t *testing.T) {
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
 		return w.Code, w.Body.String()
 	}
-	rec, wait, _ := approvals.Create(approval.Request{TaskID: "t1", Provider: "claude", Action: approval.AskUserQuestion,
+	rec, wait, _ := approvals.Create(context.Background(), approval.Request{TaskID: "t1", Provider: "claude", Action: approval.AskUserQuestion,
 		ToolInput: map[string]any{"questions": []any{map[string]any{"question": "Which?", "options": []any{map[string]any{"label": "A"}}}}}})
 	if code, body := call("/approvals/"+rec.ID+"/approve", `{"task_id":"t1"}`); code != http.StatusConflict ||
 		!strings.Contains(body, "choose an answer") {

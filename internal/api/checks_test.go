@@ -13,7 +13,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
@@ -29,7 +28,7 @@ func TestTaskChecksEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	tasks := task.NewManager(db, testBus(db, log), agent.NewRegistry(), nil, nil, approval.NewManager(db, time.Minute),
+	tasks := task.NewManager(db, testBus(db, log), agent.NewRegistry(), nil, nil, testApprovals(db),
 		usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
 	now := time.Now().UTC()
 	db.Create(&storage.Task{ID: "t1", Title: "t1", Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,

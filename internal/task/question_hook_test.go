@@ -29,7 +29,7 @@ func permission(t *testing.T, ctx context.Context, m *Manager, id string, payloa
 	}()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if list, _ := m.approvals.List(string(storage.ApprovalPending), id, 5); len(list) == 1 {
+		if list, _ := m.approvals.List(context.Background(), string(storage.ApprovalPending), id, 5); len(list) == 1 {
 			return list[0].ID, out
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -67,7 +67,7 @@ func TestQuestionAnswerReturnsUpdatedInput(t *testing.T) {
 	m, _, _ := newHookManager(t)
 	addHookTask(t, m, "q", storage.StatusRunning)
 	aid, out := permission(t, context.Background(), m, "q", askPayload())
-	if _, err := m.approvals.Answer(aid, "q", map[string]string{"Which database?": "Postgres"}); err != nil {
+	if _, err := m.approvals.Answer(context.Background(), aid, "q", map[string]string{"Which database?": "Postgres"}); err != nil {
 		t.Fatal(err)
 	}
 	r := result(t, out)
@@ -103,7 +103,7 @@ func TestPostToolUseClosesApprovalAnsweredInTerminal(t *testing.T) {
 	if s := approvalStatus(t, m, aid); s != storage.ApprovalAnswered {
 		t.Fatalf("approval status = %s", s)
 	}
-	if _, err := m.approvals.Decide(approval.Response{ID: aid, TaskID: "b", Approve: true}); err == nil {
+	if _, err := m.approvals.Decide(context.Background(), approval.Response{ID: aid, TaskID: "b", Approve: true}); err == nil {
 		t.Fatal("a phone approve after the terminal answer must be refused")
 	}
 }

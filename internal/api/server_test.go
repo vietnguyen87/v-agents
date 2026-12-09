@@ -7,11 +7,13 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
 	"personal-ai-workspace/apps/mobile"
+	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
@@ -80,6 +82,11 @@ func TestServiceWorkerIsServedFromTheRoot(t *testing.T) {
 // testBus wires an event bus on db the way app does, without projectors.
 func testBus(db *gorm.DB, log *slog.Logger) *event.Bus {
 	return event.NewBus(sqlite.NewEventStore(db), sqlite.NewTxRunner(db), domain.SystemClock, log)
+}
+
+// testApprovals wires an approval Manager on db the way app does, with a one-minute timeout.
+func testApprovals(db *gorm.DB) *approval.Manager {
+	return approval.NewManager(sqlite.NewApprovalRepo(db), domain.SystemClock, time.Minute)
 }
 
 // testInbox wires an Inbox on db the way app does.

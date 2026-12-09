@@ -80,7 +80,7 @@ func TestDTOJSONMatchesRows(t *testing.T) {
 		},
 		"approval": func() (any, any) {
 			r := filled[storage.ApprovalRequest]()
-			return r, approvalRowDTO(r)
+			return r, toApprovalDTO(domain.ApprovalRequest(r))
 		},
 		"usage": func() (any, any) {
 			r := filled[storage.AgentUsage]()

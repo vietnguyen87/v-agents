@@ -16,7 +16,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
@@ -52,7 +51,7 @@ func TestWorktreeEndpoints(t *testing.T) {
 	gitCmd(t, repo, "config", "core.excludesFile", excl)
 	wtRoot, _ := filepath.EvalSymlinks(t.TempDir())
 	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{repo, wtRoot}), wtRoot)
-	tasks := task.NewManager(db, testBus(db, log), agent.NewRegistry(), nil, ws, approval.NewManager(db, time.Minute),
+	tasks := task.NewManager(db, testBus(db, log), agent.NewRegistry(), nil, ws, testApprovals(db),
 		usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
 	now := time.Now().UTC()
 	add := func(id string, worktree bool) string {

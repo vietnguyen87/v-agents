@@ -595,7 +595,7 @@ func (m *Manager) end(id, actor string, to storage.TaskStatus, reason, action st
 	}
 	m.mu.Unlock()
 	m.audit.Record(context.Background(), actor, action, t.ID, "")
-	m.approvals.CancelForTask(t.ID, reason)
+	m.approvals.CancelForTask(context.Background(), t.ID, reason)
 	if wasActive {
 		if s, err := m.Session(t.SessionID); err == nil {
 			_ = m.tmux.SendKeys(s.TmuxSession, "C-c")
