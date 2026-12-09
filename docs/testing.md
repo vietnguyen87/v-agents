@@ -10,6 +10,8 @@ uploads the Playwright report and traces when it fails. Plain `GOTOOLCHAIN=local
 still runs every Go suite.
 | Suite | Covers |
 |---|---|
+| `internal/archtest` | dependency rule: no core package imports `gorm`, `database/sql`, `gin`, `gorilla/websocket`, `os/exec`, `net/http`, `gopsutil` or an adapter package; `internal/domain` imports only the standard library; the allowlist is empty and a stale entry fails |
+| `internal/domain` | task status transition table; start point validation (`ref_test.go`: empty, too long, leading `-`, spaces and control characters refused) |
 | `internal/config` | `AllowedHosts`; localhost default, refusal of 0.0.0.0/public binds, TLS requirement; `web_push` needs a subject (or `app_url`), https or mailto only |
 | `internal/security` | token hash-only storage, rotate/revoke, lockout never refuses a valid token and audits only the first failure and the lockout, failure window restarts, redaction, path guard incl. symlink escape |
 | `internal/approval` | delivery once, mismatch/duplicate/expired/orphaned refusals, risk levels incl. unreadable commands (lines, length, hidden characters, space runs), hidden-character markers, target kept whole and `inbox_fit`, cut input cannot be approved but can be rejected |
@@ -17,15 +19,16 @@ still runs every Go suite.
 | `internal/event` | global/per-session ordering, replay after cursor, lagged subscribers |
 | `internal/notification` | Web Push (no network, fake push services): RFC 8291 test vector and size limits; VAPID JWT verifies and is reused for an hour; fan-out where one stuck device does not delay the others (15 s deadline); result classes (404/410/`VapidPkHashMismatch` delete, 429/5xx/network retry, `Retry-After`, other 4xx kept as last error); no redirects, endpoint never in an error; endpoint allowlist; Teams only when no phone accepted the alert; excerpt only when enabled and cut to fit; subscription store: prune of revoked tokens and other keys, 10-per-token cap, endpoint takeover, test sends once, VAPID key created once |
 | `internal/check` | built-in command list; `pass`/`fail` only for a clean last statement (no pipe, background, loop or condition; `cd` and env assignments only before it); env values never kept; secret-named arguments masked; 200-character cap |
-| `internal/storage/sqlite` | idempotent migrations, WAL, backup/restore; migration `0005` upgrades an existing database and cascades on token delete |
+| `internal/storage/sqlite` | idempotent migrations, WAL, backup/restore; migration `0005` upgrades an existing database and cascades on token delete; repository round trips; one client ack cursor per client (`ack_repo_test.go`) |
+| `internal/gitexec` | output cap (given limit cuts and reports, default cap fails), exit status carried by the error, timeout stops git, derived runners never change their parent, mutating runner sets `core.hooksPath` and the longer timeout, configured filter drivers blanked |
 | `internal/agent` | Bash hook payloads (`bashrun_test.go`): `PostToolUse` exit 0, `PostToolUseFailure` `Exit code N` and interrupts; denied, blocked, timed-out and background calls not recorded |
 | `internal/agent/claude` | hook registration (incl. `PostToolUseFailure`), permission mode untouched, resume/headless argv, usage parsing, hook output format |
 | `internal/agent/codex` | per-event `-c hooks.<Event>` overrides and TOML quoting, launch argv order (golden argv); rollout read: `CommandExecution` runs, offsets, oversized lines, unsafe paths refused |
 | `internal/session` | resize with/without attached clients, raw-log cleaning (all escape forms, cursor-positioned text), captured screen survives cleaning |
 | `internal/task` | lifecycle transition table; diff base resolution (recorded base, branch-start and HEAD fallbacks, missing base); launch copies `.worktreeinclude` files and keeps the worktree on failure; copy warnings are capped and redacted; start point (`startpoint_test.go`): fresh default fetch, fetch failure → local ref with `base_fetch`, missing default → HEAD with `base_ref_missing`, chosen ref used, isolation defaults, `branch_from` requires worktree; check recording (`checks_test.go`): Claude and Codex runs, `PostToolUseFailure` status, recording rules, newest per check with `stale` |
-| `internal/api` | Host allow-list (421 on every kind of route and the WebSocket upgrade); valid token works after the lockout (HTTP and WebSocket), bounded audit rows; approve of a cut request → 409, list fields; archive body and 409 with preview; worktree preview and removal endpoints; push routes: body validation (allowlist, P-256 point, 16-byte auth, `key_changed`), `push_disabled`, status/delete/test only for the caller's own rows, endpoint canonicalised; `/sw.js` served from the root with `no-cache`; repositories report `isolation` and the defaults, `branch_from` validation (`startpoint_test.go`); `GET /tasks/{id}/checks` (`checks_test.go`) |
+| `internal/api` | Host allow-list (421 on every kind of route and the WebSocket upgrade); valid token works after the lockout (HTTP and WebSocket), bounded audit rows; approve of a cut request → 409, list fields; archive body and 409 with preview; worktree preview and removal endpoints; push routes: body validation (allowlist, P-256 point, 16-byte auth, `key_changed`), `push_disabled`, status/delete/test only for the caller's own rows, endpoint canonicalised; `/sw.js` served from the root with `no-cache`; repositories report `isolation` and the defaults, `branch_from` validation (`startpoint_test.go`); `GET /tasks/{id}/checks` (`checks_test.go`); `/host/ssh` with a fake `HostInfo` (`host_ssh_test.go`). Rows are seeded through the SQLite repositories (`seed_test.go`) |
 | `internal/app` | enabling Web Push alone builds the sender and the alert loop; the VAPID key survives a restart |
-| `internal/workspace` | task diff on temp repos: commits, uncommitted and untracked files, filter drivers not run (smudge included, at worktree add and restore, also behind `includeIf` onbranch/gitdir), `submodule.recurse` not followed by worktree add, literal pathspecs, symlinks not followed, unchanged paths refused, branch-start reflog; `.worktreeinclude` copy (ignored literal paths only, no overwrite, cap copies nothing, linked list refused); worktree removal (clean branch deleted, blockers, reset-away commits, ignored-file losses, location, prune and restore); start point (`startpoint_test.go`): ref checks, remote-branch split, fetch against a local bare remote (fails fast when unreachable, ignores the repository's ssh command), resolution, worktree from a given commit; check fingerprint (`fingerprint_test.go`): staged, unstaged and untracked content, no repository program run, links and FIFOs not followed |
+| `internal/workspace` | runs as `workspace_test` on the real `gitexec` runner, except the pure checks. Recording fake runner (`git_test.go`): worktree add, checkout and the start-point fetch use the mutating runner, the fetch with its timeout, blanked credential helper and askpass, no prompt and the allowed protocols; repository health checks run no configured `core.fsmonitor` (`health_test.go`); task diff on temp repos: commits, uncommitted and untracked files, filter drivers not run (smudge included, at worktree add and restore, also behind `includeIf` onbranch/gitdir), `submodule.recurse` not followed by worktree add, literal pathspecs, symlinks not followed, unchanged paths refused, branch-start reflog; `.worktreeinclude` copy (ignored literal paths only, no overwrite, cap copies nothing, linked list refused); worktree removal (clean branch deleted, blockers, reset-away commits, ignored-file losses, location, prune and restore); start point (`startpoint_test.go`): remote-branch split, fetch against a local bare remote (fails fast when unreachable, ignores the repository's ssh command), resolution, worktree from a given commit; check fingerprint (`fingerprint_test.go`): staged, unstaged and untracked content, no repository program run, links and FIFOs not followed |
 | `tests` (E2E) | builds `hostd`, runs `--self-test` and `--screenshot` against real tmux + git with the mock agent; `--sandbox-serve` prints its JSON line, runs a task over the API and removes the sandbox on SIGTERM. Skipped under `-short` |
 | `tests/browser` | Playwright, see [Browser](#browser-playwright) |
 
@@ -103,13 +106,15 @@ GOTOOLCHAIN=local go test -tags realagent -run RealClaude -v ./tests/
 ```
 Starts Claude Code in a sandbox with `claude_permission_mode: manual`, accepts the
 workspace-trust prompt through the terminal API (↓, Enter), waits for the structured
-approval of `touch hook-check.txt`, approves it via the API and checks the file appears; then
+approval of `touch hook-check-<n>.txt` (a new name each run), approves it via the API and checks the file appears; then
 checks the Stop hook moves the task to WAITING_FOR_INPUT; then runs a headless task and checks
 provider-reported usage and cost are stored.
 
-Last run on the build host (Claude Code 2.1.332): **passed** — approval `Bash "touch
-hook-check.txt"` (risk medium) delivered and executed; task reached WAITING_FOR_INPUT with a
-provider session id; headless usage recorded with cost from the stream-json result.
+Last run on the build host 2026-12-09 (Claude Code 2.1.334, after the phase 7 refactor): **passed**
+in 21 s — approval `Bash "touch hook-check-<n>.txt"` (risk medium) delivered and executed; task
+reached WAITING_FOR_INPUT with a provider session id; headless usage recorded with cost from the
+stream-json result (2 in / 331 out tokens, $0.28 reported by Claude: most of it is the cache write
+of the session's context).
 
 ## Real Codex CLI (opt-in, uses your Codex login)
 ```bash
@@ -117,11 +122,25 @@ GOTOOLCHAIN=local go test -tags realagent -run RealCodex -v ./tests/
 ```
 Starts an interactive Codex task in a sandbox with `agents.codex_approval_policy: on-request`,
 answers Codex's folder-trust and "Hooks need review"
-prompts through the terminal API, and checks in order: an escalated `touch hook-check.txt`
-surfaces as a structured approval (WAITING_FOR_APPROVAL) and runs after approval; the Stop hook
-moves the task to WAITING_FOR_INPUT with a Codex session id; a new terminal prompt moves it back
-to RUNNING and ends again. Then a headless `codex exec` task completes and provider-reported
-token usage is stored. Costs a few cents. Verified with codex-cli 0.172.0.
+prompts through the terminal API, and checks in order: an escalated `touch hook-check-<n>.txt`
+(a new name each run) surfaces as a structured approval (WAITING_FOR_APPROVAL) and runs after
+approval; the Stop hook moves the task to WAITING_FOR_INPUT with a Codex session id; a new terminal
+prompt moves it back to RUNNING and ends again. Then a headless `codex exec` task completes and
+provider-reported token usage is stored. Costs a few cents (with a ChatGPT login: plan quota, about
+37k input tokens per turn, mostly cached). Last run 2026-12-09 with codex-cli 0.174.0, after the
+phase 7 refactor: **passed** in 26 s; about 74k input tokens (64k cached) and 118 output tokens in
+all; headless usage 18776 in / 5 out recorded from `codex exec --json`.
+
+Each startup prompt is answered once, so the test never picks Codex's "don't ask again" option and
+no stored rule can approve the command for it. Runs before 2026-12-09 could: the terminal output
+includes scrollback, the test pressed Down, Enter again on Codex's own approval dialog, and Codex
+stored `prefix_rule(pattern=["touch", "hook-check.txt"], decision="allow")` in
+`~/.codex/rules/default.rules`. Every later run then failed with "no structured approval request
+arrived". That line can be deleted. With codex-cli 0.174.0 the PermissionRequest hook still carries the
+approval (the passing run above). Codex's own terminal dialog, though, appears to open at the same
+time as the hook instead of after its timeout as in 0.172.0: on 2026-12-09 it took keys 2.4 s after
+the escalation request. The first answer wins, from the phone or the Terminal tab. Not measured
+directly (Codex logged no hook timing).
 
 Also run on 2026-12-02 against the user's own hostd (not a sandbox), through the public API with
 the real Teams webhook and untrusted hooks in a new folder: both startup screens ("Trust this

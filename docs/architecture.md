@@ -18,7 +18,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 │ approval   workspace (repos, worktrees, context, path guard)                   │
 │ event bus ─ notification inbox     command registry (chat)                     │
 │ resource monitor    usage tracker    security (tokens, audit, redaction)       │
-│ storage: SQLite via GORM (WAL), embedded SQL migrations                         │
+│ storage/sqlite: SQLite via GORM (WAL), embedded SQL migrations · gitexec (git)  │
 └───────────────┬────────────────────────────────────────────────────────────────┘
                 │ tmux new-session … hostd run-agent --spec <file>
                 ▼
@@ -32,26 +32,76 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 | `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, archive and worktree removal (`worktree.go`), monitor loop, restart recovery, hook handling, check result recording (`checks.go`) |
 | `check` | Check classifier: recognises test, build and lint commands in a shell line, and whether their exit status is the check's (`classify.go`) |
 | `session` | Session Manager: tmux wrapper (dedicated socket), in-pane launcher (`run-agent`) |
-| `agent` + `agent/claude`, `agent/codex`, `agent/mock` | Agent Adapter Registry and adapters; capabilities are explicit |
-| `workspace` | Context Manager: repositories (registry through `RepositoryStore`, `ports.go`; git commands still run here), git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly, category guidance, the hand-off instruction appended to every first prompt (format only, never parsed); read-only task diffs (`diff.go`); the shared hardened git runner (`gitrun.go`) |
+| `agent` + `agent/claude`, `agent/codex`, `agent/mock`, `agent/clibin` | Agent Adapter Registry and adapters; capabilities are explicit. `agent/clibin` runs a CLI's `--version` for the claude and codex adapters' `Detect` |
+| `workspace` | Context Manager: repositories (registry through `RepositoryStore`), git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly, category guidance, the hand-off instruction appended to every first prompt (format only, never parsed); read-only task diffs (`diff.go`). It decides which git commands run; `GitRunner` (`ports.go`) runs them |
+| `gitexec` | The hardened git runner: implements `workspace.GitRunner` with real git processes (see [Git runner](#worktree-lifecycle)) |
 | `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser, confirmation tokens. Reaches storage and other modules through `command/ports.go` (`HistoryRepository`, `Events`, `Auditor`, narrow `Tasks`, `Usage`, `Host`, `Repositories`) |
 | `approval` | Permission Manager: risk classification (`risk.go`), requests, validation, expiry, in-memory waiters and delivery to waiting provider hooks. Storage through `approval.Repository` (`ports.go`; SQLite adapter `storage/sqlite/approval_repo.go`); time from `domain.Clock` |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
 | `notification` | Rules only: Inbox entries derived from important events (`inbox.go`), subscription rules (`subscriptions.go`), the alert loop (`alerts.go`) and message composition (`compose.go`). Delivery is behind `notification.Sender`: Web Push to subscribed phones (`notification/webpush/`, which also holds the VAPID key), Teams webhook as fallback (`notification/webhook/`) |
 | `resource` | Resource Monitor: thresholds, alert cooldown, history retention. Reads the host through `resource.Sampler`, storage through `MetricRepository` (`ports.go`) |
-| `sysmetrics` | Host sampler: CPU, memory, disk and load via gopsutil; implements `resource.Sampler` |
+| `sysmetrics` | Host sampler: CPU, memory, disk and load via gopsutil; implements `resource.Sampler`. Also `HostInfo` (`ssh-keygen` fingerprints of the SSH host keys) for `api.HostInfo` |
 | `usage` | Usage Tracker: provider-reported tokens/cost only; storage through `usage.Repository` (`ports.go`) |
 | `power` | Keeps the Mac awake (`caffeinate`) while tasks are active |
 | `security` | Tokens, lockout, audit log, log redaction, filesystem boundaries; storage through `TokenRepository` and `AuditRepository` (`ports.go`) |
-| `storage`, `storage/sqlite` | Records, SQLite open/migrate/backup/restore; adapters for module ports (`token_repo.go`, `audit_repo.go`, `usage_repo.go`, `metric_repo.go`, `repository_repo.go`, `command_history_repo.go`) |
-| `api` | HTTP/WebSocket translation only; no business rules |
+| `storage/sqlite` | SQLite open/migrate/backup/restore, the private row structs (`rows.go`) and one repository per module port (`*_repo.go`, `event_store.go`), `TxRunner` (`tx.go`) |
+| `api` | HTTP/WebSocket translation only; no business rules. Calls the modules through the narrow interfaces in `api/ports.go`; DTOs in `dto.go` are the JSON contract |
 | `app` | Composition root and listeners |
 | `selftest`, `snapshot` | Sandboxed end-to-end check and dashboard rendering |
 
-### Ports, clocks and cancellation
+### Layers and the dependency rule
 
-The modules that moved behind ports (`security`, `usage`, `resource`, `command`, `approval`, the workspace
-registry) keep their rules in the package. The composition root (`internal/app`, `cmd/hostd`) wires the adapters.
+Ports and adapters, still one package per feature. Arrows point inward:
+
+```mermaid
+flowchart TB
+  subgraph inbound[Inbound adapters]
+    api["api: Gin handlers + DTOs (JSON contract)"]
+    cli["cmd/hostd: CLI, hook client"]
+  end
+  subgraph core["Core: rules only, tested with fakes"]
+    uc["task · approval · event · notification · command<br/>resource · usage · security · workspace · check"]
+    ports["ports.go in each package:<br/>Repository · TxRunner · Clock · SessionRunner · GitRunner · Sender …"]
+    domain["domain: entities, status machine, errors (no tags)"]
+    uc --> ports --> domain
+  end
+  subgraph outbound[Outbound adapters]
+    sqlite["storage/sqlite"]
+    session["session (tmux)"]
+    gitexec["gitexec"]
+    agents["agent/claude · codex · mock · clibin"]
+    senders["notification/webpush · webhook"]
+    sys["power · sysmetrics"]
+  end
+  app["app: composition root"]
+  api & cli --> uc
+  sqlite & session & gitexec & agents & senders & sys -. implement .-> ports
+  app --> api & uc & sqlite & session & gitexec & agents & senders & sys
+```
+
+- **Rule.** A core package imports the standard library, `internal/domain`, other core packages and
+  pure libraries (`uuid`, `yaml` in `config`, `x/text` in `command`). It never imports `gorm`,
+  `database/sql`, `gin`, `gorilla/websocket`, `os/exec`, `net/http`, `gopsutil` or an adapter package. It declares what it needs as an interface in its own `ports.go`, with
+  only the methods it calls. `internal/app` is the only place that knows the concrete types.
+- **Domain.** `internal/domain` holds the entities without `gorm` or `json` tags. The SQLite adapter maps
+  them to private row structs (`storage/sqlite/rows.go`); the api maps them to DTOs. The schema, the rules
+  and the phone's JSON change independently.
+- **Transactions.** A use case that writes more than one table runs inside `domain.TxRunner.WithinTx`. The
+  SQLite `TxRunner` puts the transaction in the `ctx`, and every repository takes its connection from the
+  `ctx`, so they all join it. Slow work (tmux, git) never runs inside a transaction.
+- **Enforcement.** `internal/archtest` runs with `go test ./...`. It lists every package under `internal/`
+  with `go list` and fails when a core package imports a forbidden package; `internal/domain` may import
+  only the standard library. A package is core unless it is named in the test's `adapters` map, so a new
+  package is checked by default. The allowlist of tolerated violations is empty and stays empty.
+
+**Adding a module.** 1) Put its entities and errors in `internal/domain` (no tags). 2) Write the rules in
+`internal/<module>` and declare in `ports.go` the repository and the other services it needs. 3) Implement
+the repository in `storage/sqlite` (row struct in `rows.go`, a `<module>_repo.go` that resolves its
+connection with `conn(ctx, db)`, a round-trip test) and add a migration if the schema changes. 4) Wire it in
+`internal/app`. 5) If the phone needs it, add a DTO and a narrow interface in `api` and a golden file.
+Fakes for the ports make the module testable without SQLite, tmux or git.
+
+### Clocks and cancellation
 
 - Lockout windows, the resource alert cooldown, confirmation-token expiry and approval expiry
   (`approvals.timeout_seconds`) are measured on the injected `domain.Clock`. In production that is
@@ -102,7 +152,7 @@ agents running; reconnecting replays missed events from the client's cursor.
 **Launch** (a task that needs isolation, first launch):
 1. **Start point** (`task.Manager.startPoint`): the task's `base_ref` (its "Branch from"), else
    `workspace.default_base_ref` (`origin/master`). A remote-tracking ref is fetched first
-   (`workspace.FetchRef`) with the explicit refspec `+refs/heads/<b>:refs/remotes/<remote>/<b>` (so a
+   (`workspace.Manager.FetchRef`) with the explicit refspec `+refs/heads/<b>:refs/remotes/<remote>/<b>` (so a
    narrow `remote.<name>.fetch` cannot leave it stale) and resolved by that full name (a local branch
    called `origin/master` cannot stand in for it); `<remote>/HEAD` is refused. No terminal prompt,
    `ssh -o BatchMode=yes -o ConnectTimeout=10` in place of any repository `core.sshCommand`, the stock
@@ -122,7 +172,7 @@ agents running; reconnecting replays missed events from the client's cursor.
    where `<start>` is the commit from step 1 (`HEAD` when there is none).
 3. `worktree_path`, `branch` and `working_dir` are saved at once, before the agent starts, so a
    later launch failure cannot lose track of the branch.
-4. `workspace.CopyIncluded` copies the main checkout's `.worktreeinclude` files (see
+4. `workspace.Manager.CopyIncluded` copies the main checkout's `.worktreeinclude` files (see
    [install](install.md#local-files-in-worktrees)). A problem becomes one `worktree.warning`;
    the launch goes on.
 
@@ -152,12 +202,13 @@ first one ends. Launch is different: worktree creation, restore and the include 
 the task manager's lock is held. This was accepted on 2026-12-03 and is to be measured on a real
 repository (see [roadmap](project-roadmap.md)).
 
-**Git runner** (`workspace/gitrun.go`): every git call uses the same hardened runner as task
-diffs: `core.fsmonitor=false`, `--no-optional-locks`, literal pathspecs, clean and process filter
-drivers blanked, `GIT_NO_LAZY_FETCH=1`, 64 MB output cap. Reads time out after 20 s; mutating calls
-(`worktree add/remove/prune`, `update-ref`) after 2 min and also run with `core.hooksPath` set to
-`/dev/null`. Smudge filters are not blanked, so they run during `worktree add` and restore (see
-[security](security.md)).
+**Git runner** (`internal/gitexec`, behind `workspace.GitRunner`): every git call, repository
+health checks included, uses the same hardened runner: `core.fsmonitor=false`,
+`--no-optional-locks`, literal pathspecs, every clean, smudge and process filter driver blanked,
+`GIT_NO_LAZY_FETCH=1`, 64 MB output cap. Reads time out after 20 s; mutating calls (`worktree
+add/remove/prune`, `update-ref`, the start-point fetch) come from `GitRunner.Mutator`, time out after
+2 min and run with `core.hooksPath` set to `/dev/null` (see [security](security.md)). `workspace`
+decides which commands run and with which extra settings; `gitexec` only runs them.
 
 ## Approvals
 
