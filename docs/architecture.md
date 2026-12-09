@@ -35,7 +35,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 | `agent` + `agent/claude`, `agent/codex`, `agent/mock` | Agent Adapter Registry and adapters; capabilities are explicit |
 | `workspace` | Context Manager: repositories (registry through `RepositoryStore`, `ports.go`; git commands still run here), git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly, category guidance, the hand-off instruction appended to every first prompt (format only, never parsed); read-only task diffs (`diff.go`); the shared hardened git runner (`gitrun.go`) |
 | `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser, confirmation tokens. Reaches storage and other modules through `command/ports.go` (`HistoryRepository`, `Events`, `Auditor`, narrow `Tasks`, `Usage`, `Host`, `Repositories`) |
-| `approval` | Permission Manager: requests, validation, delivery to waiting provider hooks |
+| `approval` | Permission Manager: risk classification (`risk.go`), requests, validation, expiry, in-memory waiters and delivery to waiting provider hooks. Storage through `approval.Repository` (`ports.go`; SQLite adapter `storage/sqlite/approval_repo.go`); time from `domain.Clock` |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
 | `notification` | Rules only: Inbox entries derived from important events (`inbox.go`), subscription rules (`subscriptions.go`), the alert loop (`alerts.go`) and message composition (`compose.go`). Delivery is behind `notification.Sender`: Web Push to subscribed phones (`notification/webpush/`, which also holds the VAPID key), Teams webhook as fallback (`notification/webhook/`) |
 | `resource` | Resource Monitor: thresholds, alert cooldown, history retention. Reads the host through `resource.Sampler`, storage through `MetricRepository` (`ports.go`) |
@@ -50,12 +50,13 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 
 ### Ports, clocks and cancellation
 
-The modules that moved behind ports (`security`, `usage`, `resource`, `command`, the workspace
+The modules that moved behind ports (`security`, `usage`, `resource`, `command`, `approval`, the workspace
 registry) keep their rules in the package. The composition root (`internal/app`, `cmd/hostd`) wires the adapters.
 
-- Lockout windows, the resource alert cooldown and confirmation-token expiry are measured on the
-  injected `domain.Clock`. In production that is `domain.SystemClock`: the wall clock in UTC, with no
-  monotonic reading, so a system clock step shifts these windows. They are minutes long; this was accepted.
+- Lockout windows, the resource alert cooldown, confirmation-token expiry and approval expiry
+  (`approvals.timeout_seconds`) are measured on the injected `domain.Clock`. In production that is
+  `domain.SystemClock`: the wall clock in UTC, with no monotonic reading, so a system clock step shifts
+  these windows. Most are minutes long (approvals default to 300 s); this was accepted.
 - Audit entries, command history and the token lookup in `TokenStore.Verify` ignore request cancellation
   (`context.WithoutCancel`). A client that disconnects cannot drop a record, and its valid token is not
   counted as a failure.
@@ -167,6 +168,15 @@ not expired, matches the task, and a hook is still waiting; it is then returned 
 as `{"behavior":"allow"|"deny"}`. Claude shows its own prompt in the terminal **while** the
 hook waits, and the first answer wins. With no answer in time, the hook returns nothing and
 the terminal prompt stays; the Inbox entry then offers "Open terminal".
+
+**Delivery rule.** Every call that closes a request (a decision, expiry, cancel, or an answer in
+the terminal) first changes its row from pending. Only the call that changed it takes the waiter
+and signals the hook: a decision value, a settled signal, or a closed channel for a cancel. A
+decision that wins the write as the hook's timer fires is still delivered: the hook waits up to 2 s
+(`lateDecisionGrace`) for that signal. The hook releases its waiter when it stops listening, so a
+later decision finds no waiter and is refused. One window stays open: a decision that wins the write
+at the instant the hook disconnects is recorded as delivered, since hostd cannot tell whether the
+hook read it.
 
 An agent question (Claude's `AskUserQuestion`) arrives the same way but is answered, not
 approved: the phone shows a question card (Inbox and task sheet), `POST …/answer` checks one
