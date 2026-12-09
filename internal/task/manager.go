@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -136,35 +137,52 @@ func (sh *shared) activeCount(ctx context.Context) int64 {
 }
 
 // transitionLocked moves a task to a new state. The stored change, its audit record, its
-// event and the Inbox entry projected from that event commit in one transaction: when any
-// of them fails nothing is stored, t is left as it was and the error is returned, so the
-// phone is never left without the news of a state it cannot see. Callers hold sh.mu (lock
-// order: sh.mu, then the transaction) and do no terminal or git work inside it.
-func (sh *shared) transitionLocked(ctx context.Context, t *domain.Task, to domain.TaskStatus, reason string, f TransitionFacts) error {
-	if t.Status == to && f == (TransitionFacts{}) {
+// task.status_changed event, the notices that announce it (agent completed, waiting for
+// input, …) and the Inbox entries projected from those events commit in one transaction:
+// when any of them fails nothing is stored or announced, t is left as it was and the error
+// is returned, so the phone never misses the news of a state it cannot see, and a retry
+// does not repeat an alert. Notices follow the status event, in order. Callers hold sh.mu
+// (lock order: sh.mu, then the transaction) and do no terminal or git work inside it.
+func (sh *shared) transitionLocked(ctx context.Context, t *domain.Task, to domain.TaskStatus, reason string, f TransitionFacts, notices ...event.Draft) error {
+	moves := t.Status != to || f != (TransitionFacts{})
+	if !moves && len(notices) == 0 {
 		return nil
 	}
-	tr, err := t.TransitionTo(to, reason, sh.d.Now())
-	if err != nil {
-		return err
-	}
-	var stored domain.Task
-	err = sh.d.Tx.WithinTx(ctx, func(ctx context.Context) error {
+	var tr domain.Transition
+	if moves {
 		var err error
-		if stored, err = sh.d.Tasks.ApplyTransition(ctx, t.ID, tr, f); err != nil || tr.From == to {
+		if tr, err = t.TransitionTo(to, reason, sh.d.Now()); err != nil {
 			return err
 		}
-		sh.d.Audit.Record(ctx, "task-manager", "task.transition", t.ID, fmt.Sprintf("%s -> %s %s", tr.From, to, reason))
-		_, err = sh.d.Events.Publish(ctx, event.Draft{Type: event.TaskStatusChanged, Source: "task-manager", TaskID: t.ID,
-			SessionID: stored.SessionID, Message: fmt.Sprintf("%s: %s → %s", stored.Title, tr.From, to),
-			Payload: map[string]any{"from": tr.From, "to": to, "reason": reason}})
-		return err
+	}
+	stored := *t
+	err := sh.d.Tx.WithinTx(ctx, func(ctx context.Context) error {
+		if moves {
+			var err error
+			if stored, err = sh.d.Tasks.ApplyTransition(ctx, t.ID, tr, f); err != nil {
+				return err
+			}
+			if tr.From != to {
+				sh.d.Audit.Record(ctx, "task-manager", "task.transition", t.ID, fmt.Sprintf("%s -> %s %s", tr.From, to, reason))
+				if _, err := sh.d.Events.Publish(ctx, event.Draft{Type: event.TaskStatusChanged, Source: "task-manager", TaskID: t.ID,
+					SessionID: stored.SessionID, Message: fmt.Sprintf("%s: %s → %s", stored.Title, tr.From, to),
+					Payload: map[string]any{"from": tr.From, "to": to, "reason": reason}}); err != nil {
+					return err
+				}
+			}
+		}
+		for _, n := range notices {
+			if _, err := sh.d.Events.Publish(ctx, n); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		sh.d.Log.Warn("task transition not stored", "task", t.ID, "from", tr.From, "to", to, "err", err)
+		sh.d.Log.Warn("task transition not stored", "task", t.ID, "from", t.Status, "to", to, "err", err)
 		return err
 	}
-	if tr.Finished != nil {
+	if moves && tr.Finished != nil {
 		sh.hooked.Delete(t.SessionID)
 		sh.prompts.Delete(t.SessionID)
 	}
@@ -227,18 +245,36 @@ func (sh *shared) collectUsage(ctx context.Context, t domain.Task, s domain.Agen
 
 // setStatusIf transitions to `to` only when the task is currently in one of `from`.
 func (sh *shared) setStatusIf(ctx context.Context, taskID string, to domain.TaskStatus, reason string, from ...domain.TaskStatus) bool {
+	return sh.announceIf(ctx, taskID, to, reason, nil, from...)
+}
+
+// announceIf is setStatusIf that publishes notice in the transition's transaction: the
+// notice exists only if the task moved.
+func (sh *shared) announceIf(ctx context.Context, taskID string, to domain.TaskStatus, reason string, notice *event.Draft, from ...domain.TaskStatus) bool {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	t, err := sh.Get(ctx, taskID)
-	if err != nil {
+	if err != nil || !slices.Contains(from, t.Status) {
 		return false
 	}
-	for _, f := range from {
-		if t.Status == f {
-			return sh.transitionLocked(ctx, &t, to, reason, TransitionFacts{}) == nil
-		}
+	var notices []event.Draft
+	if notice != nil {
+		notices = append(notices, *notice)
 	}
-	return false
+	return sh.transitionLocked(ctx, &t, to, reason, TransitionFacts{}, notices...) == nil
+}
+
+// announce publishes notice, which stands on its own (an approval request, a startup
+// prompt): with the move to `to` when the task is in one of `from`, alone otherwise. It
+// reports whether the notice was stored.
+func (sh *shared) announce(ctx context.Context, taskID string, to domain.TaskStatus, reason string, notice event.Draft, from ...domain.TaskStatus) bool {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if t, err := sh.Get(ctx, taskID); err == nil && slices.Contains(from, t.Status) {
+		return sh.transitionLocked(ctx, &t, to, reason, TransitionFacts{}, notice) == nil
+	}
+	_, err := sh.d.Events.Publish(ctx, notice)
+	return err == nil
 }
 
 func jsonLogPath(s domain.AgentSession) string {

@@ -255,9 +255,13 @@ func (lc *Lifecycle) Start(ctx context.Context, id, actor string) (domain.Task, 
 // the task RUNNING. On failure the task is marked FAILED. Callers hold lc.mu.
 func (lc *Lifecycle) launchLocked(ctx context.Context, t *domain.Task, resumeID string) error {
 	fail := func(err error) error {
-		lc.transitionLocked(ctx, t, domain.StatusFailed, "launch failed: "+err.Error(), TransitionFacts{})
-		lc.d.Events.Publish(ctx, event.Draft{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
-			Message: fmt.Sprintf("%s could not start: %s", t.Title, err)})
+		notice := event.Draft{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+			Message: fmt.Sprintf("%s could not start: %s", t.Title, err)}
+		// A resumed task cannot move from its final state to FAILED: it keeps its status
+		// and the failure is announced alone.
+		if terr := lc.transitionLocked(ctx, t, domain.StatusFailed, "launch failed: "+err.Error(), TransitionFacts{}, notice); errors.Is(terr, domain.ErrInvalidState) {
+			lc.d.Events.Publish(ctx, notice)
+		}
 		return err
 	}
 	prov, err := lc.d.Providers.Get(t.Provider)
@@ -370,12 +374,17 @@ func (lc *Lifecycle) launchLocked(ctx context.Context, t *domain.Task, resumeID 
 	} else if t.StartedAt != nil {
 		reason = "agent restarted in a new session (no earlier conversation to resume)"
 	}
-	if err := lc.transitionLocked(ctx, t, domain.StatusRunning, reason, TransitionFacts{Launch: facts}); err != nil {
-		return err
+	if err := lc.transitionLocked(ctx, t, domain.StatusRunning, reason, TransitionFacts{Launch: facts},
+		event.Draft{Type: event.AgentStarted, Source: t.Provider, TaskID: t.ID, SessionID: sess.ID,
+			Message: fmt.Sprintf("%s started: %s", displayName(prov), t.Title),
+			Payload: map[string]any{"tmux_session": sess.TmuxSession, "mode": t.Mode, "resumed": resumeID != ""}}); err != nil {
+		// The task does not know this session (no session id, no hook token): stop the agent
+		// instead of leaving it running unmanaged, then record the failure.
+		_ = lc.d.Runner.Kill(sess.TmuxSession)
+		os.Remove(specPath)
+		lc.d.Sessions.SetState(ctx, sess.ID, domain.SessionEnded, lc.d.Now())
+		return fail(err)
 	}
-	lc.d.Events.Publish(ctx, event.Draft{Type: event.AgentStarted, Source: t.Provider, TaskID: t.ID, SessionID: sess.ID,
-		Message: fmt.Sprintf("%s started: %s", displayName(prov), t.Title),
-		Payload: map[string]any{"tmux_session": sess.TmuxSession, "mode": t.Mode, "resumed": resumeID != ""}})
 	return nil
 }
 

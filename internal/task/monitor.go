@@ -90,12 +90,14 @@ func (mon *Monitor) watchStartupPrompt(ctx context.Context, taskID string) {
 	p, found := det.DetectPrompt(screen)
 	switch {
 	case found && p.Kind != announced:
-		mon.prompts.Store(s.ID, p.Kind)
-		mon.setStatusIf(ctx, t.ID, domain.StatusWaitingForApproval, "waiting at a terminal prompt: "+p.Label,
-			domain.StatusRunning, domain.StatusWaitingForInput)
-		mon.d.Events.Publish(ctx, event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
-			SessionID: s.ID, Message: t.Title + ": " + p.Label + " — answer it in the Terminal tab",
-			Payload: map[string]any{"terminal_prompt": p.Kind, "prompt_label": p.Label}})
+		// Marked announced only once stored, so a failed write is announced again next poll.
+		if mon.announce(ctx, t.ID, domain.StatusWaitingForApproval, "waiting at a terminal prompt: "+p.Label,
+			event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+				SessionID: s.ID, Message: t.Title + ": " + p.Label + " — answer it in the Terminal tab",
+				Payload: map[string]any{"terminal_prompt": p.Kind, "prompt_label": p.Label}},
+			domain.StatusRunning, domain.StatusWaitingForInput) {
+			mon.prompts.Store(s.ID, p.Kind)
+		}
 	case !found && announced != nil:
 		mon.clearStartupPrompt(ctx, t.ID, s.ID)
 	}
@@ -137,15 +139,16 @@ func (mon *Monitor) lostLocked(ctx context.Context, t *domain.Task, s *domain.Ag
 	if afterRestart {
 		reason = "unrecoverable after daemon restart: " + why
 	}
+	var notices []event.Draft
 	if s != nil {
 		mon.d.Sessions.SetState(ctx, s.ID, domain.SessionLost, mon.d.Now())
-		mon.d.Events.Publish(ctx, event.Draft{Type: event.SessionDisconnected, Source: "session-manager", Severity: event.SevWarning,
+		notices = append(notices, event.Draft{Type: event.SessionDisconnected, Source: "session-manager", Severity: event.SevWarning,
 			TaskID: t.ID, SessionID: s.ID, Message: fmt.Sprintf("%s: terminal session %s disappeared", t.Title, s.TmuxSession)})
 	}
-	mon.transitionLocked(ctx, t, domain.StatusFailed, reason, TransitionFacts{})
-	mon.d.Approvals.CancelForTask(ctx, t.ID, "agent session lost")
-	mon.d.Events.Publish(ctx, event.Draft{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+	notices = append(notices, event.Draft{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
 		SessionID: t.SessionID, Message: fmt.Sprintf("%s failed: %s", t.Title, reason)})
+	mon.transitionLocked(ctx, t, domain.StatusFailed, reason, TransitionFacts{}, notices...)
+	mon.d.Approvals.CancelForTask(ctx, t.ID, "agent session lost")
 }
 
 // finishLocked records an exited agent process and collects provider usage.
@@ -165,25 +168,27 @@ func (mon *Monitor) finishLocked(ctx context.Context, t *domain.Task, s *domain.
 	}
 	mon.d.Approvals.CancelForTask(ctx, t.ID, "agent exited")
 	if code == 0 {
-		mon.transitionLocked(ctx, t, domain.StatusCompleted, "agent exited normally", facts)
-		mon.d.Events.Publish(ctx, event.Draft{Type: event.AgentCompleted, Source: t.Provider, TaskID: t.ID, SessionID: s.ID,
-			Message: t.Title + " completed", Payload: map[string]any{"exit_code": code}})
+		mon.transitionLocked(ctx, t, domain.StatusCompleted, "agent exited normally", facts,
+			event.Draft{Type: event.AgentCompleted, Source: t.Provider, TaskID: t.ID, SessionID: s.ID,
+				Message: t.Title + " completed", Payload: map[string]any{"exit_code": code}})
 		return
 	}
-	mon.transitionLocked(ctx, t, domain.StatusFailed, fmt.Sprintf("agent exited with code %d", code), facts)
-	mon.d.Events.Publish(ctx, event.Draft{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID, SessionID: s.ID,
-		Message: fmt.Sprintf("%s failed (exit code %d)", t.Title, code), Payload: map[string]any{"exit_code": code}})
+	mon.transitionLocked(ctx, t, domain.StatusFailed, fmt.Sprintf("agent exited with code %d", code), facts,
+		event.Draft{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID, SessionID: s.ID,
+			Message: fmt.Sprintf("%s failed (exit code %d)", t.Title, code), Payload: map[string]any{"exit_code": code}})
 }
 
 // schedule starts queued tasks while slots are free (oldest first).
 func (mon *Monitor) schedule(ctx context.Context) {
 	mon.mu.Lock()
 	defer mon.mu.Unlock()
+	tried := map[string]bool{} // a task whose launch could not be stored stays queued: try it once per call
 	for mon.activeCount(ctx) < int64(mon.opt.MaxConcurrent) {
 		t, ok, err := mon.d.Tasks.OldestQueued(ctx)
-		if err != nil || !ok {
+		if err != nil || !ok || tried[t.ID] {
 			return
 		}
+		tried[t.ID] = true
 		if err := mon.lc.launchLocked(ctx, &t, ""); err != nil {
 			mon.d.Log.Warn("queued task failed to launch", "task", t.ID, "err", err)
 		}

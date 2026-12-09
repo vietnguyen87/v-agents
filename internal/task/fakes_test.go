@@ -51,8 +51,12 @@ type txKey struct{}
 
 type txState struct{ after []func() }
 
-// call runs fn as one store call named op.
+// call runs fn as one store call named op. Like a database driver it refuses a cancelled
+// ctx, so a write that must outlive a request is caught using the request's ctx.
 func (w *world) call(ctx context.Context, op string, fn func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, ok := ctx.Value(txKey{}).(*txState); !ok {
 		w.conn.Lock()
 		defer w.conn.Unlock()

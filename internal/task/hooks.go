@@ -106,11 +106,10 @@ func (h *HookHandler) onStop(ctx context.Context, t domain.Task, p map[string]an
 	// Stop means the turn is over, whatever the status says. Codex can end its turn while its
 	// own approval request is still open; that approval stays answerable on the phone, but the
 	// task must not keep showing "needs approval" once it expires and nothing is left to answer.
-	if h.setStatusIf(ctx, t.ID, domain.StatusWaitingForInput, "agent finished its turn",
-		domain.StatusRunning, domain.StatusWaitingForApproval) {
-		h.d.Events.Publish(ctx, event.Draft{Type: event.AgentWaitingInput, Source: t.Provider, TaskID: t.ID, SessionID: t.SessionID,
-			Message: t.Title + ": agent finished its turn and is waiting for your input", Payload: lastMessagePayload(p)})
-	}
+	h.announceIf(ctx, t.ID, domain.StatusWaitingForInput, "agent finished its turn",
+		&event.Draft{Type: event.AgentWaitingInput, Source: t.Provider, TaskID: t.ID, SessionID: t.SessionID,
+			Message: t.Title + ": agent finished its turn and is waiting for your input", Payload: lastMessagePayload(p)},
+		domain.StatusRunning, domain.StatusWaitingForApproval)
 }
 
 // lastMessageMax caps, in characters, the agent's final reply kept with a waiting-for-input event.
@@ -141,16 +140,16 @@ func (h *HookHandler) onNotification(ctx context.Context, t domain.Task, p map[s
 		if h.d.Approvals.PendingForTask(ctx, t.ID) {
 			return // already announced with approve/reject actions
 		}
-		if h.setStatusIf(ctx, t.ID, domain.StatusWaitingForApproval, "provider prompt shown in terminal", domain.StatusRunning, domain.StatusWaitingForInput) {
-			h.d.Events.Publish(ctx, event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
-				SessionID: t.SessionID, Message: t.Title + ": " + nonEmpty(msg, "agent needs permission") + " — answer in the terminal"})
-		}
+		h.announceIf(ctx, t.ID, domain.StatusWaitingForApproval, "provider prompt shown in terminal",
+			&event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+				SessionID: t.SessionID, Message: t.Title + ": " + nonEmpty(msg, "agent needs permission") + " — answer in the terminal"},
+			domain.StatusRunning, domain.StatusWaitingForInput)
 		return
 	}
-	if h.setStatusIf(ctx, t.ID, domain.StatusWaitingForInput, "agent is waiting for input", domain.StatusRunning) {
-		h.d.Events.Publish(ctx, event.Draft{Type: event.AgentWaitingInput, Source: t.Provider, TaskID: t.ID, SessionID: t.SessionID,
-			Message: t.Title + ": " + nonEmpty(msg, "agent is waiting for your input")})
-	}
+	h.announceIf(ctx, t.ID, domain.StatusWaitingForInput, "agent is waiting for input",
+		&event.Draft{Type: event.AgentWaitingInput, Source: t.Provider, TaskID: t.ID, SessionID: t.SessionID,
+			Message: t.Title + ": " + nonEmpty(msg, "agent is waiting for your input")},
+		domain.StatusRunning)
 }
 
 // closeAnsweredInTerminal closes a pending approval for the tool call that just ran: the
@@ -183,14 +182,15 @@ func (h *HookHandler) onPermission(ctx context.Context, t domain.Task, p map[str
 		return agent.HookDecision{}, err
 	}
 	defer h.d.Approvals.Release(rec.ID) // nobody listens once this returns
-	h.setStatusIf(wctx, t.ID, domain.StatusWaitingForApproval, "waiting for approval of "+tool, domain.StatusRunning, domain.StatusWaitingForInput)
 	sev := event.SevWarning
 	if rec.RiskLevel == "high" {
 		sev = event.SevCritical
 	}
-	h.d.Events.Publish(wctx, event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: sev, TaskID: t.ID, SessionID: t.SessionID,
-		Message: t.Title + ": " + approval.Describe(rec),
-		Payload: map[string]any{"approval_id": rec.ID, "action": rec.Action, "target": rec.Target, "risk_level": rec.RiskLevel, "expires_at": rec.ExpiresAt}})
+	h.announce(wctx, t.ID, domain.StatusWaitingForApproval, "waiting for approval of "+tool,
+		event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: sev, TaskID: t.ID, SessionID: t.SessionID,
+			Message: t.Title + ": " + approval.Describe(rec),
+			Payload: map[string]any{"approval_id": rec.ID, "action": rec.Action, "target": rec.Target, "risk_level": rec.RiskLevel, "expires_at": rec.ExpiresAt}},
+		domain.StatusRunning, domain.StatusWaitingForInput)
 
 	timer := time.NewTimer(rec.ExpiresAt.Sub(h.d.Now()))
 	defer timer.Stop()
