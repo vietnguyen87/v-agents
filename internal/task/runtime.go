@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/agent/hookclient"
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
@@ -254,18 +253,18 @@ func (m *Manager) Recover() RecoveryReport {
 // HandleHook processes one provider hook event. For permission requests it blocks
 // until the user decides, the request expires, the task ends, or ctx ends (the hook
 // process went away: the agent stopped waiting for it).
-func (m *Manager) HandleHook(ctx context.Context, provider, hookEvent, taskID, token string, body []byte) (hookclient.Decision, error) {
+func (m *Manager) HandleHook(ctx context.Context, provider, hookEvent, taskID, token string, body []byte) (agent.HookDecision, error) {
 	t, err := m.Get(taskID)
 	if err != nil {
-		return hookclient.Decision{}, err
+		return agent.HookDecision{}, err
 	}
 	if t.HookTokenHash == "" || !security.EqualHash(t.HookTokenHash, security.HashSecret(token)) || t.Provider != provider {
-		return hookclient.Decision{}, ErrHookUnauthorized
+		return agent.HookDecision{}, ErrHookUnauthorized
 	}
 	var p map[string]any
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &p); err != nil {
-			return hookclient.Decision{}, fmt.Errorf("hook payload is not JSON: %w", err)
+			return agent.HookDecision{}, fmt.Errorf("hook payload is not JSON: %w", err)
 		}
 	}
 	// A hook means the agent is past its startup screens.
@@ -312,9 +311,9 @@ func (m *Manager) HandleHook(ctx context.Context, provider, hookEvent, taskID, t
 	case "PermissionRequest":
 		return m.onPermission(ctx, t, p)
 	default:
-		return hookclient.Decision{}, fmt.Errorf("unsupported hook event %q", hookEvent)
+		return agent.HookDecision{}, fmt.Errorf("unsupported hook event %q", hookEvent)
 	}
-	return hookclient.Decision{}, nil
+	return agent.HookDecision{}, nil
 }
 
 // setStatusIf transitions to `to` only when the task is currently in one of `from`.
@@ -409,13 +408,13 @@ func (m *Manager) announceAnsweredInTerminal(t storage.Task, rec domain.Approval
 		Payload: map[string]any{"approval_id": rec.ID, "decision": string(storage.ApprovalAnswered)}})
 }
 
-func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string]any) (hookclient.Decision, error) {
+func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string]any) (agent.HookDecision, error) {
 	tool := nonEmpty(agent.Str(p, "tool_name"), "tool")
 	input := agent.Obj(p, "tool_input")
 	rec, wait, err := m.approvals.Create(context.Background(), approval.Request{TaskID: t.ID, SessionID: t.SessionID, Provider: t.Provider,
 		Action: tool, ToolInput: input, Reason: agent.Str(input, "description")})
 	if err != nil {
-		return hookclient.Decision{}, err
+		return agent.HookDecision{}, err
 	}
 	defer m.approvals.Release(rec.ID) // nobody listens once this returns
 	m.setStatusIf(t.ID, storage.StatusWaitingForApproval, "waiting for approval of "+tool, storage.StatusRunning, storage.StatusWaitingForInput)
@@ -437,21 +436,21 @@ func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string
 			if ctx.Err() != nil {
 				// The hook went away as the decision arrived: nobody reads it.
 				m.hookGone(t, rec)
-				return hookclient.Decision{ApprovalID: rec.ID}, ctx.Err()
+				return agent.HookDecision{ApprovalID: rec.ID}, ctx.Err()
 			}
 			if !ok {
-				return hookclient.Decision{Decision: "deny", Message: "Task was cancelled from the control center.", ApprovalID: rec.ID}, nil
+				return agent.HookDecision{Decision: "deny", Message: "Task was cancelled from the control center.", ApprovalID: rec.ID}, nil
 			}
 			if d.Settled {
 				// Closed without an answer: answered in the terminal (closeAnsweredInTerminal
 				// announced it) or expired by a decision that came too late.
-				return hookclient.Decision{ApprovalID: rec.ID}, nil
+				return agent.HookDecision{ApprovalID: rec.ID}, nil
 			}
 			verdict := "deny"
 			if d.Allow {
 				verdict = "allow"
 			}
-			out := hookclient.Decision{Decision: verdict, Message: d.Message, ApprovalID: rec.ID}
+			out := agent.HookDecision{Decision: verdict, Message: d.Message, ApprovalID: rec.ID}
 			if d.Answers != nil {
 				// Claude needs the questions it asked echoed back with the answers. They come
 				// from the live payload: the stored copy may be cut.
@@ -466,12 +465,12 @@ func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string
 			return out, nil
 		case <-ctx.Done():
 			m.hookGone(t, rec)
-			return hookclient.Decision{ApprovalID: rec.ID}, ctx.Err()
+			return agent.HookDecision{ApprovalID: rec.ID}, ctx.Err()
 		case <-expiry:
 			if late {
 				// No signal came (the expiry write failed, or the row was closed without
 				// one): give no answer, so the provider's own prompt shows.
-				return hookclient.Decision{ApprovalID: rec.ID}, nil
+				return agent.HookDecision{ApprovalID: rec.ID}, nil
 			}
 			if !m.approvals.Expire(context.Background(), rec.ID, "no answer before timeout") {
 				// A decision closed the request at the deadline and signals wait right
@@ -483,7 +482,7 @@ func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string
 			m.bus.Publish(context.Background(), event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
 				SessionID: t.SessionID, Message: t.Title + ": no answer in time — the provider's own prompt is now shown in the terminal",
 				Payload: map[string]any{"expired_approval_id": rec.ID}})
-			return hookclient.Decision{ApprovalID: rec.ID}, nil
+			return agent.HookDecision{ApprovalID: rec.ID}, nil
 		}
 	}
 }

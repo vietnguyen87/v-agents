@@ -21,13 +21,12 @@ import (
 	"gorm.io/gorm"
 
 	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/agent/hookclient"
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/session"
 	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/terminal"
 	"personal-ai-workspace/internal/usage"
 	"personal-ai-workspace/internal/workspace"
 )
@@ -62,7 +61,7 @@ type Manager struct {
 	db        *gorm.DB
 	bus       *event.Bus
 	reg       *agent.Registry
-	tmux      *session.Tmux
+	tmux      SessionRunner
 	ws        *workspace.Manager
 	approvals *approval.Manager
 	usage     *usage.Tracker
@@ -81,7 +80,7 @@ type Manager struct {
 	rolloutOffsets map[string]int64 // "taskID|transcript path" -> offset read so far (under rolloutMu)
 }
 
-func NewManager(db *gorm.DB, bus *event.Bus, reg *agent.Registry, tmux *session.Tmux, ws *workspace.Manager,
+func NewManager(db *gorm.DB, bus *event.Bus, reg *agent.Registry, tmux SessionRunner, ws *workspace.Manager,
 	approvals *approval.Manager, usage *usage.Tracker, audit *security.Auditor, inbox Inbox, log *slog.Logger, opt Options) *Manager {
 	if opt.PollInterval == 0 {
 		opt.PollInterval = 2 * time.Second
@@ -439,7 +438,7 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 		TaskID: t.ID, Prompt: m.promptFor(*t, resumeID), WorkingDir: dir, Mode: t.Mode, TaskDir: taskDir,
 		ResumeSessionID: resumeID, ApprovalTimeout: m.approvals.Timeout(),
 		HookCommand: func(ev string) string {
-			return session.ShellQuote(m.opt.HostdPath) + " hook --provider " + t.Provider + " --event " + ev
+			return terminal.ShellQuote(m.opt.HostdPath) + " hook --provider " + t.Provider + " --event " + ev
 		},
 	})
 	if err != nil {
@@ -454,16 +453,16 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 		WorkingDir: dir, State: storage.SessionActive, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
 	sess.TmuxSession = m.opt.SessionPrefix + sess.ID[:8]
 	sess.LogPath = filepath.Join(taskDir, sess.ID[:8]+".log")
-	env := map[string]string{hookclient.EnvURL: m.opt.HookURL, hookclient.EnvToken: hookToken, hookclient.EnvTaskID: t.ID}
+	env := map[string]string{agent.EnvHookURL: m.opt.HookURL, agent.EnvHookToken: hookToken, agent.EnvTaskID: t.ID}
 	for k, v := range launch.Env {
 		env[k] = v
 	}
 	specPath := filepath.Join(taskDir, "launch-"+sess.ID[:8]+".json")
-	spec := session.LaunchSpec{Argv: launch.Argv, Env: env, Dir: dir, Headless: launch.Headless}
+	spec := terminal.LaunchSpec{Argv: launch.Argv, Env: env, Dir: dir, Headless: launch.Headless}
 	if launch.Headless {
 		spec.LogPath = jsonLogPath(sess)
 	}
-	if err := session.WriteSpec(specPath, spec); err != nil {
+	if err := terminal.WriteSpec(specPath, spec); err != nil {
 		return fail(err)
 	}
 	if err := m.db.Create(&sess).Error; err != nil {
@@ -706,14 +705,14 @@ func (m *Manager) Output(sessionID string, lines int, ansi bool) (string, bool, 
 	if err == nil {
 		return out, true, nil
 	}
-	if !errors.Is(err, session.ErrNoSession) {
+	if !errors.Is(err, terminal.ErrNoSession) {
 		return "", false, err
 	}
 	var text string
 	if screen, serr := os.ReadFile(screenPath(s)); serr == nil {
-		text = session.CleanTerminalLog(string(screen), ansi) // keeps its layout; drops colours unless ansi
+		text = terminal.CleanTerminalLog(string(screen), ansi) // keeps its layout; drops colours unless ansi
 	} else if raw, rerr := os.ReadFile(s.LogPath); rerr == nil {
-		text = session.CleanTerminalLog(string(raw), ansi)
+		text = terminal.CleanTerminalLog(string(raw), ansi)
 	} else {
 		return "", false, errors.New("terminal session has ended and no output log was kept")
 	}
@@ -747,7 +746,7 @@ func (m *Manager) SendInput(sessionID, text string, keys []string, actor string)
 		return errors.New("input is too long (max 8192 characters)")
 	}
 	for _, k := range keys {
-		if !session.ValidKey(k) {
+		if !terminal.ValidKey(k) {
 			return fmt.Errorf("key %q is not allowed", k)
 		}
 	}

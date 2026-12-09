@@ -54,9 +54,8 @@ var forbidden = []string{
 // change that removes the import. TestAllowlistHasNoStaleEntries fails when an entry
 // is no longer needed.
 var allowlist = map[string][]string{
-	"internal/agent": {"os/exec"},
-	"internal/task": {"gorm.io/gorm", "gorm.io/gorm/clause", module + "internal/agent/hookclient",
-		module + "internal/session"},
+	"internal/agent":     {"os/exec"},
+	"internal/task":      {"gorm.io/gorm", "gorm.io/gorm/clause"},
 	"internal/workspace": {"os/exec"},
 }
 

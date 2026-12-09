@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"personal-ai-workspace/internal/terminal"
 	"strings"
 	"testing"
 	"time"
@@ -92,7 +93,31 @@ func TestResizeRefusedWhileClientAttached(t *testing.T) {
 
 func TestResizeMissingSession(t *testing.T) {
 	tm, _ := newTestTmux(t)
-	if err := tm.Resize("no-such-session", 60, 20); !errors.Is(err, ErrNoSession) {
-		t.Fatalf("resize error = %v, want ErrNoSession", err)
+	if err := tm.Resize("no-such-session", 60, 20); !errors.Is(err, terminal.ErrNoSession) {
+		t.Fatalf("resize error = %v, want terminal.ErrNoSession", err)
+	}
+}
+
+// A screen captured with colours and passed through the cleaner keeps its rows,
+// blank ones included, which is what a closed session's saved screen relies on.
+func TestCapturedScreenSurvivesCleaning(t *testing.T) {
+	tm, _ := newTestTmux(t)
+	const name = "snapshot-test"
+	if err := tm.Start(name, t.TempDir(), []string{"sh", "-c", `printf '\033[31mred\033[0m\n\nthird row\n'; sleep 600`}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	var screen string
+	for i := 0; i < 50 && !strings.Contains(screen, "third row"); i++ {
+		time.Sleep(50 * time.Millisecond)
+		screen, _ = tm.Capture(name, 100, true)
+	}
+	if !strings.Contains(screen, "\x1b[31m") {
+		t.Fatalf("capture lost colours: %q", screen)
+	}
+	if got := terminal.CleanTerminalLog(screen, false); !strings.HasPrefix(got, "red\n\nthird row\n") {
+		t.Fatalf("plain: %q", got)
+	}
+	if got := terminal.CleanTerminalLog(screen, true); !strings.Contains(got, "\x1b[31mred") {
+		t.Fatalf("ansi: %q", got)
 	}
 }

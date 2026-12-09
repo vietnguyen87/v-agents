@@ -9,7 +9,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/session"
+	"personal-ai-workspace/internal/terminal"
 )
 
 type hookGroup struct {
@@ -42,7 +42,7 @@ func overrides(t *testing.T, argv []string) map[string][]hookGroup {
 func TestLaunchRegistersHooksWithTOMLQuoting(t *testing.T) {
 	// The hostd path may contain spaces and quotes; the command must survive TOML parsing intact.
 	cmd := func(ev string) string {
-		return session.ShellQuote(`/Users/me/Craft Anything/"x"\it's/hostd`) + " hook --provider codex --event " + ev
+		return terminal.ShellQuote(`/Users/me/Craft Anything/"x"\it's/hostd`) + " hook --provider codex --event " + ev
 	}
 	p := &Provider{Path: "codex"}
 	l, err := p.Launch(agent.LaunchRequest{TaskID: "t", Prompt: "do it", Mode: agent.ModeInteractive,

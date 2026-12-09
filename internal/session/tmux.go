@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"personal-ai-workspace/internal/terminal"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,9 +17,6 @@ import (
 // SocketName is the dedicated tmux server (-L) used for managed sessions, so the
 // user's own tmux server and options are never touched.
 const SocketName = "personal-ai-workspace"
-
-// ErrNoSession is returned when the named tmux session does not exist.
-var ErrNoSession = errors.New("terminal session not found")
 
 // ErrClientAttached is returned when a resize is refused because a tmux client
 // (laptop terminal or SSH) is attached and owns the window size.
@@ -31,15 +29,6 @@ type Tmux struct {
 	Width        int
 	Height       int
 	HistoryLimit int
-}
-
-// PaneState describes the agent pane of a session.
-type PaneState struct {
-	Exists     bool
-	Dead       bool
-	ExitStatus int
-	PID        int
-	Attached   int
 }
 
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -64,7 +53,7 @@ func (t *Tmux) run(args ...string) (string, error) {
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(errb.String())
 		if strings.Contains(msg, "can't find session") || strings.Contains(msg, "no server running") || strings.Contains(msg, "session not found") || strings.Contains(msg, "error connecting") {
-			return "", ErrNoSession
+			return "", terminal.ErrNoSession
 		}
 		return "", fmt.Errorf("tmux %s: %s", args[0], msg)
 	}
@@ -109,36 +98,36 @@ func (t *Tmux) Start(name, dir string, argv []string) error {
 
 // PipeTo appends everything the pane prints to logPath.
 func (t *Tmux) PipeTo(name, logPath string) error {
-	_, err := t.run("pipe-pane", "-o", "-t", name, "cat >> "+ShellQuote(logPath))
+	_, err := t.run("pipe-pane", "-o", "-t", name, "cat >> "+terminal.ShellQuote(logPath))
 	return err
 }
 
 // State inspects the session's first pane.
-func (t *Tmux) State(name string) (PaneState, error) {
+func (t *Tmux) State(name string) (terminal.PaneState, error) {
 	if !ValidName(name) {
-		return PaneState{}, fmt.Errorf("invalid session name %q", name)
+		return terminal.PaneState{}, fmt.Errorf("invalid session name %q", name)
 	}
 	// display-message exits 0 with empty output for a missing session, so check
 	// existence explicitly first ("=" requests an exact name match).
 	if _, err := t.run("has-session", "-t", "="+name); err != nil {
-		if errors.Is(err, ErrNoSession) || strings.Contains(err.Error(), "can't find") {
-			return PaneState{}, nil
+		if errors.Is(err, terminal.ErrNoSession) || strings.Contains(err.Error(), "can't find") {
+			return terminal.PaneState{}, nil
 		}
-		return PaneState{}, err
+		return terminal.PaneState{}, err
 	}
 	// Fields are '|' separated because pane_dead_status (alive) and pane_pid (dead) are empty.
 	out, err := t.run("display-message", "-p", "-t", name+":", "#{pane_dead}|#{pane_dead_status}|#{pane_pid}|#{session_attached}")
-	if errors.Is(err, ErrNoSession) {
-		return PaneState{}, nil
+	if errors.Is(err, terminal.ErrNoSession) {
+		return terminal.PaneState{}, nil
 	}
 	if err != nil {
-		return PaneState{}, err
+		return terminal.PaneState{}, err
 	}
 	f := strings.Split(strings.TrimSpace(out), "|")
 	if len(f) != 4 {
-		return PaneState{}, fmt.Errorf("unexpected tmux pane state %q", out)
+		return terminal.PaneState{}, fmt.Errorf("unexpected tmux pane state %q", out)
 	}
-	st := PaneState{Exists: true, Dead: f[0] == "1"}
+	st := terminal.PaneState{Exists: true, Dead: f[0] == "1"}
 	st.ExitStatus, _ = strconv.Atoi(f[1])
 	st.PID, _ = strconv.Atoi(f[2])
 	st.Attached, _ = strconv.Atoi(f[3])
@@ -161,18 +150,6 @@ func (t *Tmux) Capture(name string, lines int, ansi bool) (string, error) {
 	return t.run(args...)
 }
 
-// allowedKeys are the named keys a client may send.
-var allowedKeys = map[string]bool{
-	"Enter": true, "Escape": true, "Tab": true, "BTab": true, "BSpace": true, "Space": true,
-	"Up": true, "Down": true, "Left": true, "Right": true, "Home": true, "End": true,
-	"PageUp": true, "PageDown": true, "DC": true,
-}
-
-var ctrlKey = regexp.MustCompile(`^C-[a-z\\\[\]]$`)
-
-// ValidKey reports whether k is a permitted named key (e.g. Enter, C-c, C-b).
-func ValidKey(k string) bool { return allowedKeys[k] || ctrlKey.MatchString(k) }
-
 // SendText types literal text into the pane (no key-name interpretation).
 func (t *Tmux) SendText(name, text string) error {
 	if text == "" {
@@ -185,7 +162,7 @@ func (t *Tmux) SendText(name, text string) error {
 // SendKeys sends validated named keys.
 func (t *Tmux) SendKeys(name string, keys ...string) error {
 	for _, k := range keys {
-		if !ValidKey(k) {
+		if !terminal.ValidKey(k) {
 			return fmt.Errorf("key %q is not allowed", k)
 		}
 	}
@@ -215,7 +192,7 @@ func (t *Tmux) Resize(name string, cols, rows int) error {
 		return err
 	}
 	if !st.Exists {
-		return ErrNoSession
+		return terminal.ErrNoSession
 	}
 	if st.Attached > 0 {
 		return ErrClientAttached
@@ -230,7 +207,7 @@ func (t *Tmux) Resize(name string, cols, rows int) error {
 // Kill removes a session and ends its processes.
 func (t *Tmux) Kill(name string) error {
 	_, err := t.run("kill-session", "-t", name)
-	if errors.Is(err, ErrNoSession) {
+	if errors.Is(err, terminal.ErrNoSession) {
 		return nil
 	}
 	return err
@@ -239,7 +216,7 @@ func (t *Tmux) Kill(name string) error {
 // List returns session names that start with prefix.
 func (t *Tmux) List(prefix string) ([]string, error) {
 	out, err := t.run("list-sessions", "-F", "#{session_name}")
-	if errors.Is(err, ErrNoSession) {
+	if errors.Is(err, terminal.ErrNoSession) {
 		return nil, nil
 	}
 	if err != nil {
@@ -257,9 +234,4 @@ func (t *Tmux) List(prefix string) ([]string, error) {
 // AttachCommand is the command a user runs over SSH to join a session.
 func (t *Tmux) AttachCommand(name string) string {
 	return fmt.Sprintf("tmux -L %s attach -t %s", t.socket(), name)
-}
-
-// ShellQuote single-quotes s for POSIX shells.
-func ShellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

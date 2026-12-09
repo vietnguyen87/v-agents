@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/agent/hookclient"
+	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/storage"
 )
 
 type hookResult struct {
-	d   hookclient.Decision
+	d   agent.HookDecision
 	err error
 }
 
