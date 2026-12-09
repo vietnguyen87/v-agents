@@ -59,7 +59,7 @@ func (s *Server) stream(c *gin.Context) {
 		conn.WriteJSON(wsOut{Type: "error", Error: "first message must be auth"})
 		return
 	}
-	client, err := s.d.Tokens.Verify(hello.Token, remoteIP(c.Request))
+	client, err := s.d.Tokens.Verify(c.Request.Context(), hello.Token, remoteIP(c.Request))
 	if err != nil {
 		s.auditAuthFailure(c.Request, err)
 		conn.WriteJSON(wsOut{Type: "error", Error: "authentication failed"})

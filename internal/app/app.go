@@ -89,8 +89,8 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	}
 	a := &App{Cfg: cfg, Log: log, DB: db, Tx: sqlite.NewTxRunner(db), Clock: domain.SystemClock, Version: opt.Version}
 	a.StartedAt = a.Clock()
-	a.Tokens = security.NewTokenStore(db, cfg.Auth.MaxFailedAttempts, config.Seconds(cfg.Auth.LockoutSeconds))
-	a.Audit = security.NewAuditor(db, log)
+	a.Tokens = security.NewTokenStore(sqlite.NewTokenRepo(db), a.Clock, cfg.Auth.MaxFailedAttempts, config.Seconds(cfg.Auth.LockoutSeconds))
+	a.Audit = security.NewAuditor(sqlite.NewAuditRepo(db), a.Clock, log)
 	a.Bus = event.NewBus(sqlite.NewEventStore(db), a.Tx, a.Clock, log)
 	a.Inbox = notification.NewInbox(sqlite.NewNotificationRepo(db), a.Clock, log)
 	a.Bus.AddProjector(a.Inbox.Project)
@@ -195,10 +195,11 @@ func (a *App) HookURL() string { return "http://" + a.HookAddr() }
 // EnsureBootstrapToken creates the first client token when none exists and writes
 // it to the bootstrap file (0600). The token itself is never logged.
 func (a *App) EnsureBootstrapToken() (path string, created bool, err error) {
-	if a.Tokens.Count() > 0 {
+	ctx := context.Background()
+	if a.Tokens.Count(ctx) > 0 {
 		return a.Cfg.Auth.BootstrapTokenFile, false, nil
 	}
-	_, secret, err := a.Tokens.Create("bootstrap")
+	_, secret, err := a.Tokens.Create(ctx, "bootstrap")
 	if err != nil {
 		return "", false, err
 	}
@@ -209,7 +210,7 @@ func (a *App) EnsureBootstrapToken() (path string, created bool, err error) {
 	if err := os.WriteFile(path, []byte(secret+"\n"), 0o600); err != nil {
 		return "", false, err
 	}
-	a.Audit.Record("hostd", "auth.bootstrap_token_created", "", path)
+	a.Audit.Record(ctx, "hostd", "auth.bootstrap_token_created", "", path)
 	return path, true, nil
 }
 
@@ -219,7 +220,7 @@ func (a *App) Serve(ctx context.Context) error {
 		a.Log.Warn("tmux unavailable; tasks cannot start", "reason", why)
 	}
 	rep := a.Tasks.Recover()
-	a.Audit.Record("hostd", "daemon.start", a.Cfg.Addr(), fmt.Sprintf("reattached=%d finished=%d unrecoverable=%d", len(rep.Reattached), len(rep.Finished), len(rep.Unrecoverable)))
+	a.Audit.Record(ctx, "hostd", "daemon.start", a.Cfg.Addr(), fmt.Sprintf("reattached=%d finished=%d unrecoverable=%d", len(rep.Reattached), len(rep.Finished), len(rep.Unrecoverable)))
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

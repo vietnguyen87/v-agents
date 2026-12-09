@@ -81,8 +81,8 @@ func newGoldenServer(t *testing.T) goldenServer {
 	inbox := testInbox(db, log)
 	approvals := approval.NewManager(db, time.Minute)
 	use := usage.NewTracker(db)
-	audit := security.NewAuditor(db, log)
-	tokens := security.NewTokenStore(db, 5, time.Minute)
+	audit := security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log)
+	tokens := security.NewTokenStore(sqlite.NewTokenRepo(db), domain.SystemClock, 5, time.Minute)
 	ws := workspace.NewManager(db, security.NewPathGuard([]string{"/golden/repos"}), "/golden/worktrees")
 	monitor := resource.NewMonitor(db, bus, log, dir, resource.Thresholds{CPU: 90, Memory: 85, Disk: 95},
 		time.Minute, time.Minute, time.Hour)

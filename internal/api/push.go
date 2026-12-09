@@ -155,7 +155,7 @@ func (s *Server) pushSubscribe(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	s.d.Audit.Record(actor(c), "push.subscribe", pushHost(req.Endpoint), "")
+	s.d.Audit.Record(c.Request.Context(), actor(c), "push.subscribe", pushHost(req.Endpoint), "")
 	c.JSON(http.StatusOK, gin.H{"subscribed": true})
 }
 
@@ -171,7 +171,7 @@ func (s *Server) pushUnsubscribe(c *gin.Context) {
 		return
 	}
 	if deleted {
-		s.d.Audit.Record(actor(c), "push.unsubscribe", pushHost(req.Endpoint), "")
+		s.d.Audit.Record(c.Request.Context(), actor(c), "push.unsubscribe", pushHost(req.Endpoint), "")
 	}
 	c.JSON(http.StatusOK, gin.H{"deleted": deleted})
 }
@@ -201,6 +201,6 @@ func (s *Server) pushTest(c *gin.Context) {
 	if err != nil {
 		detail, msg = err.Error(), err.Error()
 	}
-	s.d.Audit.Record(actor(c), "push.test", pushHost(req.Endpoint), detail)
+	s.d.Audit.Record(c.Request.Context(), actor(c), "push.test", pushHost(req.Endpoint), detail)
 	c.JSON(http.StatusOK, gin.H{"ok": err == nil, "error": msg})
 }

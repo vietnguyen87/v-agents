@@ -82,7 +82,7 @@ func (s *Server) setThresholds(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	s.d.Audit.Record(actor(c), "host.thresholds", "", strconv.FormatFloat(th.CPU, 'f', 0, 64)+"/"+strconv.FormatFloat(th.Memory, 'f', 0, 64)+"/"+strconv.FormatFloat(th.Disk, 'f', 0, 64))
+	s.d.Audit.Record(c.Request.Context(), actor(c), "host.thresholds", "", strconv.FormatFloat(th.CPU, 'f', 0, 64)+"/"+strconv.FormatFloat(th.Memory, 'f', 0, 64)+"/"+strconv.FormatFloat(th.Disk, 'f', 0, 64))
 	c.JSON(http.StatusOK, th)
 }
 
@@ -155,7 +155,7 @@ func (s *Server) addRepo(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	s.d.Audit.Record(actor(c), "repository.add", repo.ID, repo.Path)
+	s.d.Audit.Record(c.Request.Context(), actor(c), "repository.add", repo.ID, repo.Path)
 	c.JSON(http.StatusCreated, repositoryRowDTO(repo))
 }
 
@@ -534,11 +534,11 @@ func (s *Server) decide(c *gin.Context, approve bool) {
 	rec, err := s.d.Approvals.Decide(approval.Response{ID: c.Param("id"), TaskID: req.TaskID, Approve: approve, Note: req.Note})
 	verdict := map[bool]string{true: "approve", false: "reject"}[approve]
 	if err != nil {
-		s.d.Audit.Record(actor(c), "approval."+verdict+".refused", c.Param("id"), err.Error())
+		s.d.Audit.Record(c.Request.Context(), actor(c), "approval."+verdict+".refused", c.Param("id"), err.Error())
 		fail(c, err)
 		return
 	}
-	s.d.Audit.Record(actor(c), "approval."+verdict, rec.ID, approval.Describe(rec))
+	s.d.Audit.Record(c.Request.Context(), actor(c), "approval."+verdict, rec.ID, approval.Describe(rec))
 	c.JSON(http.StatusOK, approvalRowDTO(rec))
 }
 
@@ -555,11 +555,11 @@ func (s *Server) answer(c *gin.Context) {
 	}
 	rec, err := s.d.Approvals.Answer(c.Param("id"), req.TaskID, req.Answers)
 	if err != nil {
-		s.d.Audit.Record(actor(c), "approval.answer.refused", c.Param("id"), err.Error())
+		s.d.Audit.Record(c.Request.Context(), actor(c), "approval.answer.refused", c.Param("id"), err.Error())
 		fail(c, err)
 		return
 	}
-	s.d.Audit.Record(actor(c), "approval.answer", rec.ID, approval.Describe(rec))
+	s.d.Audit.Record(c.Request.Context(), actor(c), "approval.answer", rec.ID, approval.Describe(rec))
 	c.JSON(http.StatusOK, approvalRowDTO(rec))
 }
 
@@ -619,12 +619,12 @@ func (s *Server) usageSummary(c *gin.Context) {
 }
 
 func (s *Server) auditLog(c *gin.Context) {
-	l, err := s.d.Audit.Recent(100)
+	l, err := s.d.Audit.Recent(c.Request.Context(), 100)
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"audit": auditRowsDTO(l)})
+	c.JSON(http.StatusOK, gin.H{"audit": mapAll(l, toAuditLogDTO)})
 }
 
 // hook receives provider hook events from agent processes on this host.

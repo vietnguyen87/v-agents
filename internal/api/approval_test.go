@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage/sqlite"
 )
@@ -27,7 +28,7 @@ func TestApprovalAPIRefusesCutInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	approvals := approval.NewManager(db, time.Minute)
-	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(db, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
+	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
 	r := gin.New()
 	r.GET("/approvals", s.listApprovals)
 	r.POST("/approvals/:id/approve", s.approve)
@@ -66,7 +67,7 @@ func TestApprovalAPIAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	approvals := approval.NewManager(db, time.Minute)
-	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(db, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
+	s := &Server{d: Deps{Approvals: approvals, Audit: security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, slog.New(slog.NewTextHandler(io.Discard, nil)))}}
 	r := gin.New()
 	r.POST("/approvals/:id/approve", s.approve)
 	r.POST("/approvals/:id/answer", s.answer)

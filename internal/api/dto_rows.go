@@ -48,7 +48,3 @@ func hostMetricRowsDTO(ms []storage.HostMetric) []hostMetricDTO {
 func commandHistoryRowsDTO(hs []storage.CommandHistory) []commandHistoryDTO {
 	return mapAll(hs, func(h storage.CommandHistory) commandHistoryDTO { return toCommandHistoryDTO(domain.CommandHistory(h)) })
 }
-
-func auditRowsDTO(ls []storage.AuditLog) []auditLogDTO {
-	return mapAll(ls, func(l storage.AuditLog) auditLogDTO { return toAuditLogDTO(domain.AuditLog(l)) })
-}

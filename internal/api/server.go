@@ -257,7 +257,7 @@ func (s *Server) auth(c *gin.Context) {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "authentication required", "code": "auth_required"})
 		return
 	}
-	client, err := s.d.Tokens.Verify(token, remoteIP(c.Request))
+	client, err := s.d.Tokens.Verify(c.Request.Context(), token, remoteIP(c.Request))
 	if err != nil {
 		code := http.StatusUnauthorized
 		if errors.Is(err, security.ErrLockedOut) {
@@ -276,7 +276,7 @@ func (s *Server) auth(c *gin.Context) {
 func (s *Server) auditAuthFailure(r *http.Request, err error) {
 	var ae *security.AuthError
 	if errors.As(err, &ae) && ae.Action != "" {
-		s.d.Audit.Record(remoteIP(r), ae.Action, r.URL.Path, ae.Detail)
+		s.d.Audit.Record(r.Context(), remoteIP(r), ae.Action, r.URL.Path, ae.Detail)
 	}
 }
 

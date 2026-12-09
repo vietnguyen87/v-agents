@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/notification/webpush"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
@@ -38,7 +39,7 @@ func pushRouter(t *testing.T, enabled bool) (*gin.Engine, *gorm.DB, string) {
 		db.Create(&storage.ClientToken{ID: id, Name: id, TokenHash: "h-" + id, CreatedAt: time.Now().UTC()})
 	}
 	subs := testSubs(db)
-	d := Deps{Audit: security.NewAuditor(db, log), PushSubs: subs}
+	d := Deps{Audit: security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), PushSubs: subs}
 	if enabled {
 		key, err := webpush.LoadOrCreateKey(context.Background(), sqlite.NewVAPIDKeyRepo(db))
 		if err != nil {

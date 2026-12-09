@@ -15,6 +15,7 @@ import (
 
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
@@ -35,7 +36,7 @@ func TestListNotificationsAttachesState(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	approvals := approval.NewManager(db, time.Minute)
 	tasks := task.NewManager(db, testBus(db, log), nil, nil, nil, approvals,
-		usage.NewTracker(db), security.NewAuditor(db, log), testInbox(db, log), log, task.Options{})
+		usage.NewTracker(db), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
 	now := time.Now().UTC()
 
 	for id, st := range map[string]storage.TaskStatus{
@@ -154,7 +155,7 @@ func TestInboxCarriesOpenQuestion(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	approvals := approval.NewManager(db, time.Minute)
 	tasks := task.NewManager(db, testBus(db, log), nil, nil, nil, approvals,
-		usage.NewTracker(db), security.NewAuditor(db, log), testInbox(db, log), log, task.Options{})
+		usage.NewTracker(db), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
 	now := time.Now().UTC()
 	db.Create(&storage.Task{ID: "q", Title: "q", Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
 		Status: storage.StatusWaitingForApproval, CreatedAt: now, UpdatedAt: now, LastActivityAt: now})

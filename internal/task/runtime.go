@@ -402,7 +402,7 @@ func (m *Manager) closeAnsweredInTerminal(t storage.Task, p map[string]any) {
 }
 
 func (m *Manager) announceAnsweredInTerminal(t storage.Task, rec storage.ApprovalRequest) {
-	m.audit.Record("user", "approval.answered_in_terminal", rec.ID, approval.Describe(rec))
+	m.audit.Record(context.Background(), "user", "approval.answered_in_terminal", rec.ID, approval.Describe(rec))
 	m.bus.Publish(context.Background(), event.Draft{Type: event.ApprovalDecided, Source: "permission-manager", TaskID: t.ID, SessionID: t.SessionID,
 		Message: fmt.Sprintf("%s: %s answered in the terminal", t.Title, rec.Action),
 		Payload: map[string]any{"approval_id": rec.ID, "decision": string(storage.ApprovalAnswered)}})
@@ -453,7 +453,7 @@ func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string
 			verdict = string(storage.ApprovalAnswered)
 		}
 		m.setStatusIf(t.ID, storage.StatusRunning, "approval "+verdict+" delivered to provider", storage.StatusWaitingForApproval)
-		m.audit.Record("user", "approval."+verdict, rec.ID, approval.Describe(rec))
+		m.audit.Record(context.Background(), "user", "approval."+verdict, rec.ID, approval.Describe(rec))
 		m.bus.Publish(context.Background(), event.Draft{Type: event.ApprovalDecided, Source: "permission-manager", TaskID: t.ID, SessionID: t.SessionID,
 			Message: fmt.Sprintf("%s: %s %s (delivered to %s)", t.Title, verdict, rec.Action, t.Provider),
 			Payload: map[string]any{"approval_id": rec.ID, "decision": verdict}})
@@ -463,7 +463,7 @@ func (m *Manager) onPermission(ctx context.Context, t storage.Task, p map[string
 		return hookclient.Decision{ApprovalID: rec.ID}, ctx.Err()
 	case <-timer.C:
 		if m.approvals.Expire(rec.ID, "no answer before timeout") {
-			m.audit.Record("permission-manager", "approval.expired", rec.ID, approval.Describe(rec))
+			m.audit.Record(context.Background(), "permission-manager", "approval.expired", rec.ID, approval.Describe(rec))
 			m.bus.Publish(context.Background(), event.Draft{Type: event.AgentPermission, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
 				SessionID: t.SessionID, Message: t.Title + ": no answer in time — the provider's own prompt is now shown in the terminal",
 				Payload: map[string]any{"expired_approval_id": rec.ID}})

@@ -215,7 +215,7 @@ func (m *Manager) Create(req CreateRequest, actor string) (storage.Task, error) 
 	if err := m.db.Create(&t).Error; err != nil {
 		return t, err
 	}
-	m.audit.Record(actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s isolation=%s base_ref=%s",
+	m.audit.Record(context.Background(), actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s isolation=%s base_ref=%s",
 		t.Provider, t.Category, t.WorkingDir, t.Isolation, t.BaseRef))
 	m.bus.Publish(context.Background(), event.Draft{Type: event.TaskCreated, Source: "task-manager", TaskID: t.ID,
 		Message: "Task created: " + t.Title, Payload: map[string]any{"status": t.Status, "provider": t.Provider}})
@@ -340,7 +340,7 @@ func (m *Manager) transitionLocked(t *storage.Task, to storage.TaskStatus, reaso
 		return err
 	}
 	if from != to {
-		m.audit.Record("task-manager", "task.transition", t.ID, fmt.Sprintf("%s -> %s %s", from, to, reason))
+		m.audit.Record(context.Background(), "task-manager", "task.transition", t.ID, fmt.Sprintf("%s -> %s %s", from, to, reason))
 		m.bus.Publish(context.Background(), event.Draft{Type: event.TaskStatusChanged, Source: "task-manager", TaskID: t.ID, SessionID: t.SessionID,
 			Message: fmt.Sprintf("%s: %s → %s", t.Title, from, to), Payload: map[string]any{"from": from, "to": to, "reason": reason}})
 	}
@@ -368,7 +368,7 @@ func (m *Manager) Start(id, actor string) (storage.Task, error) {
 	if ok, why := m.reg.Detect(prov); !ok {
 		return t, fmt.Errorf("provider %s is not available: %s", t.Provider, why)
 	}
-	m.audit.Record(actor, "task.start", t.ID, "")
+	m.audit.Record(context.Background(), actor, "task.start", t.ID, "")
 	if m.activeCount() >= int64(m.opt.MaxConcurrent) {
 		err := m.transitionLocked(&t, storage.StatusQueued, fmt.Sprintf("waiting for a free slot (max %d concurrent tasks)", m.opt.MaxConcurrent), nil)
 		return t, err
@@ -594,7 +594,7 @@ func (m *Manager) end(id, actor string, to storage.TaskStatus, reason, action st
 		return t, err
 	}
 	m.mu.Unlock()
-	m.audit.Record(actor, action, t.ID, "")
+	m.audit.Record(context.Background(), actor, action, t.ID, "")
 	m.approvals.CancelForTask(t.ID, reason)
 	if wasActive {
 		if s, err := m.Session(t.SessionID); err == nil {
@@ -644,7 +644,7 @@ func (m *Manager) Resume(id, actor string) (storage.Task, error) {
 		m.closeSession(old)
 		m.db.Model(&old).Updates(map[string]any{"state": storage.SessionEnded, "ended_at": time.Now().UTC()})
 	}
-	m.audit.Record(actor, "task.resume", t.ID, nonEmpty(t.ProviderSessionID, "new session"))
+	m.audit.Record(context.Background(), actor, "task.resume", t.ID, nonEmpty(t.ProviderSessionID, "new session"))
 	return t, m.launchLocked(&t, t.ProviderSessionID)
 }
 
@@ -760,7 +760,7 @@ func (m *Manager) SendInput(sessionID, text string, keys []string, actor string)
 	if err := m.tmux.SendKeys(s.TmuxSession, keys...); err != nil {
 		return err
 	}
-	m.audit.Record(actor, "terminal.input", s.ID, fmt.Sprintf("chars=%d keys=%v", len(text), keys))
+	m.audit.Record(context.Background(), actor, "terminal.input", s.ID, fmt.Sprintf("chars=%d keys=%v", len(text), keys))
 	return nil
 }
 
@@ -795,7 +795,7 @@ func (m *Manager) Reply(taskID, text, actor string) (storage.Task, error) {
 	if err := m.SendInput(t.SessionID, text, []string{"Enter"}, actor); err != nil {
 		return t, err
 	}
-	m.audit.Record(actor, "task.reply", t.ID, fmt.Sprintf("chars=%d", n))
+	m.audit.Record(context.Background(), actor, "task.reply", t.ID, fmt.Sprintf("chars=%d", n))
 	// The question is answered: its inbox entries no longer need attention.
 	if err := m.inbox.MarkWaitingInputRead(context.Background(), t.ID); err != nil {
 		m.log.Warn("reply sent but its inbox entries were not marked read", "task", t.ID, "err", err)

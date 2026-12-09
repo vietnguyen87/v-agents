@@ -37,7 +37,7 @@ func (m *Manager) prepareWorktree(t storage.Task) {
 		lines = append([]string{workspace.IncludeFile + " — " + err.Error()}, lines...)
 	}
 	if res.Copied > 0 || len(res.Skipped) > 0 || len(lines) > 0 {
-		m.audit.Record("task-manager", "worktree.include", t.ID, fmt.Sprintf("copied=%d bytes=%d skipped=%d",
+		m.audit.Record(context.Background(), "task-manager", "worktree.include", t.ID, fmt.Sprintf("copied=%d bytes=%d skipped=%d",
 			res.Copied, res.Bytes, len(res.Skipped)+len(res.Unsupported)))
 	}
 	if len(lines) == 0 {
@@ -65,7 +65,7 @@ func (m *Manager) startPoint(t storage.Task) (commit string, warning *event.Draf
 	resolve, remote, branch, err := workspace.StartRef(t.RepoPath, ref)
 	if err == nil && remote != "" {
 		fetchErr = workspace.FetchRef(t.RepoPath, remote, branch)
-		m.audit.Record("task-manager", "worktree.fetch", t.ID, fmt.Sprintf("ref=%s ok=%t", ref, fetchErr == nil))
+		m.audit.Record(context.Background(), "task-manager", "worktree.fetch", t.ID, fmt.Sprintf("ref=%s ok=%t", ref, fetchErr == nil))
 	}
 	if err == nil {
 		commit, err = workspace.ResolveStart(t.RepoPath, resolve)
@@ -214,10 +214,10 @@ func (m *Manager) Archive(id, actor string, opt ArchiveOptions) (TaskResult, err
 		}
 		t.Archived = true
 		if !m.hasLiveWorktree(t) {
-			m.audit.Record(actor, "task.archive", t.ID, "")
+			m.audit.Record(context.Background(), actor, "task.archive", t.ID, "")
 			return TaskResult{Task: t}, nil
 		}
-		m.audit.Record(actor, "task.archive", t.ID, "worktree=kept reason=user_choice")
+		m.audit.Record(context.Background(), actor, "task.archive", t.ID, "worktree=kept reason=user_choice")
 		return TaskResult{Task: t, Worktree: &WorktreeOutcome{KeptReason: KeptByUser}}, nil
 	}
 	if err := m.claimWorktreeLocked(id); err != nil {
@@ -240,7 +240,7 @@ func (m *Manager) Archive(id, actor string, opt ArchiveOptions) (TaskResult, err
 	if err := m.db.Model(&storage.Task{}).Where("id = ?", t.ID).Updates(updates).Error; err != nil {
 		return TaskResult{Task: t}, err
 	}
-	m.audit.Record(actor, "task.archive", t.ID, outcomeAudit(out, p))
+	m.audit.Record(context.Background(), actor, "task.archive", t.ID, outcomeAudit(out, p))
 	if out.KeptReason != "" {
 		m.warnKept(t, out, p)
 	}
@@ -284,7 +284,7 @@ func (m *Manager) RemoveWorktree(id, actor, lossHash string) (TaskResult, error)
 			return TaskResult{Task: t}, err
 		}
 	}
-	m.audit.Record(actor, "task.worktree_remove", t.ID, outcomeAudit(out, p))
+	m.audit.Record(context.Background(), actor, "task.worktree_remove", t.ID, outcomeAudit(out, p))
 	t, _ = m.Get(id)
 	return TaskResult{Task: t, Worktree: &out}, nil
 }
@@ -421,7 +421,7 @@ func (m *Manager) restoreWorktreeLocked(t *storage.Task) error {
 		return err
 	}
 	t.WorktreeRemovedAt = nil
-	m.audit.Record("task-manager", "worktree.restore", t.ID, "branch="+t.Branch)
+	m.audit.Record(context.Background(), "task-manager", "worktree.restore", t.ID, "branch="+t.Branch)
 	m.prepareWorktree(*t)
 	return nil
 }

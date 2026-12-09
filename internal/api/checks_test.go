@@ -14,6 +14,7 @@ import (
 
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/approval"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
@@ -29,7 +30,7 @@ func TestTaskChecksEndpoint(t *testing.T) {
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tasks := task.NewManager(db, testBus(db, log), agent.NewRegistry(), nil, nil, approval.NewManager(db, time.Minute),
-		usage.NewTracker(db), security.NewAuditor(db, log), testInbox(db, log), log, task.Options{})
+		usage.NewTracker(db), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
 	now := time.Now().UTC()
 	db.Create(&storage.Task{ID: "t1", Title: "t1", Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
 		WorkingDir: filepath.Join(t.TempDir(), "gone"), SessionID: "s1", Status: storage.StatusCompleted,

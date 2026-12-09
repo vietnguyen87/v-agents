@@ -96,7 +96,7 @@ func TestDTOJSONMatchesRows(t *testing.T) {
 		},
 		"audit": func() (any, any) {
 			r := filled[storage.AuditLog]()
-			return r, auditRowsDTO([]storage.AuditLog{r})[0]
+			return r, toAuditLogDTO(domain.AuditLog(r))
 		},
 	}
 	for name, pair := range cases {

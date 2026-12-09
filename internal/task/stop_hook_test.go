@@ -36,7 +36,7 @@ func newHookManager(t *testing.T) (*Manager, *event.Bus, *notification.Inbox) {
 	inbox := notification.NewInbox(sqlite.NewNotificationRepo(db), domain.SystemClock, log)
 	bus.AddProjector(inbox.Project)
 	m := NewManager(db, bus, nil, nil, nil, approval.NewManager(db, time.Minute), usage.NewTracker(db),
-		security.NewAuditor(db, log), inbox, log, Options{})
+		security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), inbox, log, Options{})
 	return m, bus, inbox
 }
 

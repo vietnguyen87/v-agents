@@ -16,6 +16,7 @@ import (
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/config"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
@@ -33,7 +34,7 @@ func TestReplyGuards(t *testing.T) {
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tasks := task.NewManager(db, testBus(db, log), nil, nil, nil, approval.NewManager(db, time.Minute),
-		usage.NewTracker(db), security.NewAuditor(db, log), testInbox(db, log), log, task.Options{})
+		usage.NewTracker(db), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
 	now := time.Now().UTC()
 	for id, st := range map[string]storage.TaskStatus{"run": storage.StatusRunning, "wait": storage.StatusWaitingForInput} {
 		db.Create(&storage.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
