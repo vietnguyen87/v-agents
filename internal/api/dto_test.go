@@ -88,7 +88,7 @@ func TestDTOJSONMatchesRows(t *testing.T) {
 		},
 		"metric": func() (any, any) {
 			r := filled[storage.HostMetric]()
-			return r, hostMetricRowsDTO([]storage.HostMetric{r})[0]
+			return r, toHostMetricDTO(domain.HostMetric(r))
 		},
 		"command": func() (any, any) {
 			r := filled[storage.CommandHistory]()

@@ -41,7 +41,7 @@ func Screenshot(path, exe, version string, web fs.FS) error {
 			return err
 		}
 	}
-	sb.App.Monitor.Sample()
+	sb.App.Monitor.Sample(context.Background())
 	img := snapshot.Render(collect(sb, "Sandbox run with the built-in mock agent (no AI provider contacted)"))
 	if dir := filepath.Dir(path); dir != "" {
 		os.MkdirAll(dir, 0o755)

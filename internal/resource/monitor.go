@@ -6,19 +6,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"runtime"
 	"sync"
 	"time"
 
-	"github.com/shirou/gopsutil/v4/cpu"
-	"github.com/shirou/gopsutil/v4/disk"
-	"github.com/shirou/gopsutil/v4/load"
-	"github.com/shirou/gopsutil/v4/mem"
-	"gorm.io/gorm"
-
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/storage"
 )
 
 // Thresholds in percent. Zero disables a check.
@@ -26,12 +19,6 @@ type Thresholds struct {
 	CPU    float64 `json:"cpu_percent"`
 	Memory float64 `json:"memory_percent"`
 	Disk   float64 `json:"disk_percent"`
-}
-
-// Counter supplies agent session and task counts from the task manager.
-type Counter interface {
-	ActiveSessionCount() int
-	RunningTaskCount() int
 }
 
 // Snapshot is the latest host status.
@@ -57,8 +44,10 @@ type Snapshot struct {
 }
 
 type Monitor struct {
-	db        *gorm.DB
-	bus       *event.Bus
+	repo      MetricRepository
+	sampler   Sampler
+	events    Events
+	now       domain.Clock
 	log       *slog.Logger
 	diskPath  string
 	interval  time.Duration
@@ -72,9 +61,11 @@ type Monitor struct {
 	lastAlert  map[string]time.Time
 }
 
-func NewMonitor(db *gorm.DB, bus *event.Bus, log *slog.Logger, diskPath string, th Thresholds, interval, cooldown, retention time.Duration) *Monitor {
-	return &Monitor{db: db, bus: bus, log: log, diskPath: diskPath, thresholds: th, interval: interval,
-		cooldown: cooldown, retention: retention, lastAlert: map[string]time.Time{}}
+// NewMonitor returns a monitor. events may be nil (no alerts).
+func NewMonitor(repo MetricRepository, sampler Sampler, events Events, now domain.Clock, log *slog.Logger,
+	diskPath string, th Thresholds, interval, cooldown, retention time.Duration) *Monitor {
+	return &Monitor{repo: repo, sampler: sampler, events: events, now: now, log: log, diskPath: diskPath,
+		thresholds: th, interval: interval, cooldown: cooldown, retention: retention, lastAlert: map[string]time.Time{}}
 }
 
 // SetCounter wires the task manager in after construction.
@@ -95,7 +86,7 @@ func (m *Monitor) SetThresholds(th Thresholds) error {
 
 // Run samples until ctx ends.
 func (m *Monitor) Run(ctx context.Context) {
-	m.Sample()
+	m.Sample(ctx)
 	t := time.NewTicker(m.interval)
 	defer t.Stop()
 	prune := time.NewTicker(time.Hour)
@@ -105,29 +96,27 @@ func (m *Monitor) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			m.Sample()
+			m.Sample(ctx)
 		case <-prune.C:
-			m.db.Where("created_at < ?", time.Now().UTC().Add(-m.retention)).Delete(&storage.HostMetric{})
+			m.prune(ctx)
 		}
 	}
 }
 
+// prune drops samples older than the retention period.
+func (m *Monitor) prune(ctx context.Context) {
+	if err := m.repo.DeleteBefore(ctx, m.now().Add(-m.retention)); err != nil && m.log != nil {
+		m.log.Warn("pruning host metrics failed", "err", err)
+	}
+}
+
 // Sample takes one measurement, stores it and checks thresholds.
-func (m *Monitor) Sample() Snapshot {
-	s := Snapshot{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUCores: runtime.NumCPU(), DiskPath: m.diskPath, SampledAt: time.Now().UTC()}
-	s.Hostname, _ = os.Hostname()
-	if p, err := cpu.Percent(200*time.Millisecond, false); err == nil && len(p) > 0 {
-		s.CPUPercent = round1(p[0])
-	}
-	if v, err := mem.VirtualMemory(); err == nil {
-		s.MemPercent, s.MemUsedBytes, s.MemTotalBytes = round1(v.UsedPercent), v.Used, v.Total
-	}
-	if d, err := disk.Usage(m.diskPath); err == nil {
-		s.DiskPercent, s.DiskUsedBytes, s.DiskTotalBytes = round1(d.UsedPercent), d.Used, d.Total
-	}
-	if l, err := load.Avg(); err == nil {
-		s.Load1 = l.Load1
-	}
+func (m *Monitor) Sample(ctx context.Context) Snapshot {
+	st := m.sampler.Sample(m.diskPath)
+	s := Snapshot{Hostname: st.Hostname, OS: runtime.GOOS, Arch: runtime.GOARCH, CPUCores: runtime.NumCPU(),
+		CPUPercent: round1(st.CPUPercent), MemPercent: round1(st.MemPercent), MemUsedBytes: st.MemUsedBytes,
+		MemTotalBytes: st.MemTotalBytes, DiskPercent: round1(st.DiskPercent), DiskUsedBytes: st.DiskUsedBytes,
+		DiskTotalBytes: st.DiskTotalBytes, DiskPath: m.diskPath, Load1: st.Load1, SampledAt: m.now()}
 	if m.counter != nil {
 		s.ActiveSessions = m.counter.ActiveSessionCount()
 		s.RunningTasks = m.counter.RunningTaskCount()
@@ -135,16 +124,21 @@ func (m *Monitor) Sample() Snapshot {
 	m.mu.RLock()
 	s.Thresholds = m.thresholds
 	m.mu.RUnlock()
-	s.Exceeded = m.check(s)
+	s.Exceeded = m.check(ctx, s)
 	m.mu.Lock()
 	m.last = s
 	m.mu.Unlock()
-	m.db.Create(&storage.HostMetric{CPUPercent: s.CPUPercent, MemPercent: s.MemPercent, DiskPercent: s.DiskPercent,
+	err := m.repo.Insert(ctx, domain.HostMetric{CPUPercent: s.CPUPercent, MemPercent: s.MemPercent, DiskPercent: s.DiskPercent,
 		Load1: s.Load1, ActiveSessions: s.ActiveSessions, RunningTasks: s.RunningTasks, CreatedAt: s.SampledAt})
+	if err != nil && m.log != nil {
+		m.log.Warn("storing a host metric failed", "err", err)
+	}
 	return s
 }
 
-func (m *Monitor) check(s Snapshot) []string {
+// check lists the metrics at or above their threshold and alerts for each one whose
+// cooldown has passed.
+func (m *Monitor) check(ctx context.Context, s Snapshot) []string {
 	var exceeded []string
 	checks := []struct {
 		name      string
@@ -155,21 +149,25 @@ func (m *Monitor) check(s Snapshot) []string {
 			continue
 		}
 		exceeded = append(exceeded, c.name)
+		now := m.now()
 		m.mu.Lock()
 		last := m.lastAlert[c.name]
-		due := time.Since(last) >= m.cooldown
+		due := now.Sub(last) >= m.cooldown
 		if due {
-			m.lastAlert[c.name] = time.Now()
+			m.lastAlert[c.name] = now
 		}
 		m.mu.Unlock()
-		if due && m.bus != nil {
+		if due && m.events != nil {
 			sev := event.SevWarning
 			if c.value >= 98 {
 				sev = event.SevCritical
 			}
-			m.bus.Publish(context.Background(), event.Draft{Type: event.HostThreshold, Source: "resource-monitor", Severity: sev,
+			_, err := m.events.Publish(ctx, event.Draft{Type: event.HostThreshold, Source: "resource-monitor", Severity: sev,
 				Message: fmt.Sprintf("%s usage %.1f%% is above the %.0f%% threshold", c.name, c.value, c.th),
 				Payload: map[string]any{"metric": c.name, "value": c.value, "threshold": c.th}})
+			if err != nil && m.log != nil {
+				m.log.Warn("publishing a threshold alert failed", "metric", c.name, "err", err)
+			}
 		}
 	}
 	return exceeded
@@ -183,12 +181,11 @@ func (m *Monitor) Last() Snapshot {
 }
 
 // History returns samples newer than since, oldest first.
-func (m *Monitor) History(since time.Time, limit int) ([]storage.HostMetric, error) {
+func (m *Monitor) History(ctx context.Context, since time.Time, limit int) ([]domain.HostMetric, error) {
 	if limit <= 0 || limit > 2000 {
 		limit = 240
 	}
-	var out []storage.HostMetric
-	err := m.db.Where("created_at >= ?", since).Order("id DESC").Limit(limit).Find(&out).Error
+	out, err := m.repo.Recent(ctx, since, limit)
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}

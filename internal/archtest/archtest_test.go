@@ -34,6 +34,7 @@ var adapters = map[string]string{
 	"internal/power":                "OS keep-awake adapter (caffeinate)",
 	"internal/notification/webpush": "Web Push sender (HTTP to push services)",
 	"internal/notification/webhook": "Teams webhook sender (HTTP)",
+	"internal/sysmetrics":           "host CPU/memory/disk reader (gopsutil)",
 }
 
 // forbidden third-party and standard library imports (exact or as a path prefix) for
@@ -56,8 +57,6 @@ var allowlist = map[string][]string{
 	"internal/agent":    {"os/exec"},
 	"internal/approval": {"gorm.io/gorm"},
 	"internal/command":  {"gorm.io/gorm"},
-	"internal/resource": {"github.com/shirou/gopsutil/v4/cpu", "github.com/shirou/gopsutil/v4/disk",
-		"github.com/shirou/gopsutil/v4/load", "github.com/shirou/gopsutil/v4/mem", "gorm.io/gorm"},
 	"internal/task": {"gorm.io/gorm", "gorm.io/gorm/clause", module + "internal/agent/hookclient",
 		module + "internal/session"},
 	"internal/workspace": {"gorm.io/gorm", "os/exec"},

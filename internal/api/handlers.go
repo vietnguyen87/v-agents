@@ -63,13 +63,13 @@ func (s *Server) hostResources(c *gin.Context) {
 	if hours <= 0 || hours > 72 {
 		hours = 1
 	}
-	hist, err := s.d.Monitor.History(time.Now().UTC().Add(-time.Duration(hours)*time.Hour), 0)
+	hist, err := s.d.Monitor.History(c.Request.Context(), time.Now().UTC().Add(-time.Duration(hours)*time.Hour), 0)
 	if err != nil {
 		fail(c, err)
 		return
 	}
 	totals, _ := s.d.Usage.Summary(c.Request.Context(), time.Time{})
-	c.JSON(http.StatusOK, gin.H{"current": s.d.Monitor.Last(), "history": hostMetricRowsDTO(hist), "usage": totals})
+	c.JSON(http.StatusOK, gin.H{"current": s.d.Monitor.Last(), "history": mapAll(hist, toHostMetricDTO), "usage": totals})
 }
 
 func (s *Server) setThresholds(c *gin.Context) {

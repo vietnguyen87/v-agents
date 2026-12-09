@@ -38,6 +38,7 @@ import (
 	"personal-ai-workspace/internal/session"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
+	"personal-ai-workspace/internal/sysmetrics"
 	"personal-ai-workspace/internal/task"
 	"personal-ai-workspace/internal/usage"
 	"personal-ai-workspace/internal/workspace"
@@ -111,7 +112,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		a.Providers.Register(&mock.Provider{HostdPath: opt.HostdPath})
 	}
 
-	a.Monitor = resource.NewMonitor(db, a.Bus, log, cfg.Storage.DataDir,
+	a.Monitor = resource.NewMonitor(sqlite.NewMetricRepo(db), sysmetrics.Sampler{}, a.Bus, a.Clock, log, cfg.Storage.DataDir,
 		resource.Thresholds{CPU: cfg.Resources.CPUPercentThreshold, Memory: cfg.Resources.MemoryPercentThreshold, Disk: cfg.Resources.DiskPercentThreshold},
 		config.Seconds(max(cfg.Resources.SampleIntervalSeconds, 2)), config.Seconds(cfg.Resources.AlertCooldownSeconds),
 		time.Duration(max(cfg.Resources.MetricRetentionHours, 1))*time.Hour)

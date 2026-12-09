@@ -30,6 +30,7 @@ import (
 	"personal-ai-workspace/internal/session"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
+	"personal-ai-workspace/internal/sysmetrics"
 	"personal-ai-workspace/internal/task"
 	"personal-ai-workspace/internal/usage"
 	"personal-ai-workspace/internal/workspace"
@@ -84,7 +85,7 @@ func newGoldenServer(t *testing.T) goldenServer {
 	audit := security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log)
 	tokens := security.NewTokenStore(sqlite.NewTokenRepo(db), domain.SystemClock, 5, time.Minute)
 	ws := workspace.NewManager(db, security.NewPathGuard([]string{"/golden/repos"}), "/golden/worktrees")
-	monitor := resource.NewMonitor(db, bus, log, dir, resource.Thresholds{CPU: 90, Memory: 85, Disk: 95},
+	monitor := resource.NewMonitor(sqlite.NewMetricRepo(db), sysmetrics.Sampler{}, bus, domain.SystemClock, log, dir, resource.Thresholds{CPU: 90, Memory: 85, Disk: 95},
 		time.Minute, time.Minute, time.Hour)
 	tasks := task.NewManager(db, bus, agent.NewRegistry(), tmux, ws, approvals, use, audit, inbox, log, task.Options{
 		MaxConcurrent: 3, SessionPrefix: "golden", DefaultBaseRef: "main", DefaultIsolation: "worktree",
