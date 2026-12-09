@@ -178,12 +178,16 @@ func (mon *Monitor) finishLocked(ctx context.Context, t *domain.Task, s *domain.
 			Message: fmt.Sprintf("%s failed (exit code %d)", t.Title, code), Payload: map[string]any{"exit_code": code}})
 }
 
-// schedule starts queued tasks while slots are free (oldest first).
+// schedule starts queued tasks while slots are free (oldest first). When the active count
+// cannot be read it stops (activeCount logs it); the next poll tries again.
 func (mon *Monitor) schedule(ctx context.Context) {
 	mon.mu.Lock()
 	defer mon.mu.Unlock()
 	tried := map[string]bool{} // a task whose launch could not be stored stays queued: try it once per call
-	for mon.activeCount(ctx) < int64(mon.opt.MaxConcurrent) {
+	for {
+		if n, err := mon.activeCount(ctx); err != nil || n >= int64(mon.opt.MaxConcurrent) {
+			return
+		}
 		t, ok, err := mon.d.Tasks.OldestQueued(ctx)
 		if err != nil || !ok || tried[t.ID] {
 			return

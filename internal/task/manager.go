@@ -29,6 +29,10 @@ var (
 	ErrHookUnauthorized = errors.New("hook token does not match the task")
 	// ErrNotWaiting means a reply arrived for a task that is no longer waiting for input.
 	ErrNotWaiting = fmt.Errorf("%w: the task is no longer waiting for your input", ErrInvalidState)
+	// ErrUnavailable means the task store could not be read (e.g. the database is locked),
+	// so whether the task exists, or how many slots are busy, is unknown. Nothing changed:
+	// trying again is safe. The cause is logged, not returned.
+	ErrUnavailable = errors.New("task store unavailable; try again")
 )
 
 // Options configures the manager.
@@ -118,22 +122,31 @@ func (m *Manager) Poll(ctx context.Context) { m.monitor.Poll(ctx) }
 // Recover reconciles stored tasks with the terminal sessions after a daemon restart.
 func (m *Manager) Recover(ctx context.Context) RecoveryReport { return m.monitor.Recover(ctx) }
 
-// Get loads a task. Any failure to load it is ErrNotFound.
+// Get loads a task. A missing task is ErrNotFound; any other store failure is logged and
+// returned as ErrUnavailable, so a locked database is not reported as a deleted task.
 func (sh *shared) Get(ctx context.Context, id string) (domain.Task, error) {
 	t, err := sh.d.Tasks.Get(ctx, id)
-	if err != nil {
+	switch {
+	case err == nil:
+		return t, nil
+	case errors.Is(err, ErrNotFound):
 		return t, ErrNotFound
+	default:
+		sh.d.Log.Warn("task read failed", "task", id, "err", err)
+		return t, ErrUnavailable
 	}
-	return t, nil
 }
 
-// activeCount counts tasks occupying a slot; 0 when unreadable.
-func (sh *shared) activeCount(ctx context.Context) int64 {
+// activeCount counts tasks occupying a slot. When the count cannot be read it is logged
+// and ErrUnavailable is returned: callers must not launch on an unknown count, or
+// MaxConcurrent could be exceeded.
+func (sh *shared) activeCount(ctx context.Context) (int64, error) {
 	n, err := sh.d.Tasks.CountActive(ctx)
 	if err != nil {
 		sh.d.Log.Warn("counting active tasks failed", "err", err)
+		return 0, ErrUnavailable
 	}
-	return n
+	return n, nil
 }
 
 // transitionLocked moves a task to a new state. The stored change, its audit record, its

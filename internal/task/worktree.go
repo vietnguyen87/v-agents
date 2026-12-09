@@ -247,8 +247,8 @@ func (lc *Lifecycle) Archive(ctx context.Context, id, actor string, opt ArchiveO
 	if out.KeptReason != "" {
 		lc.warnKept(ctx, t, out, p)
 	}
-	t, _ = lc.Get(ctx, id)
-	return TaskResult{Task: t, Worktree: &out}, nil
+	t.Archived, t.WorktreeRemovedAt = true, removedAt
+	return TaskResult{Task: lc.reread(ctx, t), Worktree: &out}, nil
 }
 
 // RemoveWorktree removes the worktree a finished task kept, under the same rules as
@@ -287,10 +287,20 @@ func (lc *Lifecycle) RemoveWorktree(ctx context.Context, id, actor, lossHash str
 		if err := lc.d.Tasks.SetWorktreeRemovedAt(ctx, t.ID, &now); err != nil {
 			return TaskResult{Task: t}, err
 		}
+		t.WorktreeRemovedAt = &now
 	}
 	lc.d.Audit.Record(ctx, actor, "task.worktree_remove", t.ID, outcomeAudit(out, p))
-	t, _ = lc.Get(ctx, id)
-	return TaskResult{Task: t, Worktree: &out}, nil
+	return TaskResult{Task: lc.reread(ctx, t), Worktree: &out}, nil
+}
+
+// reread returns the stored task after a change that already committed. When the read
+// fails (Get logs it) it returns known, the caller's copy with the change applied, and
+// no error: reporting a failure would invite a retry of a change that is already done.
+func (lc *Lifecycle) reread(ctx context.Context, known domain.Task) domain.Task {
+	if t, err := lc.Get(ctx, known.ID); err == nil {
+		return t
+	}
+	return known
 }
 
 // settleWorktree decides and carries out what happens to the task's worktree, with one

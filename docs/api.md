@@ -5,7 +5,7 @@ Base: `http(s)://HOST:PORT`. Every `/api/v1` route except hooks and the stream n
 400 invalid input · 401 auth · 403 disabled by config · 404 not found · 409 conflict/state/duplicate ·
 410 expired · 412 bad confirmation · 421 unknown `Host` · 422 invalid command parameters ·
 429 bad token from a locked-out address (a valid token still works) · 501 unsupported by provider ·
-503 approval store unavailable (nothing changed; try again).
+503 approval or task store unavailable (nothing changed; try again; a missing task is still 404).
 Every route, `/health`, hooks, the stream and the web files included, answers `421`
 `{error, code: "host_not_allowed"}` unless `Host` is `localhost`, `127.0.0.1`, `[::1]`, the bind
 address, or the host of `notifications.app_url` or `server.allowed_origins` (any port).

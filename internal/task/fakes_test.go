@@ -41,13 +41,14 @@ type world struct {
 	approvals map[string]domain.ApprovalRequest
 	audits    []auditEntry
 	fail      map[string]error // store call -> error it returns once
+	skip      map[string]int   // store call -> successful calls left before fail applies
 }
 
 type auditEntry struct{ Actor, Action, Target, Detail string }
 
 func newWorld() *world {
 	return &world{tasks: map[string]domain.Task{}, sessions: map[string]domain.AgentSession{},
-		approvals: map[string]domain.ApprovalRequest{}, fail: map[string]error{}}
+		approvals: map[string]domain.ApprovalRequest{}, fail: map[string]error{}, skip: map[string]int{}}
 }
 
 type txKey struct{}
@@ -67,6 +68,10 @@ func (w *world) call(ctx context.Context, op string, fn func() error) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.fail[op]; err != nil {
+		if w.skip[op] > 0 {
+			w.skip[op]--
+			return fn()
+		}
 		delete(w.fail, op)
 		return err
 	}
@@ -74,9 +79,12 @@ func (w *world) call(ctx context.Context, op string, fn func() error) error {
 }
 
 // failNext makes the next store call named op return err.
-func (w *world) failNext(op string, err error) {
+func (w *world) failNext(op string, err error) { w.failAfter(op, 0, err) }
+
+// failAfter lets n store calls named op succeed, then makes the next one return err.
+func (w *world) failAfter(op string, n int, err error) {
 	w.mu.Lock()
-	w.fail[op] = err
+	w.fail[op], w.skip[op] = err, n
 	w.mu.Unlock()
 }
 
