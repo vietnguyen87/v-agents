@@ -622,9 +622,9 @@ func stepHUD(sb *Sandbox) (string, error) {
 	}
 	img := snapshot.Render(collect(sb, "self-test"))
 	if !varied(img) {
-		return "", errors.New("rendered dashboard is blank")
+		return "", errors.New("server-side dashboard image is blank")
 	}
-	return fmt.Sprintf("host status (heartbeat, %v running tasks, %v unread) and resources (CPU %.1f%%, memory/disk totals) served; Work tab with tab bar, host gauges, task cards and inbox rendered", st["running_tasks"], st["unread_notifications"], rs.Current.CPU), nil
+	return fmt.Sprintf("host status (heartbeat, %v running tasks, %v unread) and resources (CPU %.1f%%, memory/disk totals) served; dashboard image drawn by hostd (not the web app) is not blank", st["running_tasks"], st["unread_notifications"], rs.Current.CPU), nil
 }
 
 // varied reports whether an image has more than a handful of distinct colours.
