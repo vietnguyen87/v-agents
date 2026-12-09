@@ -645,6 +645,15 @@ func (r *fakeRunner) exit(name string, code int) {
 	}
 }
 
+// setScreen sets what the named session shows.
+func (r *fakeRunner) setScreen(name, screen string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p, ok := r.panes[name]; ok {
+		p.screen = screen
+	}
+}
+
 // vanish removes a session as if tmux lost it.
 func (r *fakeRunner) vanish(name string) {
 	r.mu.Lock()
@@ -679,6 +688,16 @@ func (p *fakeProvider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 }
 
 func (p *fakeProvider) Usage(agent.UsageSource) (*agent.Usage, error) { return p.usage, nil }
+
+// promptProvider is a fakeProvider whose startup screen asks to trust the folder.
+type promptProvider struct{ fakeProvider }
+
+func (p *promptProvider) DetectPrompt(screen string) (agent.TerminalPrompt, bool) {
+	if strings.Contains(screen, "Trust this folder?") {
+		return agent.TerminalPrompt{Kind: "folder_trust", Label: "Folder trust question"}, true
+	}
+	return agent.TerminalPrompt{}, false
+}
 
 // fakeProviders implements Providers.
 type fakeProviders struct {

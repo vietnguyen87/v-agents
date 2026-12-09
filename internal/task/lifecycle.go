@@ -449,9 +449,9 @@ func (lc *Lifecycle) end(ctx context.Context, id, actor string, to domain.TaskSt
 	if wasActive {
 		if s, err := lc.Session(ctx, t.SessionID); err == nil {
 			_ = lc.d.Runner.SendKeys(s.TmuxSession, "C-c")
-			bg := context.WithoutCancel(ctx)
+			bg, delay := context.WithoutCancel(ctx), closeDelay
 			go func(s domain.AgentSession) {
-				time.Sleep(closeDelay)
+				time.Sleep(delay)
 				lc.closeSession(s)
 				lc.d.Sessions.SetState(bg, s.ID, domain.SessionEnded, lc.d.Now())
 			}(s)
