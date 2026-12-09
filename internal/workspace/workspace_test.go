@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/domain"
 )
 
 // TestBuildPromptEndsWithHandoff checks every category ends with the hand-off
@@ -12,7 +12,7 @@ import (
 func TestBuildPromptEndsWithHandoff(t *testing.T) {
 	withFocus := map[string]bool{"code_review": true, "debugging": true, "research": true, "operations": true}
 	for _, c := range Categories {
-		p := BuildPrompt(storage.Task{Category: c, Title: "Fix login"})
+		p := BuildPrompt(domain.Task{Category: c, Title: "Fix login"})
 		want := handoffInstruction
 		if f := handoffFocus[c]; f != "" {
 			want += "\n\nFor this task: " + f
@@ -34,7 +34,7 @@ func TestBuildPromptEndsWithHandoff(t *testing.T) {
 // TestBuildPromptKeepsExistingParts checks guidance, title, description and worktree
 // note keep their order and come before the hand-off instruction.
 func TestBuildPromptKeepsExistingParts(t *testing.T) {
-	task := storage.Task{
+	task := domain.Task{
 		Category:     "coding",
 		Title:        "Add export",
 		Description:  "  Export tasks as CSV.\nKeep column order.  ",
@@ -49,7 +49,7 @@ func TestBuildPromptKeepsExistingParts(t *testing.T) {
 	}
 
 	// No description, no worktree: neither part appears.
-	bare := BuildPrompt(storage.Task{Category: "research", Title: "Compare queues", Description: "   "})
+	bare := BuildPrompt(domain.Task{Category: "research", Title: "Compare queues", Description: "   "})
 	want = categoryGuidance["research"] + "\n\nTask: Compare queues\n\n" + handoffInstruction +
 		"\n\nFor this task: " + handoffFocus["research"]
 	if bare != want {

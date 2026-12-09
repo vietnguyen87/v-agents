@@ -55,7 +55,6 @@ var forbidden = []string{
 // is no longer needed.
 var allowlist = map[string][]string{
 	"internal/agent":     {"os/exec"},
-	"internal/task":      {"gorm.io/gorm", "gorm.io/gorm/clause"},
 	"internal/workspace": {"os/exec"},
 }
 

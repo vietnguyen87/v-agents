@@ -16,11 +16,9 @@ import (
 
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/agent/mock"
-	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
 	"personal-ai-workspace/internal/workspace"
 )
 
@@ -51,9 +49,9 @@ func TestRepositoriesAndBranchFrom(t *testing.T) {
 	}
 	reg := agent.NewRegistry()
 	reg.Register(&mock.Provider{HostdPath: os.Args[0]})
-	tasks := task.NewManager(db, testBus(db, log), reg, nil, ws, testApprovals(db),
-		usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{
-			DefaultBaseRef: "origin/master", DefaultIsolation: "worktree", RepoIsolation: map[string]string{"web": "auto"}})
+	tasks := testTasks(db, log, task.Options{
+		DefaultBaseRef: "origin/master", DefaultIsolation: "worktree", RepoIsolation: map[string]string{"web": "auto"}},
+		func(d *task.Deps) { d.Providers, d.Worktrees = reg, ws })
 
 	s := &Server{d: Deps{Tasks: tasks, Workspace: ws}}
 	r := gin.New()

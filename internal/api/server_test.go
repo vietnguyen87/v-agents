@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -14,11 +16,16 @@ import (
 	"gorm.io/gorm"
 
 	"personal-ai-workspace/apps/mobile"
+	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
+	"personal-ai-workspace/internal/security"
+	"personal-ai-workspace/internal/session"
 	"personal-ai-workspace/internal/storage/sqlite"
+	"personal-ai-workspace/internal/task"
+	"personal-ai-workspace/internal/usage"
 )
 
 func TestLoopbackOnlyRejectsRemoteAndProxiedRequests(t *testing.T) {
@@ -98,4 +105,21 @@ func testInbox(db *gorm.DB, log *slog.Logger) *notification.Inbox {
 // testSubs wires the push subscription rules on db the way app does.
 func testSubs(db *gorm.DB) *notification.Subscriptions {
 	return notification.NewSubscriptions(sqlite.NewPushSubscriptionRepo(db), sqlite.NewTxRunner(db), domain.SystemClock)
+}
+
+// testTasks wires a task manager on db the way app does. Its tmux binary does not exist,
+// so no session is ever live; edit replaces the collaborators a test needs.
+func testTasks(db *gorm.DB, log *slog.Logger, opt task.Options, edit ...func(*task.Deps)) *task.Manager {
+	d := task.Deps{
+		Tasks: sqlite.NewTaskRepo(db), Sessions: sqlite.NewAgentSessionRepo(db), Checks: sqlite.NewCheckRunRepo(db),
+		Tx: sqlite.NewTxRunner(db), Now: domain.SystemClock,
+		Runner:    &session.Tmux{Path: filepath.Join(os.TempDir(), "pa-api-test-no-tmux"), Socket: "pa-api-test"},
+		Providers: agent.NewRegistry(), Approvals: testApprovals(db), Events: testBus(db, log),
+		Audit: security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log),
+		Usage: usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock), Inbox: testInbox(db, log), Log: log,
+	}
+	for _, f := range edit {
+		f(&d)
+	}
+	return task.NewManager(d, opt)
 }

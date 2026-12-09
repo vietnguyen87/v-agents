@@ -18,7 +18,6 @@ import (
 
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/storage"
 )
 
 type Manager struct {
@@ -186,7 +185,7 @@ var Categories = []string{"coding", "code_review", "testing", "debugging", "rese
 func ValidCategory(c string) bool { _, ok := categoryGuidance[c]; return ok }
 
 // BuildPrompt assembles the task context sent to the agent.
-func BuildPrompt(t storage.Task) string {
+func BuildPrompt(t domain.Task) string {
 	var b strings.Builder
 	if g := categoryGuidance[t.Category]; g != "" {
 		b.WriteString(g)

@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,31 +10,25 @@ import (
 	"time"
 
 	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/agent/mock"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/session"
-	"personal-ai-workspace/internal/storage"
-	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/workspace"
 )
 
 // newWorktreeManager returns a manager with real git worktrees for repo. Its tmux binary
 // does not exist, so every launch fails right after the worktree is prepared.
-func newWorktreeManager(t *testing.T, repo string) (*Manager, *event.Bus, *notification.Inbox) {
+// newWorktreeManager returns a manager with real git worktrees for repo. Its terminal
+// sessions fail to start, so every launch fails right after the worktree is prepared.
+func newWorktreeManager(t *testing.T, repo string) (*Manager, *event.Bus, *recInbox) {
 	t.Helper()
 	m, bus, inbox := newHookManager(t)
 	wtRoot, _ := filepath.EvalSymlinks(t.TempDir())
 	guard := security.NewPathGuard([]string{repo})
 	guard.AddRoot(wtRoot)
-	m.ws = workspace.NewManager(sqlite.NewRepositoryRepo(m.db), guard, wtRoot)
-	m.reg = agent.NewRegistry()
-	m.reg.Register(&mock.Provider{HostdPath: os.Args[0]})
-	m.tmux = &session.Tmux{Path: filepath.Join(t.TempDir(), "no-tmux"), Socket: "pa-wt-test", Width: 80, Height: 24}
-	m.opt.TasksDir = t.TempDir()
-	m.opt.MaxConcurrent = 4
+	m.d.Worktrees = workspace.NewManager(&memRepoStore{}, guard, wtRoot)
+	m.d.Providers = newFakeProviders(&fakeProvider{id: "mock", resume: true})
+	runnerOf(m).startErr = errors.New("tmux not found")
 	return m, bus, inbox
 }
 
@@ -51,14 +46,12 @@ func ignoredRepo(t *testing.T, include string) string {
 	return repo
 }
 
-func addWorktreeTask(t *testing.T, m *Manager, id, repo string, status storage.TaskStatus) storage.Task {
+func addWorktreeTask(t *testing.T, m *Manager, id, repo string, status domain.TaskStatus) domain.Task {
 	t.Helper()
 	now := time.Now().UTC()
-	tk := storage.Task{ID: id, Title: "T " + id, Provider: "mock", Category: "coding", Mode: agent.ModeInteractive,
+	tk := domain.Task{ID: id, Title: "T " + id, Provider: "mock", Category: "coding", Mode: agent.ModeInteractive,
 		Isolation: "worktree", RepoPath: repo, WorkingDir: repo, Status: status, CreatedAt: now, UpdatedAt: now, LastActivityAt: now}
-	if err := m.db.Create(&tk).Error; err != nil {
-		t.Fatal(err)
-	}
+	worldOf(m).putTask(tk)
 	return tk
 }
 
@@ -79,13 +72,13 @@ func eventsOf(t *testing.T, bus *event.Bus, typ, taskID string) []domain.Event {
 
 func TestLaunchCopiesIncludedFilesAndKeepsTheWorktreeOnFailure(t *testing.T) {
 	repo := ignoredRepo(t, ".env\na.txt\n")
-	m, bus, inbox := newWorktreeManager(t, repo)
-	addWorktreeTask(t, m, "wt-launch-1", repo, storage.StatusCreated)
-	if _, err := m.Start("wt-launch-1", "tester"); err == nil {
+	m, bus, _ := newWorktreeManager(t, repo)
+	addWorktreeTask(t, m, "wt-launch-1", repo, domain.StatusCreated)
+	if _, err := m.Start(context.Background(), "wt-launch-1", "tester"); err == nil {
 		t.Fatal("launch should fail without tmux")
 	}
-	got, _ := m.Get("wt-launch-1")
-	if got.Status != storage.StatusFailed || got.WorktreePath == "" || got.Branch != "agent/wt-launc" || got.WorkingDir != got.WorktreePath {
+	got, _ := m.Get(context.Background(), "wt-launch-1")
+	if got.Status != domain.StatusFailed || got.WorktreePath == "" || got.Branch != "agent/wt-launc" || got.WorkingDir != got.WorktreePath {
 		t.Fatalf("worktree fields not kept after a failed launch: %+v", got)
 	}
 	if body, err := os.ReadFile(filepath.Join(got.WorktreePath, ".env")); err != nil || string(body) != "TOKEN=main\n" {
@@ -95,18 +88,17 @@ func TestLaunchCopiesIncludedFilesAndKeepsTheWorktreeOnFailure(t *testing.T) {
 	if len(warns) != 1 || !strings.Contains(warns[0].Payload, `"kind":"include_copy"`) {
 		t.Fatalf("want one include_copy warning, got %+v", warns)
 	}
-	ns, _ := inbox.List(context.Background(), notification.Filter{TaskID: "wt-launch-1", Type: event.WorktreeWarning})
-	if len(ns) != 1 || ns[0].Detail != "a.txt — not gitignored" {
-		t.Fatalf("inbox entry: %+v", ns)
+	if d := payloadOf(t, warns[0])["detail"]; d != "a.txt — not gitignored" {
+		t.Fatalf("warning detail = %q", d)
 	}
 }
 
 func TestLaunchWithoutIncludeFileWarnsNothing(t *testing.T) {
 	repo := ignoredRepo(t, "")
 	m, bus, _ := newWorktreeManager(t, repo)
-	addWorktreeTask(t, m, "wt-launch-2", repo, storage.StatusCreated)
-	m.Start("wt-launch-2", "tester")
-	if got, _ := m.Get("wt-launch-2"); got.WorktreePath == "" {
+	addWorktreeTask(t, m, "wt-launch-2", repo, domain.StatusCreated)
+	m.Start(context.Background(), "wt-launch-2", "tester")
+	if got, _ := m.Get(context.Background(), "wt-launch-2"); got.WorktreePath == "" {
 		t.Fatal("no worktree created")
 	}
 	if w := eventsOf(t, bus, event.WorktreeWarning, "wt-launch-2"); len(w) != 0 {

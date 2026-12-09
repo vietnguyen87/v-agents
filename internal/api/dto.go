@@ -61,6 +61,10 @@ type taskResultDTO struct {
 	Worktree *task.WorktreeOutcome `json:"worktree,omitempty"`
 }
 
+func toTaskResultDTO(r task.TaskResult) taskResultDTO {
+	return taskResultDTO{taskDTO: toTaskDTO(r.Task), Worktree: r.Worktree}
+}
+
 type repositoryDTO struct {
 	ID            string    `json:"id"`
 	Name          string    `json:"name"`
@@ -102,6 +106,52 @@ type sessionStatusDTO struct {
 	Exists        bool   `json:"exists"`
 	Attached      int    `json:"attached_clients"`
 	AttachCommand string `json:"attach_command"`
+}
+
+func toSessionStatusDTO(s task.SessionStatus) sessionStatusDTO {
+	return sessionStatusDTO{agentSessionDTO: toAgentSessionDTO(s.AgentSession),
+		Alive: s.Alive, Exists: s.Exists, Attached: s.Attached, AttachCommand: s.AttachCommand}
+}
+
+// checkRunDTO is a recorded check run as GET /tasks/{id}/checks shows it: no task id,
+// provider item ref, fingerprint, recorded head or provider.
+type checkRunDTO struct {
+	SessionID  string    `json:"session_id"`
+	Kind       string    `json:"kind"`
+	CheckText  string    `json:"check"`
+	Result     string    `json:"result"`
+	ExitCode   *int      `json:"exit_code"`
+	OutputTail string    `json:"output_tail,omitempty"`
+	DurationMs int64     `json:"duration_ms"`
+	ObservedAt time.Time `json:"observed_at"`
+	Stale      *bool     `json:"stale"` // nil: unknown whether the code changed since the run
+}
+
+type checkListDTO struct {
+	SessionID   string        `json:"session_id"`
+	SessionLive bool          `json:"session_live"`
+	Checks      []checkRunDTO `json:"checks"`
+}
+
+func toCheckListDTO(l task.CheckList) checkListDTO {
+	return checkListDTO{SessionID: l.SessionID, SessionLive: l.SessionLive, Checks: mapAll(l.Checks, func(c task.CheckResult) checkRunDTO {
+		return checkRunDTO{SessionID: c.SessionID, Kind: c.Kind, CheckText: c.CheckText, Result: c.Result, ExitCode: c.ExitCode,
+			OutputTail: c.OutputTail, DurationMs: c.DurationMs, ObservedAt: c.ObservedAt, Stale: c.Stale}
+	})}
+}
+
+// commandDataDTO maps the domain values that commands return in Result.Data to their
+// JSON contract; other values are already shaped for JSON.
+func commandDataDTO(v any) any {
+	switch d := v.(type) {
+	case domain.Task:
+		return toTaskDTO(d)
+	case []domain.Task:
+		return mapAll(d, toTaskDTO)
+	case task.SessionStatus:
+		return toSessionStatusDTO(d)
+	}
+	return v
 }
 
 type eventDTO struct {

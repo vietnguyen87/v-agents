@@ -3,9 +3,6 @@ package task
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,41 +11,24 @@ import (
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/storage"
-	"personal-ai-workspace/internal/storage/sqlite"
-	"personal-ai-workspace/internal/usage"
 )
 
 const testHookToken = "hook_test_token"
 
-// newHookManager builds a manager with a real database, event bus and inbox, enough to
-// drive HandleHook without tmux or providers.
-func newHookManager(t *testing.T) (*Manager, *event.Bus, *notification.Inbox) {
+// newHookManager builds a manager on fakes, enough to drive HandleHook.
+func newHookManager(t *testing.T) (*Manager, *event.Bus, *recInbox) {
 	t.Helper()
-	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	bus := event.NewBus(sqlite.NewEventStore(db), sqlite.NewTxRunner(db), domain.SystemClock, log)
-	inbox := notification.NewInbox(sqlite.NewNotificationRepo(db), domain.SystemClock, log)
-	bus.AddProjector(inbox.Project)
-	m := NewManager(db, bus, nil, nil, nil, approval.NewManager(sqlite.NewApprovalRepo(db), domain.SystemClock, time.Minute, log), usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock),
-		security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), inbox, log, Options{})
-	return m, bus, inbox
+	m := newTestManager(t)
+	return m, busOf(m), inboxOf(m)
 }
 
-func addHookTask(t *testing.T, m *Manager, id string, status storage.TaskStatus) {
+func addHookTask(t *testing.T, m *Manager, id string, status domain.TaskStatus) {
 	t.Helper()
 	now := time.Now().UTC()
-	err := m.db.Create(&storage.Task{ID: id, Title: "T " + id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
+	worldOf(m).putTask(domain.Task{ID: id, Title: "T " + id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,
 		Status: status, SessionID: "s-" + id, HookTokenHash: security.HashSecret(testHookToken),
-		CreatedAt: now, UpdatedAt: now, LastActivityAt: now}).Error
-	if err != nil {
-		t.Fatal(err)
-	}
+		CreatedAt: now, UpdatedAt: now, LastActivityAt: now})
 }
 
 func stop(t *testing.T, m *Manager, id string, payload map[string]any) {
@@ -75,8 +55,8 @@ func waitingEvents(t *testing.T, bus *event.Bus, id string) []domain.Event {
 }
 
 func TestStopKeepsRedactedCappedLastMessage(t *testing.T) {
-	m, bus, inbox := newHookManager(t)
-	addHookTask(t, m, "a", storage.StatusRunning)
+	m, bus, _ := newHookManager(t)
+	addHookTask(t, m, "a", domain.StatusRunning)
 	// The secret straddles the cut: redaction must run first, or a partial key would survive.
 	secret := "sk-" + strings.Repeat("A", 40)
 	msg := strings.Repeat("é", lastMessageMax-10) + " " + secret + " " + strings.Repeat("x", 100)
@@ -98,10 +78,6 @@ func TestStopKeepsRedactedCappedLastMessage(t *testing.T) {
 	if p["last_message_truncated"] != true {
 		t.Fatalf("last_message_truncated = %v, want true", p["last_message_truncated"])
 	}
-	ns, _ := inbox.List(context.Background(), notification.Filter{TaskID: "a", Type: event.AgentWaitingInput})
-	if len(ns) != 1 || ns[0].Detail != got {
-		t.Fatalf("notification detail not copied from last_message (%d entries)", len(ns))
-	}
 }
 
 func TestStopShortMessageIsNotTruncated(t *testing.T) {
@@ -115,8 +91,8 @@ func TestStopShortMessageIsNotTruncated(t *testing.T) {
 }
 
 func TestStopWithoutMessageAddsNothing(t *testing.T) {
-	m, bus, inbox := newHookManager(t)
-	addHookTask(t, m, "b", storage.StatusRunning)
+	m, bus, _ := newHookManager(t)
+	addHookTask(t, m, "b", domain.StatusRunning)
 	stop(t, m, "b", map[string]any{"last_assistant_message": "   "})
 
 	evs := waitingEvents(t, bus, "b")
@@ -126,40 +102,32 @@ func TestStopWithoutMessageAddsNothing(t *testing.T) {
 	if strings.Contains(evs[0].Payload, "last_message") {
 		t.Fatalf("payload has last_message for an empty reply: %s", evs[0].Payload)
 	}
-	ns, _ := inbox.List(context.Background(), notification.Filter{TaskID: "b"})
-	if len(ns) != 1 || ns[0].Detail != "" {
-		t.Fatalf("want one notification with empty detail, got %+v", ns)
-	}
 }
 
 // Codex can end its turn while its approval request is still open. The task must then wait
 // for input, or it shows "needs approval" with nothing to answer once the approval expires.
 func TestStopWhileWaitingForApprovalWaitsForInput(t *testing.T) {
-	m, bus, inbox := newHookManager(t)
-	addHookTask(t, m, "c", storage.StatusRunning)
+	m, bus, _ := newHookManager(t)
+	addHookTask(t, m, "c", domain.StatusRunning)
 	aid, out := permission(t, context.Background(), m, "c",
 		map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "git commit -m demo"}})
-	if got, _ := m.Get("c"); got.Status != storage.StatusWaitingForApproval {
-		t.Fatalf("status after the permission request = %s, want %s", got.Status, storage.StatusWaitingForApproval)
+	if got, _ := m.Get(context.Background(), "c"); got.Status != domain.StatusWaitingForApproval {
+		t.Fatalf("status after the permission request = %s, want %s", got.Status, domain.StatusWaitingForApproval)
 	}
 
 	stop(t, m, "c", map[string]any{"last_assistant_message": "Approve the pending Git command."})
-	if got, _ := m.Get("c"); got.Status != storage.StatusWaitingForInput {
-		t.Fatalf("status after Stop = %s, want %s", got.Status, storage.StatusWaitingForInput)
+	if got, _ := m.Get(context.Background(), "c"); got.Status != domain.StatusWaitingForInput {
+		t.Fatalf("status after Stop = %s, want %s", got.Status, domain.StatusWaitingForInput)
 	}
-	if evs := waitingEvents(t, bus, "c"); len(evs) != 1 {
-		t.Fatalf("got %d waiting-for-input events, want 1", len(evs))
-	}
-	ns, _ := inbox.List(context.Background(), notification.Filter{TaskID: "c", Type: event.AgentWaitingInput})
-	if len(ns) != 1 || ns[0].Detail != "Approve the pending Git command." {
-		t.Fatalf("want one waiting-for-input notification with the reply, got %+v", ns)
+	if evs := waitingEvents(t, bus, "c"); len(evs) != 1 || !strings.Contains(evs[0].Payload, `"last_message":"Approve the pending Git command."`) {
+		t.Fatalf("want one waiting-for-input event with the reply, got %+v", evs)
 	}
 
 	// The open approval is still answerable, and the answer still reaches the agent.
-	if s := approvalStatus(t, m, aid); s != storage.ApprovalPending {
-		t.Fatalf("approval status after Stop = %s, want %s", s, storage.ApprovalPending)
+	if s := approvalStatus(t, m, aid); s != domain.ApprovalPending {
+		t.Fatalf("approval status after Stop = %s, want %s", s, domain.ApprovalPending)
 	}
-	if _, err := m.approvals.Decide(context.Background(), approval.Response{ID: aid, TaskID: "c", Approve: true}); err != nil {
+	if _, err := approvalsOf(m).Decide(context.Background(), approval.Response{ID: aid, TaskID: "c", Approve: true}); err != nil {
 		t.Fatal(err)
 	}
 	if r := result(t, out); r.err != nil || r.d.Decision != "allow" {
@@ -169,12 +137,22 @@ func TestStopWhileWaitingForApprovalWaitsForInput(t *testing.T) {
 
 func TestStopWhenNotWorkingChangesNothing(t *testing.T) {
 	m, bus, _ := newHookManager(t)
-	addHookTask(t, m, "d", storage.StatusCompleted)
+	addHookTask(t, m, "d", domain.StatusCompleted)
 	stop(t, m, "d", map[string]any{"last_assistant_message": "hello"})
-	if got, _ := m.Get("d"); got.Status != storage.StatusCompleted {
-		t.Fatalf("status = %s, want %s", got.Status, storage.StatusCompleted)
+	if got, _ := m.Get(context.Background(), "d"); got.Status != domain.StatusCompleted {
+		t.Fatalf("status = %s, want %s", got.Status, domain.StatusCompleted)
 	}
 	if evs := waitingEvents(t, bus, "d"); len(evs) != 0 {
 		t.Fatalf("got %d waiting-for-input events, want 0", len(evs))
 	}
+}
+
+// payloadOf decodes an event's JSON payload.
+func payloadOf(t *testing.T, e domain.Event) map[string]any {
+	t.Helper()
+	var p map[string]any
+	if err := json.Unmarshal([]byte(e.Payload), &p); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }

@@ -66,7 +66,7 @@ func RegisterBuiltins(r *Registry, d Deps) {
 	r.Register(Command{Name: "list_tasks", Permission: PermRead, Description: "List active tasks.",
 		Examples: []string{"what is running?", "danh sách task đang chạy"},
 		Handler: func(ctx context.Context, c Context) (Result, error) {
-			ts, err := d.Tasks.List(task.ListFilter{ActiveOnly: true})
+			ts, err := d.Tasks.List(ctx, task.ListFilter{ActiveOnly: true})
 			if err != nil {
 				return Result{}, err
 			}
@@ -83,7 +83,7 @@ func RegisterBuiltins(r *Registry, d Deps) {
 	r.Register(Command{Name: "task_status", Permission: PermRead, Description: "Inspect one task.", Params: taskParam,
 		Examples: []string{"status of task 1a2b3c4d", "trạng thái task 1a2b3c4d"},
 		Handler: func(ctx context.Context, c Context) (Result, error) {
-			t, err := d.Tasks.FindByPrefix(c.Args["task_id"])
+			t, err := d.Tasks.FindByPrefix(ctx, c.Args["task_id"])
 			if err != nil {
 				return Result{}, err
 			}
@@ -97,18 +97,18 @@ func RegisterBuiltins(r *Registry, d Deps) {
 	r.Register(Command{Name: "start_task", Permission: PermWrite, Description: "Start a created task.", Params: taskParam,
 		Examples: []string{"start task 1a2b3c4d", "bắt đầu task 1a2b3c4d"},
 		Preview: func(ctx context.Context, c Context) (string, error) {
-			t, err := d.Tasks.FindByPrefix(c.Args["task_id"])
+			t, err := d.Tasks.FindByPrefix(ctx, c.Args["task_id"])
 			if err != nil {
 				return "", err
 			}
 			return fmt.Sprintf(c.T("Start %s “%s” with %s in %s?", "Bắt đầu %s “%s” bằng %s tại %s?"), t.ID[:8], t.Title, t.Provider, t.WorkingDir), nil
 		},
 		Handler: func(ctx context.Context, c Context) (Result, error) {
-			t, err := d.Tasks.FindByPrefix(c.Args["task_id"])
+			t, err := d.Tasks.FindByPrefix(ctx, c.Args["task_id"])
 			if err != nil {
 				return Result{}, err
 			}
-			t, err = d.Tasks.Start(t.ID, c.Actor)
+			t, err = d.Tasks.Start(context.WithoutCancel(ctx), t.ID, c.Actor)
 			if err != nil {
 				return Result{}, err
 			}
@@ -118,18 +118,18 @@ func RegisterBuiltins(r *Registry, d Deps) {
 	r.Register(Command{Name: "cancel_task", Permission: PermWrite, Description: "Cancel a task and stop its agent.", Params: taskParam,
 		Examples: []string{"cancel task 1a2b3c4d", "hủy task 1a2b3c4d"},
 		Preview: func(ctx context.Context, c Context) (string, error) {
-			t, err := d.Tasks.FindByPrefix(c.Args["task_id"])
+			t, err := d.Tasks.FindByPrefix(ctx, c.Args["task_id"])
 			if err != nil {
 				return "", err
 			}
 			return fmt.Sprintf(c.T("Cancel %s “%s” (currently %s)? The agent will be stopped.", "Hủy %s “%s” (đang %s)? Agent sẽ bị dừng."), t.ID[:8], t.Title, t.Status), nil
 		},
 		Handler: func(ctx context.Context, c Context) (Result, error) {
-			t, err := d.Tasks.FindByPrefix(c.Args["task_id"])
+			t, err := d.Tasks.FindByPrefix(ctx, c.Args["task_id"])
 			if err != nil {
 				return Result{}, err
 			}
-			t, err = d.Tasks.Cancel(t.ID, c.Actor)
+			t, err = d.Tasks.Cancel(context.WithoutCancel(ctx), t.ID, c.Actor)
 			if err != nil {
 				return Result{}, err
 			}
@@ -139,14 +139,14 @@ func RegisterBuiltins(r *Registry, d Deps) {
 	r.Register(Command{Name: "open_session", Permission: PermRead, Description: "Open a task's managed terminal session.", Params: taskParam,
 		Examples: []string{"open terminal for 1a2b3c4d", "mở phiên 1a2b3c4d"},
 		Handler: func(ctx context.Context, c Context) (Result, error) {
-			t, err := d.Tasks.FindByPrefix(c.Args["task_id"])
+			t, err := d.Tasks.FindByPrefix(ctx, c.Args["task_id"])
 			if err != nil {
 				return Result{}, err
 			}
 			if t.SessionID == "" {
 				return Result{}, fmt.Errorf("%s", c.T("this task has no terminal session yet", "task này chưa có phiên terminal"))
 			}
-			live, err := d.Tasks.LiveSession(t.SessionID)
+			live, err := d.Tasks.LiveSession(ctx, t.SessionID)
 			if err != nil {
 				return Result{}, err
 			}

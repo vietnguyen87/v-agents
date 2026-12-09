@@ -16,12 +16,10 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
 	"personal-ai-workspace/internal/workspace"
 )
 
@@ -51,8 +49,7 @@ func TestWorktreeEndpoints(t *testing.T) {
 	gitCmd(t, repo, "config", "core.excludesFile", excl)
 	wtRoot, _ := filepath.EvalSymlinks(t.TempDir())
 	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{repo, wtRoot}), wtRoot)
-	tasks := task.NewManager(db, testBus(db, log), agent.NewRegistry(), nil, ws, testApprovals(db),
-		usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
+	tasks := testTasks(db, log, task.Options{}, func(d *task.Deps) { d.Worktrees = ws })
 	now := time.Now().UTC()
 	add := func(id string, worktree bool) string {
 		tk := storage.Task{ID: id, Title: id, Provider: "claude", Category: "coding", Mode: agent.ModeInteractive,

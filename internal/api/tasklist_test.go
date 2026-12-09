@@ -16,11 +16,9 @@ import (
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/storage/sqlite"
 	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
 )
 
 // TestListTasksIncludesLastReplies checks that the task list carries the agent's stored
@@ -32,8 +30,7 @@ func TestListTasksIncludesLastReplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	tasks := task.NewManager(db, testBus(db, log), nil, nil, nil, testApprovals(db),
-		usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock), security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log), testInbox(db, log), log, task.Options{})
+	tasks := testTasks(db, log, task.Options{})
 	inbox := testInbox(db, log)
 	now := time.Now().UTC()
 	for id, st := range map[string]storage.TaskStatus{"run": storage.StatusRunning, "wait": storage.StatusWaitingForInput} {

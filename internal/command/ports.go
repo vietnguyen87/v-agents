@@ -8,7 +8,6 @@ import (
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/task"
 	"personal-ai-workspace/internal/usage"
 )
@@ -33,11 +32,11 @@ type Auditor interface {
 
 // Tasks is the part of the task manager the built-in commands use.
 type Tasks interface {
-	List(f task.ListFilter) ([]storage.Task, error)
-	FindByPrefix(prefix string) (storage.Task, error)
-	Start(id, actor string) (storage.Task, error)
-	Cancel(id, actor string) (storage.Task, error)
-	LiveSession(sessionID string) (task.SessionStatus, error)
+	List(ctx context.Context, f task.ListFilter) ([]domain.Task, error)
+	FindByPrefix(ctx context.Context, prefix string) (domain.Task, error)
+	Start(ctx context.Context, id, actor string) (domain.Task, error)
+	Cancel(ctx context.Context, id, actor string) (domain.Task, error)
+	LiveSession(ctx context.Context, sessionID string) (task.SessionStatus, error)
 }
 
 // Usage reports provider-reported totals.

@@ -9,7 +9,7 @@ import (
 
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/storage"
+	"personal-ai-workspace/internal/domain"
 )
 
 type hookResult struct {
@@ -29,7 +29,7 @@ func permission(t *testing.T, ctx context.Context, m *Manager, id string, payloa
 	}()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if list, _ := m.approvals.List(context.Background(), string(storage.ApprovalPending), id, 5); len(list) == 1 {
+		if list, _ := approvalsOf(m).List(context.Background(), string(domain.ApprovalPending), id, 5); len(list) == 1 {
 			return list[0].ID, out
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -56,18 +56,16 @@ func askPayload() map[string]any {
 	}}}
 }
 
-func approvalStatus(t *testing.T, m *Manager, id string) storage.ApprovalStatus {
+func approvalStatus(t *testing.T, m *Manager, id string) domain.ApprovalStatus {
 	t.Helper()
-	var r storage.ApprovalRequest
-	m.db.First(&r, "id = ?", id)
-	return r.Status
+	return worldOf(m).approval(id).Status
 }
 
 func TestQuestionAnswerReturnsUpdatedInput(t *testing.T) {
 	m, _, _ := newHookManager(t)
-	addHookTask(t, m, "q", storage.StatusRunning)
+	addHookTask(t, m, "q", domain.StatusRunning)
 	aid, out := permission(t, context.Background(), m, "q", askPayload())
-	if _, err := m.approvals.Answer(context.Background(), aid, "q", map[string]string{"Which database?": "Postgres"}); err != nil {
+	if _, err := approvalsOf(m).Answer(context.Background(), aid, "q", map[string]string{"Which database?": "Postgres"}); err != nil {
 		t.Fatal(err)
 	}
 	r := result(t, out)
@@ -80,14 +78,14 @@ func TestQuestionAnswerReturnsUpdatedInput(t *testing.T) {
 	if string(raw) != want {
 		t.Fatalf("updatedInput = %s", raw)
 	}
-	if got, _ := m.Get("q"); got.Status != storage.StatusRunning {
+	if got, _ := m.Get(context.Background(), "q"); got.Status != domain.StatusRunning {
 		t.Fatalf("task status = %s", got.Status)
 	}
 }
 
 func TestPostToolUseClosesApprovalAnsweredInTerminal(t *testing.T) {
 	m, _, _ := newHookManager(t)
-	addHookTask(t, m, "b", storage.StatusRunning)
+	addHookTask(t, m, "b", domain.StatusRunning)
 	call := map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "touch x", "description": "d"}}
 	aid, out := permission(t, context.Background(), m, "b", call)
 
@@ -100,17 +98,17 @@ func TestPostToolUseClosesApprovalAnsweredInTerminal(t *testing.T) {
 	if r.err != nil || r.d.Decision != "" {
 		t.Fatalf("hook must give no answer of its own, got %+v, %v", r.d, r.err)
 	}
-	if s := approvalStatus(t, m, aid); s != storage.ApprovalAnswered {
+	if s := approvalStatus(t, m, aid); s != domain.ApprovalAnswered {
 		t.Fatalf("approval status = %s", s)
 	}
-	if _, err := m.approvals.Decide(context.Background(), approval.Response{ID: aid, TaskID: "b", Approve: true}); err == nil {
+	if _, err := approvalsOf(m).Decide(context.Background(), approval.Response{ID: aid, TaskID: "b", Approve: true}); err == nil {
 		t.Fatal("a phone approve after the terminal answer must be refused")
 	}
 }
 
 func TestPostToolUseClosesQuestionAnsweredInTerminal(t *testing.T) {
 	m, _, _ := newHookManager(t)
-	addHookTask(t, m, "q2", storage.StatusRunning)
+	addHookTask(t, m, "q2", domain.StatusRunning)
 	aid, out := permission(t, context.Background(), m, "q2", askPayload())
 	post := askPayload()
 	post["tool_input"].(map[string]any)["answers"] = map[string]any{"Which database?": "SQLite"}
@@ -121,14 +119,14 @@ func TestPostToolUseClosesQuestionAnsweredInTerminal(t *testing.T) {
 	if r := result(t, out); r.d.Decision != "" {
 		t.Fatalf("decision = %+v", r.d)
 	}
-	if s := approvalStatus(t, m, aid); s != storage.ApprovalAnswered {
+	if s := approvalStatus(t, m, aid); s != domain.ApprovalAnswered {
 		t.Fatalf("approval status = %s", s)
 	}
 }
 
 func TestHookGoneClosesApproval(t *testing.T) {
 	m, _, _ := newHookManager(t)
-	addHookTask(t, m, "n", storage.StatusRunning)
+	addHookTask(t, m, "n", domain.StatusRunning)
 	ctx, cancel := context.WithCancel(context.Background())
 	aid, out := permission(t, ctx, m, "n", map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "rm -rf build"}})
 	cancel() // Claude killed the hook: the user answered No or interrupted in the terminal.
@@ -136,11 +134,11 @@ func TestHookGoneClosesApproval(t *testing.T) {
 	if !errors.Is(r.err, context.Canceled) || r.d.Decision != "" {
 		t.Fatalf("result = %+v, %v", r.d, r.err)
 	}
-	if s := approvalStatus(t, m, aid); s != storage.ApprovalAnswered {
+	if s := approvalStatus(t, m, aid); s != domain.ApprovalAnswered {
 		t.Fatalf("approval status = %s", s)
 	}
 	// The interactive agent is back at its prompt: waiting for input, not for an approval.
-	if got, _ := m.Get("n"); got.Status != storage.StatusWaitingForInput {
+	if got, _ := m.Get(context.Background(), "n"); got.Status != domain.StatusWaitingForInput {
 		t.Fatalf("task status = %s, want WAITING_FOR_INPUT", got.Status)
 	}
 }

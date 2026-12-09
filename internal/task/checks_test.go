@@ -13,21 +13,18 @@ import (
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/agent/claude"
 	"personal-ai-workspace/internal/agent/codex"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/notification"
-	"personal-ai-workspace/internal/storage"
 )
 
 // newCheckManager is newHookManager with real providers and a task working in a repo.
-func newCheckManager(t *testing.T, provider string) (*Manager, *event.Bus, *notification.Inbox, string) {
+func newCheckManager(t *testing.T, provider string) (*Manager, *event.Bus, *recInbox, string) {
 	t.Helper()
 	m, bus, inbox := newHookManager(t)
-	m.reg = agent.NewRegistry()
-	m.reg.Register(&claude.Provider{})
-	m.reg.Register(&codex.Provider{})
+	m.d.Providers = newFakeProviders(&claude.Provider{}, &codex.Provider{})
 	repo, base := repoWithCommit(t)
-	addHookTask(t, m, "c", storage.StatusRunning)
-	m.db.Model(&storage.Task{}).Where("id = ?", "c").Updates(map[string]any{"working_dir": repo, "base_commit": base, "provider": provider})
+	addHookTask(t, m, "c", domain.StatusRunning)
+	worldOf(m).editTask("c", func(tk *domain.Task) { tk.WorkingDir, tk.BaseCommit, tk.Provider = repo, base, provider })
 	return m, bus, inbox, repo
 }
 
@@ -49,15 +46,13 @@ func bashFail(id, cmd, errText string) map[string]any {
 	return p
 }
 
-func checkRows(t *testing.T, m *Manager) []storage.CheckRun {
+func checkRows(t *testing.T, m *Manager) []domain.CheckRun {
 	t.Helper()
-	var rows []storage.CheckRun
-	m.db.Where("task_id = ?", "c").Order("created_at ASC").Find(&rows)
-	return rows
+	return worldOf(m).checkRows("c")
 }
 
 func TestClaudeHooksRecordCheckRuns(t *testing.T) {
-	m, bus, inbox, _ := newCheckManager(t, "claude")
+	m, bus, _, _ := newCheckManager(t, "claude")
 	secret := "sk-" + strings.Repeat("Z", 30)
 	hook(t, m, "claude", "PostToolUse", bash("t1", `cd /x && go test ./...`))
 	hook(t, m, "claude", "PostToolUseFailure", bashFail("t2", "go build ./...", "Exit code 2\n"+strings.Repeat("x", 3000)+"\nkey "+secret))
@@ -74,18 +69,18 @@ func TestClaudeHooksRecordCheckRuns(t *testing.T) {
 		t.Fatalf("rows = %+v", rows)
 	}
 	pass, fail, unknown, vet := rows[0], rows[1], rows[2], rows[3]
-	if cdFail := rows[4]; cdFail.Result != storage.CheckUnknown || cdFail.ExitCode != nil || cdFail.OutputTail != "" {
+	if cdFail := rows[4]; cdFail.Result != domain.CheckUnknown || cdFail.ExitCode != nil || cdFail.OutputTail != "" {
 		t.Fatalf("failed run after cd = %+v", cdFail)
 	}
-	if pass.Result != storage.CheckPass || *pass.ExitCode != 0 || pass.CheckText != "go test ./..." || pass.OutputTail != "" ||
+	if pass.Result != domain.CheckPass || *pass.ExitCode != 0 || pass.CheckText != "go test ./..." || pass.OutputTail != "" ||
 		pass.SessionID != "s-c" || pass.DurationMs != 1500 || pass.Fingerprint == "" || pass.RecordedHead == "" {
 		t.Fatalf("pass = %+v", pass)
 	}
-	if fail.Result != storage.CheckFail || *fail.ExitCode != 2 || len([]rune(fail.OutputTail)) != maxCheckTail ||
+	if fail.Result != domain.CheckFail || *fail.ExitCode != 2 || len([]rune(fail.OutputTail)) != maxCheckTail ||
 		strings.Contains(fail.OutputTail, "ZZZZZZZZ") || !strings.HasSuffix(fail.OutputTail, "key [REDACTED]") {
 		t.Fatalf("fail = %+v", fail)
 	}
-	if unknown.Result != storage.CheckUnknown || unknown.ExitCode != nil || unknown.OutputTail != "" {
+	if unknown.Result != domain.CheckUnknown || unknown.ExitCode != nil || unknown.OutputTail != "" {
 		t.Fatalf("unknown = %+v", unknown)
 	}
 	if vet.CheckText != "go vet ./..." || vet.Kind != "lint" {
@@ -108,29 +103,23 @@ func TestClaudeHooksRecordCheckRuns(t *testing.T) {
 	if p["kind"] != "test" || p["check"] != "go test ./..." || p["result"] != "pass" || p["session_id"] != "s-c" {
 		t.Fatalf("payload = %v", p)
 	}
-	var n int64
-	m.db.Model(&storage.Notification{}).Where("type = ?", event.CheckRecorded).Count(&n)
-	if n != 0 {
-		t.Fatal("check.recorded must not create an Inbox notification")
-	}
-	_ = inbox
 }
 
 func TestPostToolUseFailureStatus(t *testing.T) {
 	m, _, _, _ := newCheckManager(t, "claude")
-	m.db.Model(&storage.Task{}).Where("id = ?", "c").Update("status", storage.StatusWaitingForInput)
+	worldOf(m).editTask("c", func(tk *domain.Task) { tk.Status = domain.StatusWaitingForInput })
 	hook(t, m, "claude", "PostToolUseFailure", bashFail("f1", "go build ./...", "Exit code 1\nx"))
-	if got, _ := m.Get("c"); got.Status != storage.StatusRunning {
+	if got, _ := m.Get(context.Background(), "c"); got.Status != domain.StatusRunning {
 		t.Fatalf("after a failed command: %s, want RUNNING", got.Status)
 	}
 	p := bash("f2", "go test ./...")
 	p["error"], p["is_interrupt"] = "Interrupted by user", true
 	hook(t, m, "claude", "PostToolUseFailure", p)
-	if got, _ := m.Get("c"); got.Status != storage.StatusWaitingForInput {
+	if got, _ := m.Get(context.Background(), "c"); got.Status != domain.StatusWaitingForInput {
 		t.Fatalf("after an interrupt: %s, want WAITING_FOR_INPUT", got.Status)
 	}
 	rows := checkRows(t, m)
-	if len(rows) != 2 || rows[1].Result != storage.CheckInterrupted || rows[1].ExitCode != nil || rows[1].OutputTail != "Interrupted by user" {
+	if len(rows) != 2 || rows[1].Result != domain.CheckInterrupted || rows[1].ExitCode != nil || rows[1].OutputTail != "Interrupted by user" {
 		t.Fatalf("rows = %+v", rows)
 	}
 }
@@ -144,24 +133,24 @@ func TestPostToolUseFailureClosesApprovalAnsweredInTerminal(t *testing.T) {
 	if r := result(t, out); r.err != nil || r.d.Decision != "" {
 		t.Fatalf("hook answer = %+v %v", r.d, r.err)
 	}
-	if s := approvalStatus(t, m, aid); s != storage.ApprovalAnswered {
+	if s := approvalStatus(t, m, aid); s != domain.ApprovalAnswered {
 		t.Fatalf("approval status = %s", s)
 	}
 }
 
 func TestRecordCommandRunsRules(t *testing.T) {
 	m, bus, _, repo := newCheckManager(t, "claude")
-	tk, _ := m.Get("c")
+	tk, _ := m.Get(context.Background(), "c")
 	now := time.Now().UTC()
 	zero := 0
-	m.recordCommandRuns(tk, []agent.CommandRun{
+	m.recordCommandRuns(context.Background(), tk, []agent.CommandRun{
 		{Ref: "future", Raw: "go test ./a", ExitCode: &zero, FinishedAt: now.Add(time.Hour), MatchesHook: true},
 		{Ref: "old", Raw: "go test ./b", ExitCode: &zero, FinishedAt: now.Add(-time.Minute), MatchesHook: true},
 		{Ref: "nomatch", Raw: "go test ./c", ExitCode: &zero, FinishedAt: now},
 		{Ref: "outside", Raw: "go test ./d", ExitCode: &zero, FinishedAt: now, Cwd: t.TempDir()},
 		{Ref: "inside", Raw: "go test ./e", ExitCode: &zero, FinishedAt: now, Cwd: filepath.Join(repo, ".")},
 	})
-	rows := map[string]storage.CheckRun{}
+	rows := map[string]domain.CheckRun{}
 	for _, r := range checkRows(t, m) {
 		rows[r.Ref] = r
 	}
@@ -182,10 +171,8 @@ func TestRecordCommandRunsRules(t *testing.T) {
 	for i := range maxCheckRows + 5 {
 		many = append(many, agent.CommandRun{Ref: fmt.Sprintf("r%d", i), Raw: "go test ./...", ExitCode: &zero, FinishedAt: now})
 	}
-	m.recordCommandRuns(tk, many)
-	var count int64
-	m.db.Model(&storage.CheckRun{}).Where("task_id = ?", "c").Count(&count)
-	if count != maxCheckRows {
+	m.recordCommandRuns(context.Background(), tk, many)
+	if count := len(worldOf(m).checkRows("c")); count != maxCheckRows {
 		t.Fatalf("rows kept = %d", count)
 	}
 	if n := len(eventsOf(t, bus, event.CheckRecorded, "c")); n != 4+maxCheckRows+5 {
@@ -197,7 +184,7 @@ func TestChecksListStaleAndGrouping(t *testing.T) {
 	m, _, _, repo := newCheckManager(t, "claude")
 	hook(t, m, "claude", "PostToolUse", bash("t1", "go test ./..."))
 	hook(t, m, "claude", "PostToolUseFailure", bashFail("t2", "go build ./...", "Exit code 1\nundefined: foo"))
-	list, err := m.Checks("c")
+	list, err := m.Checks(context.Background(), "c")
 	if err != nil || list.SessionID != "s-c" || list.SessionLive || len(list.Checks) != 2 {
 		t.Fatalf("list = %+v err = %v", list, err)
 	}
@@ -210,7 +197,7 @@ func TestChecksListStaleAndGrouping(t *testing.T) {
 		t.Fatalf("order or tails: %+v", list.Checks)
 	}
 	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("edited\n"), 0o600)
-	list, _ = m.Checks("c")
+	list, _ = m.Checks(context.Background(), "c")
 	if s := list.Checks[0].Stale; s == nil || !*s {
 		t.Fatalf("after an edit: %+v", list.Checks[0])
 	}
@@ -218,19 +205,23 @@ func TestChecksListStaleAndGrouping(t *testing.T) {
 	hook(t, m, "claude", "PostToolUse", bash("t3", "go test ./..."))
 	gitT(t, repo, "add", "-A")
 	gitT(t, repo, "commit", "-q", "-m", "x")
-	list, _ = m.Checks("c")
+	list, _ = m.Checks(context.Background(), "c")
 	if c := list.Checks[0]; c.CheckText != "go test ./..." || c.Stale == nil || *c.Stale {
 		t.Fatalf("after git add + commit of the same content: %+v", c)
 	}
 
 	// A forged future observed_at does not change the ranking; at most maxCheckList checks.
-	tk, _ := m.Get("c")
+	tk, _ := m.Get(context.Background(), "c")
 	zero := 0
 	for i := range 7 {
-		m.recordCommandRuns(tk, []agent.CommandRun{{Ref: fmt.Sprintf("g%d", i), Raw: fmt.Sprintf("go test ./p%d", i), ExitCode: &zero}})
+		m.recordCommandRuns(context.Background(), tk, []agent.CommandRun{{Ref: fmt.Sprintf("g%d", i), Raw: fmt.Sprintf("go test ./p%d", i), ExitCode: &zero}})
 	}
-	m.db.Model(&storage.CheckRun{}).Where("ref = ?", "g0").Update("observed_at", time.Now().Add(240*time.Hour))
-	list, _ = m.Checks("c")
+	worldOf(m).editChecks(func(c *domain.CheckRun) {
+		if c.Ref == "g0" {
+			c.ObservedAt = time.Now().Add(240 * time.Hour)
+		}
+	})
+	list, _ = m.Checks(context.Background(), "c")
 	if len(list.Checks) != maxCheckList || list.Checks[0].CheckText != "go test ./p6" {
 		t.Fatalf("grouping = %+v", list.Checks)
 	}
@@ -243,11 +234,11 @@ func TestChecksListStaleAndGrouping(t *testing.T) {
 	// The work tree is gone: still listed, stale unknown.
 	hook(t, m, "claude", "PostToolUse", bash("t9", "go vet ./..."))
 	os.RemoveAll(repo)
-	list, err = m.Checks("c")
+	list, err = m.Checks(context.Background(), "c")
 	if err != nil || len(list.Checks) == 0 || list.Checks[0].Stale != nil {
 		t.Fatalf("gone work tree: %+v %v", list, err)
 	}
-	if _, err := m.Checks("missing"); err == nil {
+	if _, err := m.Checks(context.Background(), "missing"); err == nil {
 		t.Fatal("unknown task must fail")
 	}
 }
@@ -273,10 +264,10 @@ func TestCodexRolloutRecordedOnStop(t *testing.T) {
 	delete(m.rolloutOffsets, "c|"+path)                                  // as after a hostd restart
 	hook(t, m, "codex", "PostToolUse", map[string]any{"transcript_path": path, "tool_name": "exec"})
 	rows := checkRows(t, m)
-	if len(rows) != 2 || rows[0].Result != storage.CheckPass || rows[1].Result != storage.CheckFail || rows[1].OutputTail != "boom" {
+	if len(rows) != 2 || rows[0].Result != domain.CheckPass || rows[1].Result != domain.CheckFail || rows[1].OutputTail != "boom" {
 		t.Fatalf("rows = %+v", rows)
 	}
-	list, _ := m.Checks("c")
+	list, _ := m.Checks(context.Background(), "c")
 	for _, c := range list.Checks {
 		if c.Stale != nil {
 			t.Fatalf("codex rows have no fingerprint: %+v", c)

@@ -56,7 +56,7 @@ func collect(sb *Sandbox, footer string) snapshot.Data {
 	d := snapshot.Data{Profile: "This host · localhost", Connected: true, CPU: snap.CPUPercent, Mem: snap.MemPercent, Disk: snap.DiskPercent,
 		Running: a.Tasks.RunningTaskCount(), Max: a.Tasks.MaxConcurrent(), Sessions: a.Tasks.ActiveSessionCount(),
 		Unread: int(a.Inbox.UnreadCount(context.Background())), Footer: footer}
-	tasks, _ := a.Tasks.List(task.ListFilter{Limit: 6})
+	tasks, _ := a.Tasks.List(context.Background(), task.ListFilter{Limit: 6})
 	for _, t := range tasks {
 		where := t.WorkingDir
 		if t.WorktreePath != "" {

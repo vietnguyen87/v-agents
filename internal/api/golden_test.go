@@ -87,9 +87,11 @@ func newGoldenServer(t *testing.T) goldenServer {
 	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{"/golden/repos"}), "/golden/worktrees")
 	monitor := resource.NewMonitor(sqlite.NewMetricRepo(db), sysmetrics.Sampler{}, bus, domain.SystemClock, log, dir, resource.Thresholds{CPU: 90, Memory: 85, Disk: 95},
 		time.Minute, time.Minute, time.Hour)
-	tasks := task.NewManager(db, bus, agent.NewRegistry(), tmux, ws, approvals, use, audit, inbox, log, task.Options{
+	tasks := testTasks(db, log, task.Options{
 		MaxConcurrent: 3, SessionPrefix: "golden", DefaultBaseRef: "main", DefaultIsolation: "worktree",
 		RepoIsolation: map[string]string{"app": "none"},
+	}, func(d *task.Deps) {
+		d.Runner, d.Worktrees, d.Approvals, d.Usage, d.Audit, d.Inbox, d.Events = tmux, ws, approvals, use, audit, inbox, bus
 	})
 	commands := command.NewRegistry(sqlite.NewCommandHistoryRepo(db), bus, audit, domain.SystemClock)
 	command.RegisterBuiltins(commands, command.Deps{Tasks: tasks, Usage: use, Monitor: monitor, Workspace: ws})

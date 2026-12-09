@@ -1,7 +1,10 @@
 // Package task is the Task Manager: it owns task creation, the lifecycle state
-// machine, execution in persistent tmux sessions, cancellation, resume and
+// machine, execution in persistent terminal sessions, cancellation, resume and
 // recovery after a daemon restart. Terminal client connections never change task
 // state; only agent process facts and provider hook events do.
+//
+// It reaches storage, terminals, git and the other modules only through the ports in
+// ports.go; internal/app wires the concrete adapters.
 package task
 
 import (
@@ -18,16 +21,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 
 	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/terminal"
-	"personal-ai-workspace/internal/usage"
 	"personal-ai-workspace/internal/workspace"
 )
 
@@ -56,21 +55,30 @@ type Options struct {
 	RepoIsolation    map[string]string
 }
 
+// Deps are the manager's collaborators, all behind ports.
+type Deps struct {
+	Tasks     Repository
+	Sessions  SessionStore
+	Checks    CheckStore
+	Tx        domain.TxRunner
+	Now       domain.Clock
+	Runner    SessionRunner
+	Worktrees Worktrees
+	Providers Providers
+	Approvals Approvals
+	Events    Events
+	Audit     Auditor
+	Usage     UsageRecorder
+	Inbox     Inbox
+	Log       *slog.Logger
+}
+
 // Manager implements the task lifecycle.
 type Manager struct {
-	db        *gorm.DB
-	bus       *event.Bus
-	reg       *agent.Registry
-	tmux      SessionRunner
-	ws        *workspace.Manager
-	approvals *approval.Manager
-	usage     *usage.Tracker
-	audit     *security.Auditor
-	inbox     Inbox
-	log       *slog.Logger
-	opt       Options
+	d   Deps
+	opt Options
 
-	mu          sync.Mutex      // serialises state changes and scheduling
+	mu          sync.Mutex      // serialises state changes and scheduling; taken before any transaction
 	wtBusy      map[string]bool // task ID -> its worktree is being inspected or removed (under mu)
 	transcripts sync.Map        // task ID -> provider transcript path reported by hooks
 	hooked      sync.Map        // session ID -> true once any hook arrived from that session
@@ -80,12 +88,14 @@ type Manager struct {
 	rolloutOffsets map[string]int64 // "taskID|transcript path" -> offset read so far (under rolloutMu)
 }
 
-func NewManager(db *gorm.DB, bus *event.Bus, reg *agent.Registry, tmux SessionRunner, ws *workspace.Manager,
-	approvals *approval.Manager, usage *usage.Tracker, audit *security.Auditor, inbox Inbox, log *slog.Logger, opt Options) *Manager {
+func NewManager(d Deps, opt Options) *Manager {
 	if opt.PollInterval == 0 {
 		opt.PollInterval = 2 * time.Second
 	}
-	return &Manager{db: db, bus: bus, reg: reg, tmux: tmux, ws: ws, approvals: approvals, usage: usage, audit: audit, inbox: inbox, log: log, opt: opt}
+	if d.Now == nil {
+		d.Now = domain.SystemClock
+	}
+	return &Manager{d: d, opt: opt}
 }
 
 // SetHookURL updates the loopback URL once the listener is known.
@@ -108,45 +118,46 @@ type CreateRequest struct {
 }
 
 // Create validates and stores a task in CREATED (and starts it when asked).
-func (m *Manager) Create(req CreateRequest, actor string) (storage.Task, error) {
+func (m *Manager) Create(ctx context.Context, req CreateRequest, actor string) (domain.Task, error) {
 	req.Title = strings.TrimSpace(req.Title)
 	if req.Title == "" || len(req.Title) > 200 {
-		return storage.Task{}, errors.New("title must be 1-200 characters")
+		return domain.Task{}, errors.New("title must be 1-200 characters")
 	}
 	if len(req.Description) > 20000 {
-		return storage.Task{}, errors.New("description is too long (max 20000 characters)")
+		return domain.Task{}, errors.New("description is too long (max 20000 characters)")
 	}
 	if req.Category == "" {
 		req.Category = "coding"
 	}
 	if !workspace.ValidCategory(req.Category) {
-		return storage.Task{}, fmt.Errorf("unknown category %q (allowed: %s)", req.Category, strings.Join(workspace.Categories, ", "))
+		return domain.Task{}, fmt.Errorf("unknown category %q (allowed: %s)", req.Category, strings.Join(workspace.Categories, ", "))
 	}
 	if req.Provider == "" {
 		req.Provider = m.opt.DefaultProvider
 	}
-	prov, err := m.reg.Get(req.Provider)
+	prov, err := m.d.Providers.Get(req.Provider)
 	if err != nil {
-		return storage.Task{}, err
+		return domain.Task{}, err
 	}
 	if req.Mode == "" {
 		req.Mode = agent.ModeInteractive
 	}
 	if !agent.SupportsMode(prov, req.Mode) {
-		return storage.Task{}, fmt.Errorf("provider %s does not support mode %q", req.Provider, req.Mode)
+		return domain.Task{}, fmt.Errorf("provider %s does not support mode %q", req.Provider, req.Mode)
 	}
 	switch req.Isolation {
 	case "", "auto", "worktree", "none":
 	default:
-		return storage.Task{}, errors.New("isolation must be auto, worktree or none")
+		return domain.Task{}, errors.New("isolation must be auto, worktree or none")
 	}
 	req.BranchFrom = strings.TrimSpace(req.BranchFrom)
 
+	ws := m.d.Worktrees
 	var repoID, repoName, repoPath, dir string
 	if req.RepositoryID != "" {
-		repo, err := m.ws.FindRepository(context.Background(), req.RepositoryID)
+		repo, err := ws.FindRepository(ctx, req.RepositoryID)
 		if err != nil {
-			return storage.Task{}, err
+			return domain.Task{}, err
 		}
 		repoID, repoName, repoPath, dir = repo.ID, repo.Name, repo.Path, repo.Path
 		if req.WorkingDir != "" {
@@ -154,32 +165,32 @@ func (m *Manager) Create(req CreateRequest, actor string) (storage.Task, error) 
 			if !filepath.IsAbs(sub) {
 				sub = filepath.Join(repo.Path, sub)
 			}
-			real, err := m.ws.Guard().Check(sub)
+			real, err := ws.CheckPath(sub)
 			if err != nil {
-				return storage.Task{}, err
+				return domain.Task{}, err
 			}
 			if real != repo.Path && !strings.HasPrefix(real, repo.Path+string(filepath.Separator)) {
-				return storage.Task{}, errors.New("working directory must be inside the repository")
+				return domain.Task{}, errors.New("working directory must be inside the repository")
 			}
 			dir = real
 		}
 	} else {
 		if req.WorkingDir == "" {
-			return storage.Task{}, errors.New("choose a repository or a working directory")
+			return domain.Task{}, errors.New("choose a repository or a working directory")
 		}
-		real, err := m.ws.Guard().Check(req.WorkingDir)
+		real, err := ws.CheckPath(req.WorkingDir)
 		if err != nil {
-			return storage.Task{}, err
+			return domain.Task{}, err
 		}
 		dir = real
-		if workspace.IsGitRepo(real) {
-			if top, err := workspace.Git(real, "rev-parse", "--show-toplevel"); err == nil {
-				repoPath = strings.TrimSpace(top)
+		if ws.IsGitRepo(real) {
+			if top, err := ws.Toplevel(real); err == nil {
+				repoPath = top
 			}
 		}
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		return storage.Task{}, fmt.Errorf("working directory %s is not a directory", dir)
+		return domain.Task{}, fmt.Errorf("working directory %s is not a directory", dir)
 	}
 	if req.Isolation == "" {
 		// A default never refuses a task: outside a git repository a worktree default falls
@@ -188,38 +199,38 @@ func (m *Manager) Create(req CreateRequest, actor string) (storage.Task, error) 
 			req.Isolation = "auto"
 		}
 	} else if req.Isolation == "worktree" && repoPath == "" {
-		return storage.Task{}, errors.New("worktree isolation needs a git repository")
+		return domain.Task{}, errors.New("worktree isolation needs a git repository")
 	}
 	if req.BranchFrom != "" {
 		// Only a new worktree can start elsewhere: "auto" may still run in the main checkout.
 		if req.Isolation != "worktree" {
-			return storage.Task{}, errors.New("branch from needs worktree isolation (the main checkout keeps what it has checked out)")
+			return domain.Task{}, errors.New("branch from needs worktree isolation (the main checkout keeps what it has checked out)")
 		}
 		// A remote ref only has to exist locally now; launch fetches it first.
-		resolve, _, _, err := workspace.StartRef(repoPath, req.BranchFrom)
+		resolve, _, _, err := ws.StartRef(repoPath, req.BranchFrom)
 		if err == nil {
-			_, err = workspace.ResolveStart(repoPath, resolve)
+			_, err = ws.ResolveStart(repoPath, resolve)
 		}
 		if err != nil {
-			return storage.Task{}, fmt.Errorf("branch from: %w", err)
+			return domain.Task{}, fmt.Errorf("branch from: %w", err)
 		}
 	}
-	now := time.Now().UTC()
-	t := storage.Task{
+	now := m.d.Now()
+	t := domain.Task{
 		ID: uuid.NewString(), Title: req.Title, Description: req.Description,
-		RepositoryID: repoID, RepoPath: repoPath, WorkingDir: dir, Branch: workspace.CurrentBranch(dir),
+		RepositoryID: repoID, RepoPath: repoPath, WorkingDir: dir, Branch: ws.CurrentBranch(dir),
 		Provider: req.Provider, Category: req.Category, Mode: req.Mode, Isolation: req.Isolation, BaseRef: req.BranchFrom,
-		Status: storage.StatusCreated, CreatedAt: now, UpdatedAt: now, LastActivityAt: now,
+		Status: domain.StatusCreated, CreatedAt: now, UpdatedAt: now, LastActivityAt: now,
 	}
-	if err := m.db.Create(&t).Error; err != nil {
+	if err := m.d.Tasks.Insert(ctx, t); err != nil {
 		return t, err
 	}
-	m.audit.Record(context.Background(), actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s isolation=%s base_ref=%s",
+	m.d.Audit.Record(ctx, actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s isolation=%s base_ref=%s",
 		t.Provider, t.Category, t.WorkingDir, t.Isolation, t.BaseRef))
-	m.bus.Publish(context.Background(), event.Draft{Type: event.TaskCreated, Source: "task-manager", TaskID: t.ID,
+	m.d.Events.Publish(ctx, event.Draft{Type: event.TaskCreated, Source: "task-manager", TaskID: t.ID,
 		Message: "Task created: " + t.Title, Payload: map[string]any{"status": t.Status, "provider": t.Provider}})
 	if req.Start {
-		return m.Start(t.ID, actor)
+		return m.Start(ctx, t.ID, actor)
 	}
 	return t, nil
 }
@@ -239,23 +250,23 @@ func (m *Manager) DefaultIsolation(repoName string) string {
 // DefaultBaseRef is where a new worktree starts when the task names no start point.
 func (m *Manager) DefaultBaseRef() string { return m.opt.DefaultBaseRef }
 
-// Get loads a task.
-func (m *Manager) Get(id string) (storage.Task, error) {
-	var t storage.Task
-	if err := m.db.First(&t, "id = ?", id).Error; err != nil {
+// Get loads a task. Any failure to load it is ErrNotFound.
+func (m *Manager) Get(ctx context.Context, id string) (domain.Task, error) {
+	t, err := m.d.Tasks.Get(ctx, id)
+	if err != nil {
 		return t, ErrNotFound
 	}
 	return t, nil
 }
 
 // ByIDs returns the listed tasks, archived ones included, keyed by id. Unknown ids are absent.
-func (m *Manager) ByIDs(ids []string) (map[string]storage.Task, error) {
-	out := map[string]storage.Task{}
+func (m *Manager) ByIDs(ctx context.Context, ids []string) (map[string]domain.Task, error) {
+	out := map[string]domain.Task{}
 	if len(ids) == 0 {
 		return out, nil
 	}
-	var ts []storage.Task
-	if err := m.db.Where("id IN ?", ids).Find(&ts).Error; err != nil {
+	ts, err := m.d.Tasks.ByIDs(ctx, ids)
+	if err != nil {
 		return nil, err
 	}
 	for _, t := range ts {
@@ -268,123 +279,102 @@ func (m *Manager) ByIDs(ids []string) (map[string]storage.Task, error) {
 type ListFilter struct {
 	Status          string
 	IncludeArchived bool
-	ActiveOnly      bool
+	ActiveOnly      bool // queued or occupying a slot
 	Limit           int
 }
 
 // List returns tasks, most recently active first.
-func (m *Manager) List(f ListFilter) ([]storage.Task, error) {
+func (m *Manager) List(ctx context.Context, f ListFilter) ([]domain.Task, error) {
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 200
 	}
-	tx := m.db.Model(&storage.Task{})
-	if !f.IncludeArchived {
-		tx = tx.Where("archived = ?", false)
-	}
-	if f.Status != "" {
-		tx = tx.Where("status = ?", f.Status)
-	}
-	if f.ActiveOnly {
-		tx = tx.Where("status IN ?", []storage.TaskStatus{storage.StatusQueued, storage.StatusRunning, storage.StatusWaitingForInput, storage.StatusWaitingForApproval})
-	}
-	var out []storage.Task
-	return out, tx.Order("last_activity_at DESC").Limit(f.Limit).Find(&out).Error
+	return m.d.Tasks.List(ctx, f)
 }
 
-// Counts returns the number of tasks per status (non-archived).
-func (m *Manager) Counts() map[storage.TaskStatus]int64 {
-	type row struct {
-		Status storage.TaskStatus
-		N      int64
-	}
-	var rows []row
-	m.db.Model(&storage.Task{}).Select("status, COUNT(*) AS n").Where("archived = ?", false).Group("status").Scan(&rows)
-	out := map[storage.TaskStatus]int64{}
-	for _, r := range rows {
-		out[r.Status] = r.N
+// Counts returns the number of tasks per status (non-archived); empty when unreadable.
+func (m *Manager) Counts(ctx context.Context) map[domain.TaskStatus]int64 {
+	out, err := m.d.Tasks.CountByStatus(ctx)
+	if err != nil {
+		m.d.Log.Warn("counting tasks failed", "err", err)
 	}
 	return out
 }
 
-func (m *Manager) activeCount() int64 {
-	var n int64
-	m.db.Model(&storage.Task{}).Where("status IN ?", []storage.TaskStatus{storage.StatusRunning, storage.StatusWaitingForInput, storage.StatusWaitingForApproval}).Count(&n)
+// activeCount counts tasks occupying a slot; 0 when unreadable.
+func (m *Manager) activeCount(ctx context.Context) int64 {
+	n, err := m.d.Tasks.CountActive(ctx)
+	if err != nil {
+		m.d.Log.Warn("counting active tasks failed", "err", err)
+	}
 	return n
 }
 
 // transitionLocked moves a task to a new state, persisting and announcing it.
 // Callers hold m.mu.
-func (m *Manager) transitionLocked(t *storage.Task, to storage.TaskStatus, reason string, extra map[string]any) error {
-	if t.Status == to && extra == nil {
+func (m *Manager) transitionLocked(ctx context.Context, t *domain.Task, to domain.TaskStatus, reason string, f TransitionFacts) error {
+	if t.Status == to && f == (TransitionFacts{}) {
 		return nil
 	}
-	tr, err := domain.Task(*t).TransitionTo(to, reason, time.Now().UTC())
+	tr, err := t.TransitionTo(to, reason, m.d.Now())
 	if err != nil {
 		return err
 	}
-	updates := map[string]any{"status": tr.To, "status_reason": tr.Reason, "updated_at": tr.At, "last_activity_at": tr.At}
-	for k, v := range extra {
-		updates[k] = v
-	}
 	if tr.Finished != nil {
-		updates["finished_at"] = *tr.Finished
 		m.hooked.Delete(t.SessionID)
 		m.prompts.Delete(t.SessionID)
 	}
-	if err := m.db.Model(&storage.Task{}).Where("id = ?", t.ID).Updates(updates).Error; err != nil {
+	stored, err := m.d.Tasks.ApplyTransition(ctx, t.ID, tr, f)
+	if err != nil {
 		return err
 	}
-	from := t.Status
-	if err := m.db.First(t, "id = ?", t.ID).Error; err != nil {
-		return err
-	}
-	if from != to {
-		m.audit.Record(context.Background(), "task-manager", "task.transition", t.ID, fmt.Sprintf("%s -> %s %s", from, to, reason))
-		m.bus.Publish(context.Background(), event.Draft{Type: event.TaskStatusChanged, Source: "task-manager", TaskID: t.ID, SessionID: t.SessionID,
-			Message: fmt.Sprintf("%s: %s → %s", t.Title, from, to), Payload: map[string]any{"from": from, "to": to, "reason": reason}})
+	*t = stored
+	if tr.From != to {
+		m.d.Audit.Record(ctx, "task-manager", "task.transition", t.ID, fmt.Sprintf("%s -> %s %s", tr.From, to, reason))
+		m.d.Events.Publish(ctx, event.Draft{Type: event.TaskStatusChanged, Source: "task-manager", TaskID: t.ID, SessionID: t.SessionID,
+			Message: fmt.Sprintf("%s: %s → %s", t.Title, tr.From, to), Payload: map[string]any{"from": tr.From, "to": to, "reason": reason}})
 	}
 	return nil
 }
 
 // Start launches a CREATED task, or queues it when all slots are busy.
-func (m *Manager) Start(id, actor string) (storage.Task, error) {
+func (m *Manager) Start(ctx context.Context, id, actor string) (domain.Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	t, err := m.Get(id)
+	t, err := m.Get(ctx, id)
 	if err != nil {
 		return t, err
 	}
-	if t.Status != storage.StatusCreated {
+	if t.Status != domain.StatusCreated {
 		return t, fmt.Errorf("%w: only CREATED tasks can be started (task is %s); use resume for finished tasks", ErrInvalidState, t.Status)
 	}
 	if m.wtBusy[id] {
 		return t, ErrWorktreeBusy
 	}
-	prov, err := m.reg.Get(t.Provider)
+	prov, err := m.d.Providers.Get(t.Provider)
 	if err != nil {
 		return t, err
 	}
-	if ok, why := m.reg.Detect(prov); !ok {
+	if ok, why := m.d.Providers.Detect(prov); !ok {
 		return t, fmt.Errorf("provider %s is not available: %s", t.Provider, why)
 	}
-	m.audit.Record(context.Background(), actor, "task.start", t.ID, "")
-	if m.activeCount() >= int64(m.opt.MaxConcurrent) {
-		err := m.transitionLocked(&t, storage.StatusQueued, fmt.Sprintf("waiting for a free slot (max %d concurrent tasks)", m.opt.MaxConcurrent), nil)
+	m.d.Audit.Record(ctx, actor, "task.start", t.ID, "")
+	if m.activeCount(ctx) >= int64(m.opt.MaxConcurrent) {
+		err := m.transitionLocked(ctx, &t, domain.StatusQueued, fmt.Sprintf("waiting for a free slot (max %d concurrent tasks)", m.opt.MaxConcurrent), TransitionFacts{})
 		return t, err
 	}
-	return t, m.launchLocked(&t, "")
+	return t, m.launchLocked(ctx, &t, "")
 }
 
-// launchLocked prepares isolation and context, starts the tmux session and marks
-// the task RUNNING. On failure the task is marked FAILED.
-func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
+// launchLocked prepares isolation and context, starts the terminal session and marks
+// the task RUNNING. On failure the task is marked FAILED. Callers hold m.mu.
+func (m *Manager) launchLocked(ctx context.Context, t *domain.Task, resumeID string) error {
 	fail := func(err error) error {
-		m.transitionLocked(t, storage.StatusFailed, "launch failed: "+err.Error(), nil)
-		m.bus.Publish(context.Background(), event.Draft{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
+		m.transitionLocked(ctx, t, domain.StatusFailed, "launch failed: "+err.Error(), TransitionFacts{})
+		m.d.Events.Publish(ctx, event.Draft{Type: event.AgentFailed, Source: t.Provider, Severity: event.SevWarning, TaskID: t.ID,
 			Message: fmt.Sprintf("%s could not start: %s", t.Title, err)})
 		return err
 	}
-	prov, err := m.reg.Get(t.Provider)
+	prov, err := m.d.Providers.Get(t.Provider)
 	if err != nil {
 		return fail(err)
 	}
@@ -392,17 +382,17 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 	if err := os.MkdirAll(taskDir, 0o700); err != nil {
 		return fail(err)
 	}
-	if err := m.restoreWorktreeLocked(t); err != nil {
+	if err := m.restoreWorktreeLocked(ctx, t); err != nil {
 		return fail(err)
 	}
 	dir := t.WorkingDir
-	extra := map[string]any{}
-	if t.WorktreePath == "" && t.RepoPath != "" && m.needsWorktree(*t) {
-		start, warning, err := m.startPoint(*t)
+	ws := m.d.Worktrees
+	if t.WorktreePath == "" && t.RepoPath != "" && m.needsWorktree(ctx, *t) {
+		start, warning, err := m.startPoint(ctx, *t)
 		if err != nil {
 			return fail(err)
 		}
-		wt, branch, err := m.ws.CreateWorktree(t.RepoPath, t.ID, start)
+		wt, branch, err := ws.CreateWorktree(t.RepoPath, t.ID, start)
 		if err != nil {
 			return fail(err)
 		}
@@ -411,32 +401,32 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 		// Saved now, not with the RUNNING transition: a later launch failure must not lose
 		// track of a worktree and branch that exist (a re-launch would then try to create
 		// the branch again).
-		if err := m.db.Model(&storage.Task{}).Where("id = ?", t.ID).
-			Updates(map[string]any{"worktree_path": wt, "branch": branch, "working_dir": dir}).Error; err != nil {
+		if err := m.d.Tasks.SetWorktree(ctx, t.ID, wt, branch, dir); err != nil {
 			return fail(err)
 		}
 		t.WorktreePath, t.Branch, t.WorkingDir = wt, branch, dir
-		m.prepareWorktree(*t)
+		m.prepareWorktree(ctx, *t)
 		if warning != nil {
-			m.bus.Publish(context.Background(), *warning)
+			m.d.Events.Publish(ctx, *warning)
 		}
 	}
+	facts := &LaunchFacts{}
 	// The first launch records where the work tree started (the empty tree in a repository
 	// without commits); resume and restart keep it, so the task's diff covers everything the
 	// agent did across sessions. Tasks first launched before this was recorded keep an empty
 	// base and fall back to their branch start at diff time.
-	if t.StartedAt == nil && t.BaseCommit == "" && workspace.IsGitRepo(dir) {
-		base, err := workspace.HeadCommit(dir)
+	if t.StartedAt == nil && t.BaseCommit == "" && ws.IsGitRepo(dir) {
+		base, err := ws.HeadCommit(dir)
 		if err != nil {
-			base = workspace.EmptyTree(dir)
+			base = ws.EmptyTree(dir)
 		}
 		t.BaseCommit = base
-		extra["base_commit"] = base
+		facts.BaseCommit = base
 	}
 	hookToken := security.NewSecret("hook_")
 	launch, err := prov.Launch(agent.LaunchRequest{
 		TaskID: t.ID, Prompt: m.promptFor(*t, resumeID), WorkingDir: dir, Mode: t.Mode, TaskDir: taskDir,
-		ResumeSessionID: resumeID, ApprovalTimeout: m.approvals.Timeout(),
+		ResumeSessionID: resumeID, ApprovalTimeout: m.d.Approvals.Timeout(),
 		HookCommand: func(ev string) string {
 			return terminal.ShellQuote(m.opt.HostdPath) + " hook --provider " + t.Provider + " --event " + ev
 		},
@@ -449,8 +439,9 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 			return fail(err)
 		}
 	}
-	sess := storage.AgentSession{ID: uuid.NewString(), TaskID: t.ID, Provider: t.Provider, ProviderSessionID: launch.ProviderSessionID,
-		WorkingDir: dir, State: storage.SessionActive, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	now := m.d.Now()
+	sess := domain.AgentSession{ID: uuid.NewString(), TaskID: t.ID, Provider: t.Provider, ProviderSessionID: launch.ProviderSessionID,
+		WorkingDir: dir, State: domain.SessionActive, CreatedAt: now, UpdatedAt: now}
 	sess.TmuxSession = m.opt.SessionPrefix + sess.ID[:8]
 	sess.LogPath = filepath.Join(taskDir, sess.ID[:8]+".log")
 	env := map[string]string{agent.EnvHookURL: m.opt.HookURL, agent.EnvHookToken: hookToken, agent.EnvTaskID: t.ID}
@@ -465,30 +456,27 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 	if err := terminal.WriteSpec(specPath, spec); err != nil {
 		return fail(err)
 	}
-	if err := m.db.Create(&sess).Error; err != nil {
+	if err := m.d.Sessions.Insert(ctx, sess); err != nil {
 		return fail(err)
 	}
-	if err := m.tmux.Start(sess.TmuxSession, dir, []string{m.opt.HostdPath, "run-agent", "--spec", specPath}); err != nil {
+	if err := m.d.Runner.Start(sess.TmuxSession, dir, []string{m.opt.HostdPath, "run-agent", "--spec", specPath}); err != nil {
 		os.Remove(specPath)
-		m.db.Model(&sess).Updates(map[string]any{"state": storage.SessionEnded, "ended_at": time.Now().UTC()})
+		m.d.Sessions.SetState(ctx, sess.ID, domain.SessionEnded, m.d.Now())
 		return fail(err)
 	}
-	if err := m.tmux.PipeTo(sess.TmuxSession, sess.LogPath); err != nil {
-		m.log.Warn("pipe-pane failed; output log unavailable", "session", sess.TmuxSession, "err", err)
+	if err := m.d.Runner.PipeTo(sess.TmuxSession, sess.LogPath); err != nil {
+		m.d.Log.Warn("pipe-pane failed; output log unavailable", "session", sess.TmuxSession, "err", err)
 	}
-	now := time.Now().UTC()
-	extra["session_id"] = sess.ID
+	facts.SessionID = sess.ID
 	// Only a resumed id is known to exist. A new session's id is recorded when the agent
 	// proves the conversation exists (its first hook, or the headless log at exit): an id
 	// assigned at launch is not enough, because Claude can exit at its workspace-trust
 	// screen before creating the conversation, and resuming that id then fails.
-	extra["provider_session_id"] = resumeID
-	extra["hook_token_hash"] = security.HashSecret(hookToken)
-	extra["exit_code"] = nil
-	extra["finished_at"] = nil
-	extra["archived"] = false
+	facts.ProviderSessionID = resumeID
+	facts.HookTokenHash = security.HashSecret(hookToken)
 	if t.StartedAt == nil {
-		extra["started_at"] = now
+		started := m.d.Now()
+		facts.StartedAt = &started
 	}
 	reason := "agent started"
 	if resumeID != "" {
@@ -496,21 +484,21 @@ func (m *Manager) launchLocked(t *storage.Task, resumeID string) error {
 	} else if t.StartedAt != nil {
 		reason = "agent restarted in a new session (no earlier conversation to resume)"
 	}
-	if err := m.transitionLocked(t, storage.StatusRunning, reason, extra); err != nil {
+	if err := m.transitionLocked(ctx, t, domain.StatusRunning, reason, TransitionFacts{Launch: facts}); err != nil {
 		return err
 	}
-	m.bus.Publish(context.Background(), event.Draft{Type: event.AgentStarted, Source: t.Provider, TaskID: t.ID, SessionID: sess.ID,
+	m.d.Events.Publish(ctx, event.Draft{Type: event.AgentStarted, Source: t.Provider, TaskID: t.ID, SessionID: sess.ID,
 		Message: fmt.Sprintf("%s started: %s", displayName(prov), t.Title),
 		Payload: map[string]any{"tmux_session": sess.TmuxSession, "mode": t.Mode, "resumed": resumeID != ""}})
 	return nil
 }
 
-func jsonLogPath(s storage.AgentSession) string {
+func jsonLogPath(s domain.AgentSession) string {
 	return strings.TrimSuffix(s.LogPath, ".log") + ".jsonl"
 }
 
 // screenPath is where the last rendered screen of a closed session is kept.
-func screenPath(s storage.AgentSession) string {
+func screenPath(s domain.AgentSession) string {
 	return strings.TrimSuffix(s.LogPath, ".log") + ".screen.txt"
 }
 
@@ -520,19 +508,19 @@ const snapshotLines = 10000
 
 // closeSession saves the session's final rendered screen (with scrollback and
 // colours) and then kills it. The raw output log only holds the drawing commands of
-// full-screen agents, so this snapshot is what Output shows once tmux is gone.
-func (m *Manager) closeSession(s storage.AgentSession) {
-	if screen, err := m.tmux.Capture(s.TmuxSession, snapshotLines, true); err == nil && s.LogPath != "" {
+// full-screen agents, so this snapshot is what Output shows once the session is gone.
+func (m *Manager) closeSession(s domain.AgentSession) {
+	if screen, err := m.d.Runner.Capture(s.TmuxSession, snapshotLines, true); err == nil && s.LogPath != "" {
 		if err := os.WriteFile(screenPath(s), []byte(screen), 0o600); err != nil {
-			m.log.Warn("could not save final terminal screen", "session", s.TmuxSession, "err", err)
+			m.d.Log.Warn("could not save final terminal screen", "session", s.TmuxSession, "err", err)
 		}
 	}
-	_ = m.tmux.Kill(s.TmuxSession) // the raw output log stays on disk as a fallback
+	_ = m.d.Runner.Kill(s.TmuxSession) // the raw output log stays on disk as a fallback
 }
 
 func displayName(p agent.Provider) string { return p.Capabilities().DisplayName }
 
-func (m *Manager) promptFor(t storage.Task, resumeID string) string {
+func (m *Manager) promptFor(t domain.Task, resumeID string) string {
 	if resumeID != "" {
 		return "" // a resumed session continues its own context; the user types next steps
 	}
@@ -540,23 +528,24 @@ func (m *Manager) promptFor(t storage.Task, resumeID string) string {
 }
 
 // needsWorktree decides isolation: always for "worktree", and for "auto" when
-// another active task already works in the same repository.
-func (m *Manager) needsWorktree(t storage.Task) bool {
+// another active task already works in the same repository's main checkout.
+func (m *Manager) needsWorktree(ctx context.Context, t domain.Task) bool {
 	switch t.Isolation {
 	case "worktree":
 		return true
 	case "none":
 		return false
 	}
-	var n int64
-	m.db.Model(&storage.Task{}).Where("id <> ? AND repo_path = ? AND worktree_path = '' AND status IN ?", t.ID, t.RepoPath,
-		[]storage.TaskStatus{storage.StatusRunning, storage.StatusWaitingForInput, storage.StatusWaitingForApproval}).Count(&n)
+	n, err := m.d.Tasks.CountInMainCheckout(ctx, t.RepoPath, t.ID)
+	if err != nil {
+		m.d.Log.Warn("counting tasks in the main checkout failed", "task", t.ID, "err", err)
+	}
 	return n > 0
 }
 
 // Cancel stops a task. Active agents get Ctrl+C, then their session is closed.
-func (m *Manager) Cancel(id, actor string) (storage.Task, error) {
-	return m.end(id, actor, storage.StatusCancelled, "cancelled by user", "task.cancel", func(s storage.TaskStatus) error {
+func (m *Manager) Cancel(ctx context.Context, id, actor string) (domain.Task, error) {
+	return m.end(ctx, id, actor, domain.StatusCancelled, "cancelled by user", "task.cancel", func(s domain.TaskStatus) error {
 		if s.Terminal() {
 			return fmt.Errorf("%w: task is already %s", ErrInvalidState, s)
 		}
@@ -566,19 +555,22 @@ func (m *Manager) Cancel(id, actor string) (storage.Task, error) {
 
 // Complete records that the user considers the work done: an interactive agent that
 // finished its turn is closed and the task becomes COMPLETED. Cancel is for abandoned work.
-func (m *Manager) Complete(id, actor string) (storage.Task, error) {
-	return m.end(id, actor, storage.StatusCompleted, "marked done by user", "task.complete", func(s storage.TaskStatus) error {
-		if s != storage.StatusWaitingForInput {
+func (m *Manager) Complete(ctx context.Context, id, actor string) (domain.Task, error) {
+	return m.end(ctx, id, actor, domain.StatusCompleted, "marked done by user", "task.complete", func(s domain.TaskStatus) error {
+		if s != domain.StatusWaitingForInput {
 			return fmt.Errorf("%w: only a task waiting for your input can be marked done (task is %s)", ErrInvalidState, s)
 		}
 		return nil
 	})
 }
 
+// closeDelay is how long a cancelled agent gets after Ctrl+C before its session closes.
+var closeDelay = 3 * time.Second // var: tests shorten it
+
 // end moves a task to a final state chosen by the user and closes its agent session.
-func (m *Manager) end(id, actor string, to storage.TaskStatus, reason, action string, allowed func(storage.TaskStatus) error) (storage.Task, error) {
+func (m *Manager) end(ctx context.Context, id, actor string, to domain.TaskStatus, reason, action string, allowed func(domain.TaskStatus) error) (domain.Task, error) {
 	m.mu.Lock()
-	t, err := m.Get(id)
+	t, err := m.Get(ctx, id)
 	if err != nil {
 		m.mu.Unlock()
 		return t, err
@@ -588,39 +580,39 @@ func (m *Manager) end(id, actor string, to storage.TaskStatus, reason, action st
 		return t, err
 	}
 	wasActive := t.Status.Active()
-	if err := m.transitionLocked(&t, to, reason, nil); err != nil {
+	if err := m.transitionLocked(ctx, &t, to, reason, TransitionFacts{}); err != nil {
 		m.mu.Unlock()
 		return t, err
 	}
 	m.mu.Unlock()
-	m.audit.Record(context.Background(), actor, action, t.ID, "")
-	m.approvals.CancelForTask(context.Background(), t.ID, reason)
+	m.d.Audit.Record(ctx, actor, action, t.ID, "")
+	m.d.Approvals.CancelForTask(ctx, t.ID, reason)
 	if wasActive {
-		if s, err := m.Session(t.SessionID); err == nil {
-			_ = m.tmux.SendKeys(s.TmuxSession, "C-c")
-			go func(s storage.AgentSession) {
-				time.Sleep(3 * time.Second)
+		if s, err := m.Session(ctx, t.SessionID); err == nil {
+			_ = m.d.Runner.SendKeys(s.TmuxSession, "C-c")
+			bg := context.WithoutCancel(ctx)
+			go func(s domain.AgentSession) {
+				time.Sleep(closeDelay)
 				m.closeSession(s)
-				m.db.Model(&storage.AgentSession{}).Where("id = ?", s.ID).
-					Updates(map[string]any{"state": storage.SessionEnded, "ended_at": time.Now().UTC(), "updated_at": time.Now().UTC()})
+				m.d.Sessions.SetState(bg, s.ID, domain.SessionEnded, m.d.Now())
 			}(s)
 		}
 	}
-	m.schedule()
+	m.schedule(ctx)
 	return t, nil
 }
 
 // Resume continues a finished task's provider session in a new terminal session. When
 // the agent never started a conversation (no session id was confirmed), it starts the
 // task again in a new session instead.
-func (m *Manager) Resume(id, actor string) (storage.Task, error) {
+func (m *Manager) Resume(ctx context.Context, id, actor string) (domain.Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	t, err := m.Get(id)
+	t, err := m.Get(ctx, id)
 	if err != nil {
 		return t, err
 	}
-	prov, err := m.reg.Get(t.Provider)
+	prov, err := m.d.Providers.Get(t.Provider)
 	if err != nil {
 		return t, err
 	}
@@ -633,75 +625,70 @@ func (m *Manager) Resume(id, actor string) (storage.Task, error) {
 	if m.wtBusy[id] {
 		return t, ErrWorktreeBusy
 	}
-	if ok, why := m.reg.Detect(prov); !ok {
+	if ok, why := m.d.Providers.Detect(prov); !ok {
 		return t, fmt.Errorf("provider %s is not available: %s", t.Provider, why)
 	}
-	if m.activeCount() >= int64(m.opt.MaxConcurrent) {
+	if m.activeCount(ctx) >= int64(m.opt.MaxConcurrent) {
 		return t, fmt.Errorf("all %d task slots are busy; try again when a task finishes", m.opt.MaxConcurrent)
 	}
-	if old, err := m.Session(t.SessionID); err == nil {
+	if old, err := m.Session(ctx, t.SessionID); err == nil {
 		m.closeSession(old)
-		m.db.Model(&old).Updates(map[string]any{"state": storage.SessionEnded, "ended_at": time.Now().UTC()})
+		m.d.Sessions.SetState(ctx, old.ID, domain.SessionEnded, m.d.Now())
 	}
-	m.audit.Record(context.Background(), actor, "task.resume", t.ID, nonEmpty(t.ProviderSessionID, "new session"))
-	return t, m.launchLocked(&t, t.ProviderSessionID)
+	m.d.Audit.Record(ctx, actor, "task.resume", t.ID, nonEmpty(t.ProviderSessionID, "new session"))
+	return t, m.launchLocked(ctx, &t, t.ProviderSessionID)
 }
 
 // Session loads an agent session record.
-func (m *Manager) Session(id string) (storage.AgentSession, error) {
-	var s storage.AgentSession
+func (m *Manager) Session(ctx context.Context, id string) (domain.AgentSession, error) {
 	if id == "" {
-		return s, errors.New("task has no terminal session")
+		return domain.AgentSession{}, errors.New("task has no terminal session")
 	}
-	if err := m.db.First(&s, "id = ?", id).Error; err != nil {
+	s, ok, err := m.d.Sessions.Get(ctx, id)
+	if err != nil || !ok {
 		return s, errors.New("session not found")
 	}
 	return s, nil
 }
 
 // Sessions lists agent sessions, newest first.
-func (m *Manager) Sessions(activeOnly bool) ([]storage.AgentSession, error) {
-	tx := m.db.Model(&storage.AgentSession{})
-	if activeOnly {
-		tx = tx.Where("state IN ?", []storage.SessionState{storage.SessionActive, storage.SessionExited})
-	}
-	var out []storage.AgentSession
-	return out, tx.Order("created_at DESC").Limit(200).Find(&out).Error
+func (m *Manager) Sessions(ctx context.Context, activeOnly bool) ([]domain.AgentSession, error) {
+	return m.d.Sessions.List(ctx, activeOnly, 200)
 }
 
-// SessionStatus combines the stored record with live tmux facts.
+// SessionStatus combines the stored record with live terminal facts.
 type SessionStatus struct {
-	storage.AgentSession
-	Alive         bool   `json:"alive"`
-	Exists        bool   `json:"exists"`
-	Attached      int    `json:"attached_clients"`
-	AttachCommand string `json:"attach_command"`
+	domain.AgentSession
+	Alive         bool
+	Exists        bool
+	Attached      int
+	AttachCommand string
 }
 
-// LiveSession inspects a session in tmux.
-func (m *Manager) LiveSession(id string) (SessionStatus, error) {
-	s, err := m.Session(id)
+// LiveSession inspects a session in its terminal.
+func (m *Manager) LiveSession(ctx context.Context, id string) (SessionStatus, error) {
+	s, err := m.Session(ctx, id)
 	if err != nil {
 		return SessionStatus{}, err
 	}
-	st, err := m.tmux.State(s.TmuxSession)
+	st, err := m.d.Runner.State(s.TmuxSession)
 	if err != nil {
 		return SessionStatus{}, err
 	}
 	return SessionStatus{AgentSession: s, Exists: st.Exists, Alive: st.Exists && !st.Dead, Attached: st.Attached,
-		AttachCommand: m.tmux.AttachCommand(s.TmuxSession)}, nil
+		AttachCommand: m.d.Runner.AttachCommand(s.TmuxSession)}, nil
 }
 
-// Output returns the session's terminal content. When the tmux session is gone it
+// Output returns the session's terminal content. When the terminal session is gone it
 // returns the final screen saved when the session was closed, or, if none was saved
 // (the session vanished on its own), the persisted output log with its terminal
 // control sequences removed.
-func (m *Manager) Output(sessionID string, lines int, ansi bool) (string, bool, error) {
-	s, err := m.Session(sessionID)
+func (m *Manager) Output(ctx context.Context, sessionID string, lines int, ansi bool) (string, bool, error) {
+	s, err := m.Session(ctx, sessionID)
 	if err != nil {
 		return "", false, err
 	}
-	out, err := m.tmux.Capture(s.TmuxSession, lines, ansi)
+	out, err := m.d.Runner.Capture(s.TmuxSession, lines, ansi)
 	if err == nil {
 		return out, true, nil
 	}
@@ -730,12 +717,12 @@ func (m *Manager) Output(sessionID string, lines int, ansi bool) (string, bool, 
 const textKeysPause = 150 * time.Millisecond
 
 // SendInput types text and/or named keys into an active session.
-func (m *Manager) SendInput(sessionID, text string, keys []string, actor string) error {
-	s, err := m.Session(sessionID)
+func (m *Manager) SendInput(ctx context.Context, sessionID, text string, keys []string, actor string) error {
+	s, err := m.Session(ctx, sessionID)
 	if err != nil {
 		return err
 	}
-	st, err := m.tmux.State(s.TmuxSession)
+	st, err := m.d.Runner.State(s.TmuxSession)
 	if err != nil {
 		return err
 	}
@@ -750,16 +737,16 @@ func (m *Manager) SendInput(sessionID, text string, keys []string, actor string)
 			return fmt.Errorf("key %q is not allowed", k)
 		}
 	}
-	if err := m.tmux.SendText(s.TmuxSession, text); err != nil {
+	if err := m.d.Runner.SendText(s.TmuxSession, text); err != nil {
 		return err
 	}
 	if text != "" && len(keys) > 0 {
 		time.Sleep(textKeysPause)
 	}
-	if err := m.tmux.SendKeys(s.TmuxSession, keys...); err != nil {
+	if err := m.d.Runner.SendKeys(s.TmuxSession, keys...); err != nil {
 		return err
 	}
-	m.audit.Record(context.Background(), actor, "terminal.input", s.ID, fmt.Sprintf("chars=%d keys=%v", len(text), keys))
+	m.d.Audit.Record(ctx, actor, "terminal.input", s.ID, fmt.Sprintf("chars=%d keys=%v", len(text), keys))
 	return nil
 }
 
@@ -771,12 +758,12 @@ const replyMax = 2000
 // typed into an agent that is working again would land in the middle of its turn. Newlines
 // become spaces, because each one would press Enter and submit the answer early. It returns
 // the task as found, so a caller can report the current status on ErrNotWaiting.
-func (m *Manager) Reply(taskID, text, actor string) (storage.Task, error) {
-	t, err := m.Get(taskID)
+func (m *Manager) Reply(ctx context.Context, taskID, text, actor string) (domain.Task, error) {
+	t, err := m.Get(ctx, taskID)
 	if err != nil {
 		return t, err
 	}
-	if t.Mode != agent.ModeInteractive || t.Status != storage.StatusWaitingForInput {
+	if t.Mode != agent.ModeInteractive || t.Status != domain.StatusWaitingForInput {
 		return t, fmt.Errorf("%w (task is %s)", ErrNotWaiting, t.Status)
 	}
 	// Control characters (newline, Escape, Ctrl-C, Tab…) would act as keys in the agent's
@@ -791,55 +778,55 @@ func (m *Manager) Reply(taskID, text, actor string) (storage.Task, error) {
 	if n == 0 || n > replyMax {
 		return t, fmt.Errorf("a reply must be 1–%d characters (got %d)", replyMax, n)
 	}
-	if err := m.SendInput(t.SessionID, text, []string{"Enter"}, actor); err != nil {
+	if err := m.SendInput(ctx, t.SessionID, text, []string{"Enter"}, actor); err != nil {
 		return t, err
 	}
-	m.audit.Record(context.Background(), actor, "task.reply", t.ID, fmt.Sprintf("chars=%d", n))
+	m.d.Audit.Record(ctx, actor, "task.reply", t.ID, fmt.Sprintf("chars=%d", n))
 	// The question is answered: its inbox entries no longer need attention.
-	if err := m.inbox.MarkWaitingInputRead(context.Background(), t.ID); err != nil {
-		m.log.Warn("reply sent but its inbox entries were not marked read", "task", t.ID, "err", err)
+	if err := m.d.Inbox.MarkWaitingInputRead(ctx, t.ID); err != nil {
+		m.d.Log.Warn("reply sent but its inbox entries were not marked read", "task", t.ID, "err", err)
 	}
 	return t, nil
 }
 
 // Resize changes a session's terminal size.
-func (m *Manager) Resize(sessionID string, cols, rows int) error {
-	s, err := m.Session(sessionID)
+func (m *Manager) Resize(ctx context.Context, sessionID string, cols, rows int) error {
+	s, err := m.Session(ctx, sessionID)
 	if err != nil {
 		return err
 	}
-	return m.tmux.Resize(s.TmuxSession, cols, rows)
+	return m.d.Runner.Resize(s.TmuxSession, cols, rows)
 }
 
 // FindByPrefix resolves a full task ID or a unique prefix of at least 8 characters.
-func (m *Manager) FindByPrefix(prefix string) (storage.Task, error) {
+func (m *Manager) FindByPrefix(ctx context.Context, prefix string) (domain.Task, error) {
 	prefix = strings.ToLower(strings.TrimSpace(prefix))
 	if len(prefix) < 8 {
-		return storage.Task{}, errors.New("task id must have at least 8 characters")
+		return domain.Task{}, errors.New("task id must have at least 8 characters")
 	}
-	var ts []storage.Task
-	if err := m.db.Where("id LIKE ?", prefix+"%").Limit(2).Find(&ts).Error; err != nil {
-		return storage.Task{}, err
+	ts, err := m.d.Tasks.WithIDPrefix(ctx, prefix, 2)
+	if err != nil {
+		return domain.Task{}, err
 	}
 	switch len(ts) {
 	case 0:
-		return storage.Task{}, ErrNotFound
+		return domain.Task{}, ErrNotFound
 	case 1:
 		return ts[0], nil
 	default:
-		return storage.Task{}, errors.New("task id prefix is ambiguous; use more characters")
+		return domain.Task{}, errors.New("task id prefix is ambiguous; use more characters")
 	}
 }
 
-// ActiveSessionCount counts managed tmux sessions whose agent is still running.
+// ActiveSessionCount counts managed terminal sessions whose agent is still running.
 func (m *Manager) ActiveSessionCount() int {
-	names, err := m.tmux.List(m.opt.SessionPrefix)
+	names, err := m.d.Runner.List(m.opt.SessionPrefix)
 	if err != nil {
 		return 0
 	}
 	n := 0
 	for _, name := range names {
-		if st, err := m.tmux.State(name); err == nil && st.Exists && !st.Dead {
+		if st, err := m.d.Runner.State(name); err == nil && st.Exists && !st.Dead {
 			n++
 		}
 	}
@@ -847,7 +834,7 @@ func (m *Manager) ActiveSessionCount() int {
 }
 
 // RunningTaskCount counts tasks occupying an execution slot.
-func (m *Manager) RunningTaskCount() int { return int(m.activeCount()) }
+func (m *Manager) RunningTaskCount() int { return int(m.activeCount(context.Background())) }
 
 // MaxConcurrent is the configured slot count.
 func (m *Manager) MaxConcurrent() int { return m.opt.MaxConcurrent }

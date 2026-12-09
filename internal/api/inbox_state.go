@@ -6,7 +6,6 @@ import (
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/notification"
-	"personal-ai-workspace/internal/storage"
 )
 
 // inboxItem is a stored notification (a snapshot of the moment it happened) plus what is true
@@ -27,11 +26,11 @@ type inboxItem struct {
 
 // taskRef is the part of the item's task the Inbox shows: its state and where it runs.
 type taskRef struct {
-	Status       storage.TaskStatus `json:"status"`
-	Mode         string             `json:"mode"`
-	RepositoryID string             `json:"repository_id"`
-	RepoPath     string             `json:"repo_path"`
-	WorkingDir   string             `json:"working_dir"`
+	Status       domain.TaskStatus `json:"status"`
+	Mode         string            `json:"mode"`
+	RepositoryID string            `json:"repository_id"`
+	RepoPath     string            `json:"repo_path"`
+	WorkingDir   string            `json:"working_dir"`
 }
 
 // Outcome values of a closed item.
@@ -50,7 +49,7 @@ const (
 // task waits for approval. A waiting-for-input item is open while it is its task's newest one
 // and the interactive task still waits for input. Other types are never open and get no outcome.
 func inboxItems(ns []domain.Notification, approvals map[string]domain.ApprovalRequest,
-	tasks map[string]storage.Task, latest map[string]notification.Latest) []inboxItem {
+	tasks map[string]domain.Task, latest map[string]notification.Latest) []inboxItem {
 	out := make([]inboxItem, len(ns))
 	for i, n := range ns {
 		it := inboxItem{notificationDTO: toNotificationDTO(n)}
@@ -64,7 +63,7 @@ func inboxItems(ns []domain.Notification, approvals map[string]domain.ApprovalRe
 			switch {
 			case !ok:
 				it.Outcome = outcomeClosed
-			case a.Status == storage.ApprovalPending:
+			case a.Status == domain.ApprovalPending:
 				it.Open, it.InboxFit = true, a.InboxFit
 				if a.Action == approval.AskUserQuestion && !a.InputCut {
 					it.Questions, _ = approval.Questions(a.ToolInput)
@@ -73,12 +72,12 @@ func inboxItems(ns []domain.Notification, approvals map[string]domain.ApprovalRe
 				it.Outcome = string(a.Status)
 			}
 		case n.Type == event.AgentPermission || n.Type == event.AgentApproval:
-			it.Open = hasTask && t.Status == storage.StatusWaitingForApproval && n.EventSeq == latest[n.TaskID].Permission
+			it.Open = hasTask && t.Status == domain.StatusWaitingForApproval && n.EventSeq == latest[n.TaskID].Permission
 			if !it.Open {
 				it.Outcome = taskOutcome(t, hasTask, outcomeAnswered)
 			}
 		case n.Type == event.AgentWaitingInput:
-			it.Open = hasTask && t.Status == storage.StatusWaitingForInput && t.Mode == agent.ModeInteractive &&
+			it.Open = hasTask && t.Status == domain.StatusWaitingForInput && t.Mode == agent.ModeInteractive &&
 				n.EventSeq == latest[n.TaskID].Reply
 			if !it.Open {
 				it.Outcome = taskOutcome(t, hasTask, outcomeReplied)
@@ -90,16 +89,16 @@ func inboxItems(ns []domain.Notification, approvals map[string]domain.ApprovalRe
 }
 
 // taskOutcome names how a closed item ended: by its task's end, or `moved` when the task went on.
-func taskOutcome(t storage.Task, ok bool, moved string) string {
+func taskOutcome(t domain.Task, ok bool, moved string) string {
 	if !ok {
 		return outcomeClosed
 	}
 	switch t.Status {
-	case storage.StatusCompleted:
+	case domain.StatusCompleted:
 		return outcomeTaskCompleted
-	case storage.StatusCancelled:
+	case domain.StatusCancelled:
 		return outcomeTaskCancelled
-	case storage.StatusFailed:
+	case domain.StatusFailed:
 		return outcomeTaskFailed
 	}
 	return moved

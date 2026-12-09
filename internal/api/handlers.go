@@ -23,7 +23,6 @@ import (
 	"personal-ai-workspace/internal/notification"
 	"personal-ai-workspace/internal/power"
 	"personal-ai-workspace/internal/resource"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/task"
 )
 
@@ -44,7 +43,7 @@ func (s *Server) hostStatus(c *gin.Context) {
 		"last_heartbeat": snap.SampledAt, "server_time": time.Now().UTC(),
 		"tls": s.d.Config.TLSEnabled(), "bind_address": s.d.Config.Server.BindAddress, "loopback_only": s.d.Config.IsLoopbackBind(),
 		"tmux":  gin.H{"available": tmuxOK, "version": tmuxVer, "socket": s.d.Tmux.SocketName()},
-		"tasks": s.d.Tasks.Counts(), "running_tasks": snap.RunningTasks, "active_sessions": snap.ActiveSessions,
+		"tasks": s.d.Tasks.Counts(c.Request.Context()), "running_tasks": snap.RunningTasks, "active_sessions": snap.ActiveSessions,
 		"max_concurrent_tasks": s.d.Tasks.MaxConcurrent(), "unread_notifications": s.d.Inbox.UnreadCount(c.Request.Context()),
 		"pending_approvals": countPending(c.Request.Context(), s.d.Approvals), "latest_event_seq": s.d.Bus.LatestSeq(c.Request.Context()),
 		"connected_clients": s.d.Bus.SubscriberCount(),
@@ -160,12 +159,12 @@ func (s *Server) addRepo(c *gin.Context) {
 }
 
 func (s *Server) listTasks(c *gin.Context) {
-	ts, err := s.d.Tasks.List(task.ListFilter{Status: c.Query("status"), IncludeArchived: c.Query("archived") == "1", ActiveOnly: c.Query("active") == "1"})
+	ts, err := s.d.Tasks.List(c.Request.Context(), task.ListFilter{Status: c.Query("status"), IncludeArchived: c.Query("archived") == "1", ActiveOnly: c.Query("active") == "1"})
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	resp := gin.H{"tasks": taskRowsDTO(ts)}
+	resp := gin.H{"tasks": mapAll(ts, toTaskDTO)}
 	// The agent's last reply per task lets the Work cards show it without another request.
 	// A failure here must not fail the list: the cards then show no reply.
 	if s.d.Inbox != nil {
@@ -193,16 +192,16 @@ func (s *Server) createTask(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	t, err := s.d.Tasks.Create(req, actor(c))
+	t, err := s.d.Tasks.Create(writeCtx(c), req, actor(c))
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, taskRowDTO(t))
+	c.JSON(http.StatusCreated, toTaskDTO(t))
 }
 
 func (s *Server) getTask(c *gin.Context) {
-	t, err := s.d.Tasks.Get(c.Param("id"))
+	t, err := s.d.Tasks.Get(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		fail(c, err)
 		return
@@ -211,11 +210,11 @@ func (s *Server) getTask(c *gin.Context) {
 	approvals, _ := s.d.Approvals.List(c.Request.Context(), "", t.ID, 50)
 	use, _ := s.d.Usage.ForTask(c.Request.Context(), t.ID)
 	events, _ := s.d.Bus.List(c.Request.Context(), event.Query{TaskID: t.ID, Limit: 200})
-	resp := gin.H{"task": taskRowDTO(t), "notifications": mapAll(notes, toNotificationDTO), "approvals": mapAll(approvals, toApprovalDTO),
+	resp := gin.H{"task": toTaskDTO(t), "notifications": mapAll(notes, toNotificationDTO), "approvals": mapAll(approvals, toApprovalDTO),
 		"usage": mapAll(use, toAgentUsageDTO), "events": mapAll(events, toEventDTO)}
 	if t.SessionID != "" {
-		if live, err := s.d.Tasks.LiveSession(t.SessionID); err == nil {
-			resp["session"] = sessionStatusRowDTO(live)
+		if live, err := s.d.Tasks.LiveSession(c.Request.Context(), t.SessionID); err == nil {
+			resp["session"] = toSessionStatusDTO(live)
 		}
 	}
 	c.JSON(http.StatusOK, resp)
@@ -224,7 +223,7 @@ func (s *Server) getTask(c *gin.Context) {
 // taskDiff lists what a task changed; with ?path= it returns that file's patch.
 func (s *Server) taskDiff(c *gin.Context) {
 	if path := c.Query("path"); path != "" {
-		d, err := s.d.Tasks.DiffFile(c.Param("id"), path)
+		d, err := s.d.Tasks.DiffFile(c.Request.Context(), c.Param("id"), path)
 		if err != nil {
 			fail(c, err)
 			return
@@ -232,7 +231,7 @@ func (s *Server) taskDiff(c *gin.Context) {
 		c.JSON(http.StatusOK, d)
 		return
 	}
-	d, err := s.d.Tasks.Diff(c.Param("id"))
+	d, err := s.d.Tasks.Diff(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		fail(c, err)
 		return
@@ -242,34 +241,34 @@ func (s *Server) taskDiff(c *gin.Context) {
 
 // taskChecks returns the latest recorded test, build and lint results of a task.
 func (s *Server) taskChecks(c *gin.Context) {
-	l, err := s.d.Tasks.Checks(c.Param("id"))
+	l, err := s.d.Tasks.Checks(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, l)
+	c.JSON(http.StatusOK, toCheckListDTO(l))
 }
 
-func (s *Server) taskAction(c *gin.Context, fn func(id, actor string) (storage.Task, error)) {
-	t, err := fn(c.Param("id"), actor(c))
+func (s *Server) taskAction(c *gin.Context, fn func(ctx context.Context, id, actor string) (domain.Task, error)) {
+	t, err := fn(writeCtx(c), c.Param("id"), actor(c))
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, taskRowDTO(t))
+	c.JSON(http.StatusOK, toTaskDTO(t))
 }
 
 func (s *Server) startTask(c *gin.Context) {
-	s.taskAction(c, func(id, a string) (storage.Task, error) { return s.d.Tasks.Start(id, a) })
+	s.taskAction(c, s.d.Tasks.Start)
 }
 func (s *Server) cancelTask(c *gin.Context) {
-	s.taskAction(c, func(id, a string) (storage.Task, error) { return s.d.Tasks.Cancel(id, a) })
+	s.taskAction(c, s.d.Tasks.Cancel)
 }
 func (s *Server) completeTask(c *gin.Context) {
-	s.taskAction(c, func(id, a string) (storage.Task, error) { return s.d.Tasks.Complete(id, a) })
+	s.taskAction(c, s.d.Tasks.Complete)
 }
 func (s *Server) resumeTask(c *gin.Context) {
-	s.taskAction(c, func(id, a string) (storage.Task, error) { return s.d.Tasks.Resume(id, a) })
+	s.taskAction(c, s.d.Tasks.Resume)
 }
 
 // archiveTask accepts an optional body {remove_worktree, loss_hash}; without one, a
@@ -279,16 +278,16 @@ func (s *Server) archiveTask(c *gin.Context) {
 	if !optionalJSON(c, &opt) {
 		return
 	}
-	res, err := s.d.Tasks.Archive(c.Param("id"), actor(c), opt)
+	res, err := s.d.Tasks.Archive(writeCtx(c), c.Param("id"), actor(c), opt)
 	if err != nil {
 		worktreeFail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, taskResultRowDTO(res))
+	c.JSON(http.StatusOK, toTaskResultDTO(res))
 }
 
 func (s *Server) taskWorktree(c *gin.Context) {
-	p, err := s.d.Tasks.WorktreePreview(c.Param("id"))
+	p, err := s.d.Tasks.WorktreePreview(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		fail(c, err)
 		return
@@ -303,12 +302,12 @@ func (s *Server) removeTaskWorktree(c *gin.Context) {
 	if !optionalJSON(c, &req) {
 		return
 	}
-	res, err := s.d.Tasks.RemoveWorktree(c.Param("id"), actor(c), req.LossHash)
+	res, err := s.d.Tasks.RemoveWorktree(writeCtx(c), c.Param("id"), actor(c), req.LossHash)
 	if err != nil {
 		worktreeFail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, taskResultRowDTO(res))
+	c.JSON(http.StatusOK, toTaskResultDTO(res))
 }
 
 // worktreeFail answers a refused removal with 409 and the current preview, so the client
@@ -341,21 +340,21 @@ func optionalJSON(c *gin.Context, v any) bool {
 }
 
 func (s *Server) listSessions(c *gin.Context) {
-	ss, err := s.d.Tasks.Sessions(c.Query("active") == "1")
+	ss, err := s.d.Tasks.Sessions(c.Request.Context(), c.Query("active") == "1")
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"sessions": sessionRowsDTO(ss)})
+	c.JSON(http.StatusOK, gin.H{"sessions": mapAll(ss, toAgentSessionDTO)})
 }
 
 func (s *Server) getSession(c *gin.Context) {
-	live, err := s.d.Tasks.LiveSession(c.Param("id"))
+	live, err := s.d.Tasks.LiveSession(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, sessionStatusRowDTO(live))
+	c.JSON(http.StatusOK, toSessionStatusDTO(live))
 }
 
 func (s *Server) sessionOutput(c *gin.Context) {
@@ -363,7 +362,7 @@ func (s *Server) sessionOutput(c *gin.Context) {
 	if lines < 0 || lines > 10000 {
 		lines = 500
 	}
-	out, live, err := s.d.Tasks.Output(c.Param("id"), lines, c.Query("ansi") == "1")
+	out, live, err := s.d.Tasks.Output(c.Request.Context(), c.Param("id"), lines, c.Query("ansi") == "1")
 	if err != nil {
 		fail(c, err)
 		return
@@ -392,7 +391,7 @@ func (s *Server) sessionInput(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	if err := s.d.Tasks.SendInput(c.Param("id"), req.Text, req.Keys, actor(c)); err != nil {
+	if err := s.d.Tasks.SendInput(writeCtx(c), c.Param("id"), req.Text, req.Keys, actor(c)); err != nil {
 		fail(c, err)
 		return
 	}
@@ -411,7 +410,7 @@ func (s *Server) replyTask(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	t, err := s.d.Tasks.Reply(c.Param("id"), req.Text, actor(c))
+	t, err := s.d.Tasks.Reply(writeCtx(c), c.Param("id"), req.Text, actor(c))
 	if errors.Is(err, task.ErrNotWaiting) {
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": err.Error(), "status": t.Status})
 		return
@@ -432,7 +431,7 @@ func (s *Server) sessionResize(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	if err := s.d.Tasks.Resize(c.Param("id"), req.Cols, req.Rows); err != nil {
+	if err := s.d.Tasks.Resize(c.Request.Context(), c.Param("id"), req.Cols, req.Rows); err != nil {
 		fail(c, err)
 		return
 	}
@@ -489,7 +488,7 @@ func (s *Server) inboxState(ctx context.Context, ns []domain.Notification) ([]in
 	if err != nil {
 		return nil, err
 	}
-	tasks, err := s.d.Tasks.ByIDs(taskIDs)
+	tasks, err := s.d.Tasks.ByIDs(ctx, taskIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -596,6 +595,7 @@ func (s *Server) executeCommand(c *gin.Context) {
 		fail(c, err)
 		return
 	}
+	res.Data = commandDataDTO(res.Data)
 	c.JSON(http.StatusOK, res)
 }
 

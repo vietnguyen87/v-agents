@@ -13,46 +13,45 @@ import (
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/resource"
 	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/storage"
 	"personal-ai-workspace/internal/task"
 	"personal-ai-workspace/internal/usage"
 )
 
 type fakeTasks struct {
-	tasks             []storage.Task
+	tasks             []domain.Task
 	started, canceled []string
 	listed            task.ListFilter
 }
 
-func (f *fakeTasks) List(lf task.ListFilter) ([]storage.Task, error) {
+func (f *fakeTasks) List(_ context.Context, lf task.ListFilter) ([]domain.Task, error) {
 	f.listed = lf
 	return f.tasks, nil
 }
 
-func (f *fakeTasks) FindByPrefix(prefix string) (storage.Task, error) {
+func (f *fakeTasks) FindByPrefix(_ context.Context, prefix string) (domain.Task, error) {
 	for _, t := range f.tasks {
 		if strings.HasPrefix(t.ID, prefix) {
 			return t, nil
 		}
 	}
-	return storage.Task{}, errors.New("no task matches " + prefix)
+	return domain.Task{}, errors.New("no task matches " + prefix)
 }
 
-func (f *fakeTasks) Start(id, actor string) (storage.Task, error) {
+func (f *fakeTasks) Start(ctx context.Context, id, actor string) (domain.Task, error) {
 	f.started = append(f.started, id+" by "+actor)
-	t, _ := f.FindByPrefix(id)
+	t, _ := f.FindByPrefix(ctx, id)
 	t.Status = domain.StatusRunning
 	return t, nil
 }
 
-func (f *fakeTasks) Cancel(id, actor string) (storage.Task, error) {
+func (f *fakeTasks) Cancel(ctx context.Context, id, actor string) (domain.Task, error) {
 	f.canceled = append(f.canceled, id+" by "+actor)
-	t, _ := f.FindByPrefix(id)
+	t, _ := f.FindByPrefix(ctx, id)
 	t.Status = domain.StatusCancelled
 	return t, nil
 }
 
-func (f *fakeTasks) LiveSession(id string) (task.SessionStatus, error) {
+func (f *fakeTasks) LiveSession(_ context.Context, id string) (task.SessionStatus, error) {
 	return task.SessionStatus{AttachCommand: "tmux attach -t " + id}, nil
 }
 
@@ -153,7 +152,7 @@ func TestHostStatusCommand(t *testing.T) {
 }
 
 func TestTaskCommands(t *testing.T) {
-	tasks := &fakeTasks{tasks: []storage.Task{{ID: taskID, Title: "Fix login", Status: domain.StatusCreated, Provider: "claude",
+	tasks := &fakeTasks{tasks: []domain.Task{{ID: taskID, Title: "Fix login", Status: domain.StatusCreated, Provider: "claude",
 		WorkingDir: "/r/app", SessionID: "sess-1", StatusReason: "waiting"}}}
 	r, run := builtins(t, Deps{Tasks: tasks})
 	ctx := context.Background()
@@ -162,7 +161,7 @@ func TestTaskCommands(t *testing.T) {
 	if err != nil || !tasks.listed.ActiveOnly || !strings.HasPrefix(res.Text, "1a2b3c4d  CREATED") {
 		t.Errorf("list_tasks = %q %v (filter %+v)", res.Text, err, tasks.listed)
 	}
-	if ts, ok := res.Data.([]storage.Task); !ok || len(ts) != 1 {
+	if ts, ok := res.Data.([]domain.Task); !ok || len(ts) != 1 {
 		t.Errorf("list_tasks data = %#v", res.Data)
 	}
 
@@ -204,7 +203,7 @@ func TestTaskCommands(t *testing.T) {
 }
 
 func TestOpenSessionWithoutSession(t *testing.T) {
-	_, run := builtins(t, Deps{Tasks: &fakeTasks{tasks: []storage.Task{{ID: taskID}}}})
+	_, run := builtins(t, Deps{Tasks: &fakeTasks{tasks: []domain.Task{{ID: taskID}}}})
 	if _, err := run("open_session", map[string]string{"task_id": "1a2b3c4d"}, "vi"); err == nil || err.Error() != "task này chưa có phiên terminal" {
 		t.Fatalf("err = %v", err)
 	}

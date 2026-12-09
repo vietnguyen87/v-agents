@@ -64,7 +64,7 @@ func TestMapAllKeepsNil(t *testing.T) {
 // the rows carry json tags.
 func TestDTOJSONMatchesRows(t *testing.T) {
 	cases := map[string]func() (row, dto any){
-		"task": func() (any, any) { r := filled[storage.Task](); return r, taskRowDTO(r) },
+		"task": func() (any, any) { r := filled[storage.Task](); return r, toTaskDTO(domain.Task(r)) },
 		"repository": func() (any, any) {
 			r := filled[storage.Repository]()
 			return r, toRepositoryDTO(domain.Repository(r))

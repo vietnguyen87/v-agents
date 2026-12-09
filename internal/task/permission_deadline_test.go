@@ -8,11 +8,9 @@ import (
 
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/storage"
-	"personal-ai-workspace/internal/storage/sqlite"
 )
 
-// hookedRepo is the SQLite approval repository with a hook that runs once before the next
+// hookedRepo is the approval repository with a hook that runs once before the next
 // write to a given status, to put a call exactly between the hook's deadline and its
 // expiry write. A hook's error fails that write.
 type hookedRepo struct {
@@ -34,9 +32,9 @@ func (r *hookedRepo) SetStatus(ctx context.Context, id string, from, to domain.A
 // timeout. Its clock stays at the start, so a decision is never refused as expired by
 // the manager itself; only the hook's wall-clock timer reaches the deadline.
 func useHookedApprovals(m *Manager, timeout time.Duration) *hookedRepo {
-	repo := &hookedRepo{Repository: sqlite.NewApprovalRepo(m.db), on: map[domain.ApprovalStatus]func() error{}}
+	repo := &hookedRepo{Repository: memApprovals{worldOf(m)}, on: map[domain.ApprovalStatus]func() error{}}
 	start := time.Now().UTC()
-	m.approvals = approval.NewManager(repo, func() time.Time { return start }, timeout, m.log)
+	m.d.Approvals = approval.NewManager(repo, func() time.Time { return start }, timeout, m.d.Log)
 	return repo
 }
 
@@ -45,12 +43,12 @@ func useHookedApprovals(m *Manager, timeout time.Duration) *hookedRepo {
 // it while the phone is told it was approved.
 func TestDecisionAtTheDeadlineReachesTheHook(t *testing.T) {
 	m, _, _ := newHookManager(t)
-	addHookTask(t, m, "d", storage.StatusRunning)
+	addHookTask(t, m, "d", domain.StatusRunning)
 	repo := useHookedApprovals(m, 200*time.Millisecond)
 	ids := make(chan string, 1) // hands the approval id to the hook goroutine
 	var decideErr error
 	repo.on[domain.ApprovalExpired] = func() error {
-		_, decideErr = m.approvals.Decide(context.Background(), approval.Response{ID: <-ids, TaskID: "d", Approve: true})
+		_, decideErr = approvalsOf(m).Decide(context.Background(), approval.Response{ID: <-ids, TaskID: "d", Approve: true})
 		return nil
 	}
 	aid, out := permission(t, context.Background(), m, "d", map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "ls"}})
@@ -62,7 +60,7 @@ func TestDecisionAtTheDeadlineReachesTheHook(t *testing.T) {
 	if r.err != nil || r.d.Decision != "allow" {
 		t.Fatalf("hook returned %+v, %v; want the decision (allow)", r.d, r.err)
 	}
-	if s := approvalStatus(t, m, aid); s != storage.ApprovalApproved {
+	if s := approvalStatus(t, m, aid); s != domain.ApprovalApproved {
 		t.Fatalf("status = %s, want approved", s)
 	}
 }
@@ -73,7 +71,7 @@ func TestDeadlineWithoutSignalGivesNoAnswer(t *testing.T) {
 	defer func(g time.Duration) { lateDecisionGrace = g }(lateDecisionGrace)
 	lateDecisionGrace = 50 * time.Millisecond
 	m, _, _ := newHookManager(t)
-	addHookTask(t, m, "n", storage.StatusRunning)
+	addHookTask(t, m, "n", domain.StatusRunning)
 	repo := useHookedApprovals(m, 200*time.Millisecond)
 	ids := make(chan string, 1)
 	repo.on[domain.ApprovalExpired] = func() error {
@@ -93,7 +91,7 @@ func TestDeadlineWithoutSignalGivesNoAnswer(t *testing.T) {
 // a later phone decision is refused instead of reported as delivered to nobody.
 func TestHookLeavingReleasesItsWaiterWhenTheWriteFails(t *testing.T) {
 	m, _, _ := newHookManager(t)
-	addHookTask(t, m, "g", storage.StatusRunning)
+	addHookTask(t, m, "g", domain.StatusRunning)
 	repo := useHookedApprovals(m, time.Minute)
 	repo.on[domain.ApprovalAnswered] = func() error { return errors.New("database is locked") }
 	ctx, cancel := context.WithCancel(context.Background())
@@ -102,7 +100,7 @@ func TestHookLeavingReleasesItsWaiterWhenTheWriteFails(t *testing.T) {
 	if r := result(t, out); !errors.Is(r.err, context.Canceled) {
 		t.Fatalf("hook returned %+v, %v; want cancelled", r.d, r.err)
 	}
-	if _, err := m.approvals.Decide(context.Background(), approval.Response{ID: aid, TaskID: "g", Approve: true}); !errors.Is(err, approval.ErrNotWaiting) {
+	if _, err := approvalsOf(m).Decide(context.Background(), approval.Response{ID: aid, TaskID: "g", Approve: true}); !errors.Is(err, approval.ErrNotWaiting) {
 		t.Fatalf("decision after the hook left: %v, want ErrNotWaiting", err)
 	}
 }
