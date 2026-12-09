@@ -105,7 +105,7 @@ func (m *Monitor) Run(ctx context.Context) {
 
 // prune drops samples older than the retention period.
 func (m *Monitor) prune(ctx context.Context) {
-	if err := m.repo.DeleteBefore(ctx, m.now().Add(-m.retention)); err != nil && m.log != nil {
+	if err := m.repo.DeleteBefore(ctx, m.now().Add(-m.retention)); err != nil && ctx.Err() == nil && m.log != nil {
 		m.log.Warn("pruning host metrics failed", "err", err)
 	}
 }
@@ -130,7 +130,7 @@ func (m *Monitor) Sample(ctx context.Context) Snapshot {
 	m.mu.Unlock()
 	err := m.repo.Insert(ctx, domain.HostMetric{CPUPercent: s.CPUPercent, MemPercent: s.MemPercent, DiskPercent: s.DiskPercent,
 		Load1: s.Load1, ActiveSessions: s.ActiveSessions, RunningTasks: s.RunningTasks, CreatedAt: s.SampledAt})
-	if err != nil && m.log != nil {
+	if err != nil && ctx.Err() == nil && m.log != nil { // a cancelled ctx means hostd is stopping
 		m.log.Warn("storing a host metric failed", "err", err)
 	}
 	return s
@@ -165,7 +165,7 @@ func (m *Monitor) check(ctx context.Context, s Snapshot) []string {
 			_, err := m.events.Publish(ctx, event.Draft{Type: event.HostThreshold, Source: "resource-monitor", Severity: sev,
 				Message: fmt.Sprintf("%s usage %.1f%% is above the %.0f%% threshold", c.name, c.value, c.th),
 				Payload: map[string]any{"metric": c.name, "value": c.value, "threshold": c.th}})
-			if err != nil && m.log != nil {
+			if err != nil && ctx.Err() == nil && m.log != nil {
 				m.log.Warn("publishing a threshold alert failed", "metric", c.name, "err", err)
 			}
 		}

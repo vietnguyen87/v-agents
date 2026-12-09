@@ -43,7 +43,11 @@ func TestParseEnglishAndVietnamese(t *testing.T) {
 // memHistory is an in-memory HistoryRepository, newest last.
 type memHistory struct{ rows []domain.CommandHistory }
 
-func (m *memHistory) Insert(_ context.Context, h domain.CommandHistory) error {
+// Insert fails on a cancelled ctx, as the database does.
+func (m *memHistory) Insert(ctx context.Context, h domain.CommandHistory) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.rows = append(m.rows, h)
 	return nil
 }
@@ -73,7 +77,10 @@ func (r *recEvents) Publish(_ context.Context, d event.Draft) (domain.Event, err
 
 type recAudit struct{ actions []string }
 
-func (r *recAudit) Record(_ context.Context, actor, action, target, detail string) {
+func (r *recAudit) Record(ctx context.Context, actor, action, target, detail string) {
+	if ctx.Err() != nil {
+		return // the real Auditor detaches from cancellation; a cancelled ctx here is a bug
+	}
 	r.actions = append(r.actions, actor+" "+action+" "+detail)
 }
 
