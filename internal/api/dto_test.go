@@ -133,3 +133,15 @@ func fill(v reflect.Value, n *int) {
 		panic("fill: unsupported kind " + v.Kind().String())
 	}
 }
+
+// The agent's reply in a waiting-for-input event is masked on /events and the WebSocket,
+// as it is in the Inbox; other events are sent as stored.
+func TestEventPayloadMasksAgentReply(t *testing.T) {
+	const p = `{"last_message":"set DB_PASSWORD=hunter22 first"}`
+	if got := toEventDTO(domain.Event{Type: "agent.waiting_for_input", Payload: p}).Payload; strings.Contains(got, "hunter22") {
+		t.Errorf("waiting-for-input payload not masked: %s", got)
+	}
+	if got := toEventDTO(domain.Event{Type: "tool.completed", Payload: p}).Payload; got != p {
+		t.Errorf("other payload changed: %s", got)
+	}
+}

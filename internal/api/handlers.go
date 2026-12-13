@@ -212,7 +212,7 @@ func (s *Server) getTask(c *gin.Context) {
 	events, _ := s.d.Bus.List(c.Request.Context(), event.Query{TaskID: t.ID, Limit: 200, Latest: true})
 	// The sheet shows these buttons and offers a reply box only when can_reply.
 	resp := gin.H{"task": toTaskDTONamed(t, s.repositories(c.Request.Context())),
-		"actions": mapAll(task.Actions(t, worktreeLive(t)), toActionDTO), "can_reply": canReply(t, s.d.Config.Terminal.WebInputEnabled), "notifications": mapAll(notes, toNotificationDTO), "approvals": mapAll(approvals, toApprovalDTO),
+		"actions": task.Actions(t, worktreeLive(t)), "can_reply": canReply(t, s.d.Config.Terminal.WebInputEnabled), "notifications": mapAll(notes, toNotificationDTO), "approvals": mapAll(approvals, toApprovalDTO),
 		"usage": mapAll(use, toAgentUsageDTO), "events": mapAll(events, toEventDTO)}
 	if t.SessionID != "" {
 		if live, err := s.d.Tasks.LiveSession(c.Request.Context(), t.SessionID); err == nil {

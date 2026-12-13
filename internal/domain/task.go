@@ -117,8 +117,8 @@ type Repository struct {
 
 // Action is a button the phone shows, with its label: hostd decides which apply.
 type Action struct {
-	ID    string
-	Label string
+	ID    string `json:"id"` // open_task | open_terminal | approve | reject | complete | start | …
+	Label string `json:"label"`
 }
 
 // RepoName is where a task works, for people: its registered repository's name, else the

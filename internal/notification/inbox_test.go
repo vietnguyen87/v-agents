@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,5 +190,15 @@ func TestLastRepliesCutsByRunes(t *testing.T) {
 	got, err := in.LastReplies(context.Background(), []string{"a", "b"}, 5)
 	if err != nil || got["a"] != "héllo…" || got["b"] != "ok" {
 		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
+// A secret is masked before the reply is cut, so a cut cannot leave half of it readable.
+func TestLastRepliesMasksBeforeCutting(t *testing.T) {
+	in, repo := newMemInbox()
+	repo.details = map[string]string{"a": "export DB_PASSWORD=hunter2hunter2 now"}
+	got, err := in.LastReplies(context.Background(), []string{"a"}, 30)
+	if err != nil || strings.Contains(got["a"], "hunter") || !strings.Contains(got["a"], "DB_PASSWORD=[REDACTED]") {
+		t.Fatalf("got %q, %v", got["a"], err)
 	}
 }
