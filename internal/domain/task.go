@@ -115,6 +115,12 @@ type Repository struct {
 	CreatedAt     time.Time
 }
 
+// Action is a button the phone shows, with its label: hostd decides which apply.
+type Action struct {
+	ID    string
+	Label string
+}
+
 // RepoName is where a task works, for people: its registered repository's name, else the
 // folder name of its repository path or working directory, else "".
 func RepoName(t Task, repos []Repository) string {
