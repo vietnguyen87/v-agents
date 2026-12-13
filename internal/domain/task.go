@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -112,4 +113,22 @@ type Repository struct {
 	Path          string
 	DefaultBranch string
 	CreatedAt     time.Time
+}
+
+// RepoName is where a task works, for people: its registered repository's name, else the
+// folder name of its repository path or working directory, else "".
+func RepoName(t Task, repos []Repository) string {
+	if t.RepositoryID != "" {
+		for _, r := range repos {
+			if r.ID == t.RepositoryID && r.Name != "" {
+				return r.Name
+			}
+		}
+	}
+	p := t.RepoPath
+	if p == "" {
+		p = t.WorkingDir
+	}
+	p = strings.TrimRight(p, "/")
+	return p[strings.LastIndex(p, "/")+1:]
 }

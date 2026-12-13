@@ -15,7 +15,7 @@ import (
 // Stream protocol (JSON text frames):
 //
 //	client → {"type":"auth","token":"pat_…","since":<last seq>}   first frame, within 10 s
-//	server → {"type":"hello","latest_seq":N,"client":"…"}
+//	server → {"type":"hello","latest_seq":N,"client":"…","version":"…"}   version: hostd + web app build
 //	server → {"type":"event","event":{…}}                        missed events first, then live, ascending seq
 //	server → {"type":"heartbeat","time":…,"latest_seq":N}         every heartbeat interval
 //	client → {"type":"ack","seq":N}                               optional delivery acknowledgement
@@ -35,6 +35,7 @@ type wsOut struct {
 	LatestSeq int64      `json:"latest_seq,omitempty"`
 	Time      *time.Time `json:"time,omitempty"`
 	Client    string     `json:"client,omitempty"`
+	Version   string     `json:"version,omitempty"` // hello: hostd version + web app hash (Server.build)
 	Error     string     `json:"error,omitempty"`
 }
 
@@ -106,7 +107,7 @@ func (s *Server) stream(c *gin.Context) {
 		conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return conn.WriteJSON(m)
 	}
-	if err := write(wsOut{Type: "hello", LatestSeq: s.d.Bus.LatestSeq(ctx), Client: clientName}); err != nil {
+	if err := write(wsOut{Type: "hello", LatestSeq: s.d.Bus.LatestSeq(ctx), Client: clientName, Version: s.build}); err != nil {
 		return
 	}
 	cursor := hello.Since

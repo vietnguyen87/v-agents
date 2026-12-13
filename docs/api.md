@@ -10,6 +10,13 @@ Every route, `/health`, hooks, the stream and the web files included, answers `4
 `{error, code: "host_not_allowed"}` unless `Host` is `localhost`, `127.0.0.1`, `[::1]`, the bind
 address, or the host of `notifications.app_url` or `server.allowed_origins` (any port).
 
+Transport: JSON, the web files and the manifest are gzip-compressed when the request sends
+`Accept-Encoding: gzip` (`Vary: Accept-Encoding` is added next to any CORS `Vary: Origin`). Never
+compressed: WebSocket upgrades, `Range` requests, 204/206/304, `/api/v1/hooks/*`,
+`/sessions/{id}/output` and `/tasks/{id}/diff` (see [security](security.md#network-exposure)).
+The web files keep `Cache-Control: no-cache` and carry a weak content-hash `ETag`, so a reload
+with `If-None-Match` answers `304` with no body until hostd is rebuilt.
+
 ## Host
 | Method | Path | Notes |
 |---|---|---|
@@ -31,7 +38,7 @@ address, or the host of `notifications.app_url` or `server.allowed_origins` (any
 ## Tasks
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/v1/tasks?active=1&archived=1&status=` | `{tasks, last_replies}`. `last_replies` maps a listed task's id to the agent's newest stored reply (the detail of its latest `agent.waiting_for_input` notification, already redacted), cut to 280 characters with `…`; tasks without one are absent. Omitted if it cannot be read (the list still returns) |
+| GET | `/api/v1/tasks?active=1&archived=1&status=` | `{tasks, last_replies}`. Each task (here and in the task detail) also has `repo_name` (the registered repository's name, else the folder name of `repo_path`/`working_dir`; absent when there is neither) and `worktree_live` (it has a worktree hostd has not removed); `worktree_live` is on every task response. `last_replies` maps a listed task's id to the agent's newest stored reply (the detail of its latest `agent.waiting_for_input` notification, already redacted), cut to 280 characters with `…`; tasks without one are absent. Omitted if it cannot be read (the list still returns) |
 | POST | `/api/v1/tasks` | `{title, description, provider, category, mode: interactive|headless, repository_id | working_dir, isolation: auto|worktree|none, branch_from, start}`. `isolation` is optional: omitted, it is the repository's `workspace.repositories` override, else `workspace.default_isolation` (`worktree` by default; outside a git repository a `worktree` default becomes `auto`). `branch_from` is where a new worktree starts: a local branch, a remote-tracking ref (`origin/…`) or a commit. At most 200 characters, no spaces, no leading `-`. It needs `worktree` isolation (else `400`) and must resolve in the local repository when the task is created (else `400`); a remote-tracking ref is fetched at launch. Omitted, the start is `workspace.default_base_ref`. Returns `201` with the task, whose `base_ref` is the requested `branch_from` (`""` = default) |
 | GET | `/api/v1/tasks/{id}` | task, live session, approvals, notifications, usage, events (the task's newest 200, in ascending seq). The task's `base_commit` is the start of its diff: the commit its worktree started at, or the working-tree HEAD at first launch when no worktree was made (empty tree when the repo has no commits); resume keeps it; empty for tasks recorded before it existed. `base_ref` is the start point requested with `branch_from` (see [Start point](#start-point)) |
 | GET | `/api/v1/tasks/{id}/diff` | what the task changed since its base: `{base, base_source: task_start|branch_start|head, isolated, files[{path, old_path, status, additions, deletions, binary, truncated}], truncated, note}`. Covers commits after base, uncommitted tracked changes and non-ignored untracked files; max 500 files. `status`: added, modified, deleted, renamed, copied, type_changed, untracked. `base_source` `branch_start` and `head` are the fallbacks for older tasks (see note). `410` working dir gone, `409` not a git repo |
@@ -129,7 +136,7 @@ it ran. They are recorded, not verified. The agent holds the hook token and coul
 ## Sessions (managed terminals)
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/v1/sessions?active=1` | |
+| GET | `/api/v1/sessions?active=1&with_task=1` | with `with_task=1` each session also has `task: {title, status, archived, repo_name}`, absent when the task is gone |
 | GET | `/api/v1/sessions/{id}` | `alive`, `exists`, `attached_clients`, `attach_command` |
 | GET | `/api/v1/sessions/{id}/output?lines=500&ansi=1` | live pane capture; once the session is gone (`live: false`), the final screen saved when hostd closed it (cancel/resume), else the raw output log with terminal control sequences stripped |
 | POST | `/api/v1/sessions/{id}/input` | `{text, keys:["Enter","C-c","Up",…]}`; keys are whitelisted |
@@ -139,7 +146,7 @@ it ran. They are recorded, not verified. The agent holds the hook token and coul
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/v1/events?since=SEQ&task_id=&session_id=&type=a,b` | ascending seq |
-| GET | `/api/v1/notifications?unread=1&type=&severity=&task_id=&since=` | newest first, plus `unread` count. `detail` is the agent's last reply for waiting-for-input items (redacted, at most 4,000 characters); `""` for other and older items. Each item also carries its current state: `open` (still needs the user: a pending approval, the newest approval item of a task waiting for approval, or the newest question of an interactive task waiting for input), `outcome` (only on such an item once it no longer needs the user: `approved`, `rejected`, `expired`, `cancelled`, `answered`, `replied`, `task_completed`, `task_cancelled`, `task_failed`, or `closed` when the request or task is gone), `inbox_fit` (open approvals whose whole request fits the one-line quick Approve), `questions` (open agent questions only: Claude's `AskUserQuestion` questions `[{question, header, options:[{label, description}], multiSelect}]`, answered in place; absent when the request was stored cut) and `task` (`status`, `mode`, `repository_id`, `repo_path`, `working_dir`; absent when the task is gone) |
+| GET | `/api/v1/notifications?unread=1&type=&severity=&task_id=&since=` | newest first, plus `unread` count. `detail` is the agent's last reply for waiting-for-input items (redacted, at most 4,000 characters); `""` for other and older items. Each item also carries its current state: `open` (still needs the user: a pending approval, the newest approval item of a task waiting for approval, or the newest question of an interactive task waiting for input), `outcome` (only on such an item once it no longer needs the user: `approved`, `rejected`, `expired`, `cancelled`, `answered`, `replied`, `task_completed`, `task_cancelled`, `task_failed`, or `closed` when the request or task is gone), `inbox_fit` (open approvals whose whole request fits the one-line quick Approve), `questions` (open agent questions only: Claude's `AskUserQuestion` questions `[{question, header, options:[{label, description}], multiSelect}]`, answered in place; absent when the request was stored cut) and `task` (`status`, `mode`, `repository_id`, `repo_path`, `working_dir`, `repo_name`; absent when the task is gone) |
 | POST | `/api/v1/notifications/{id}/read` · `/api/v1/notifications/read-all?task_id=` | read-all returns `{marked}`; with `task_id` only that task's items (the web app sends it when a task is opened). `agent.started` items are stored already read |
 | GET | `/api/v1/approvals?status=pending&task_id=` | newest first. Each approval: `target` (command, path or URL, up to 8,000 bytes), `target_shown` (the same with hidden characters as markers like `⟨TAB⟩`, `⟨U+202E⟩`), `tool_input` (JSON, up to 8,000 bytes), `input_cut` (target was longer than 8,000 bytes and stored cut), `inbox_fit` (whole target fits a one-line Inbox quick approve: one line, ≤ 120 characters, nothing hidden, not cut), `risk_level` |
 | POST | `/api/v1/approvals/{id}/approve` · `/reject` | body `{task_id, note?}`; task_id must match. Approve answers `409` when `input_cut` ("too long to review on the phone") and for an agent question (`action` `AskUserQuestion`: answer it instead); reject is allowed. `503` when the request cannot be read or the decision cannot be stored: nothing was stored or delivered, try again |
@@ -206,11 +213,17 @@ non-zero or was interrupted.
 
 ```text
 client → {"type":"auth","token":"pat_…","since":<last seq or 0>}   within 10 s
-server → {"type":"hello","latest_seq":N,"client":"name#id"}
+server → {"type":"hello","latest_seq":N,"client":"name#id","version":"…"}
 server → {"type":"event","event":{seq,id,type,source,severity,task_id,session_id,session_seq,message,payload,created_at}}
 server → {"type":"heartbeat","time":"…","latest_seq":N}            every 15 s (plus WS ping)
 client → {"type":"ack","seq":N}                                     optional; stored per client
 ```
+
+`version` (both streams' `hello`) names the build: the hostd version (as `/health` reports it), `+`,
+and a short hash of the embedded web files, so it changes whenever the web app does. The web app
+reloads itself when it changes while the page is open (redeploy or rollback; a hostd older than this
+field sends none, which also counts as a change). While a reply, a question answer or any typed text
+is unsent, or an input field is focused, it shows a "New version — tap to reload" banner instead.
 
 Missed events (seq > since) are replayed first, then live events follow in order. Clients
 drop anything with seq ≤ their cursor (duplicates) and persist the highest seq.
@@ -221,7 +234,7 @@ drop anything with seq ≤ their cursor (duplicates) and persist the highest seq
 
 ```text
 client → {"type":"auth","token":"pat_…","lines":1000,"ansi":true}   within 10 s; lines default 1000, max 10000
-server → {"type":"hello"}
+server → {"type":"hello","version":"…"}
 server → {"type":"screen","from":N,"lines":[…],"live":true,"alive":true}
 server → {"type":"heartbeat","time":"…"}                            every heartbeat interval (plus WS ping)
 server → {"type":"error","error":"…"}                               then the stream closes

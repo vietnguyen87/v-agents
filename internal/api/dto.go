@@ -40,6 +40,11 @@ type TaskDTO struct {
 	StartedAt         *time.Time        `json:"started_at"`
 	FinishedAt        *time.Time        `json:"finished_at"`
 	LastActivityAt    time.Time         `json:"last_activity_at"`
+	// WorktreeLive: the task has a worktree hostd has not removed.
+	WorktreeLive bool `json:"worktree_live"`
+	// RepoName is where the task works, for people (domain.RepoName). Set on the task list
+	// and the task detail, which know the registered repositories.
+	RepoName string `json:"repo_name,omitempty"`
 }
 
 // toTaskDTO leaves out the hook token hash.
@@ -51,8 +56,15 @@ func toTaskDTO(t domain.Task) TaskDTO {
 		Isolation: t.Isolation, Status: t.Status, StatusReason: t.StatusReason, Progress: t.Progress,
 		SessionID: t.SessionID, ProviderSessionID: t.ProviderSessionID, Archived: t.Archived, ExitCode: t.ExitCode,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt,
-		LastActivityAt: t.LastActivityAt,
+		LastActivityAt: t.LastActivityAt, WorktreeLive: t.WorktreePath != "" && t.WorktreeRemovedAt == nil,
 	}
+}
+
+// toTaskDTONamed is toTaskDTO with the task's repository name.
+func toTaskDTONamed(t domain.Task, repos []domain.Repository) TaskDTO {
+	d := toTaskDTO(t)
+	d.RepoName = domain.RepoName(t, repos)
+	return d
 }
 
 // taskResultDTO is a task after an archive or worktree removal, with what happened to
@@ -98,6 +110,21 @@ func toAgentSessionDTO(s domain.AgentSession) agentSessionDTO {
 		ProviderSessionID: s.ProviderSessionID, WorkingDir: s.WorkingDir, State: s.State, LogPath: s.LogPath,
 		CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt, EndedAt: s.EndedAt,
 	}
+}
+
+// sessionTaskRef is the part of a session's task the Terminal header and picker show.
+type sessionTaskRef struct {
+	Title    string            `json:"title"`
+	Status   domain.TaskStatus `json:"status"`
+	Archived bool              `json:"archived"`
+	RepoName string            `json:"repo_name"`
+}
+
+// sessionWithTaskDTO is a session with its task (GET /sessions?with_task=1); Task is absent
+// when the task is gone.
+type sessionWithTaskDTO struct {
+	agentSessionDTO
+	Task *sessionTaskRef `json:"task,omitempty"`
 }
 
 // sessionStatusDTO is a stored session with what tmux reports about it now.

@@ -5,12 +5,15 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -60,6 +63,10 @@ type Deps struct {
 type Server struct {
 	d     Deps
 	hosts map[string]bool // allowed Host header names, from config.AllowedHosts
+	// build names this hostd and its embedded web app for the streams' hello: Version plus a
+	// hash of the web files. Version alone stays the same across rebuilds, but a running
+	// page must reload whenever the app.js it runs is not the one hostd serves.
+	build string
 }
 
 const (
@@ -70,13 +77,13 @@ const (
 // NewRouter builds the HTTP handler.
 func NewRouter(d Deps) http.Handler {
 	gin.SetMode(gin.ReleaseMode)
-	s := &Server{d: d, hosts: map[string]bool{}}
+	s := &Server{d: d, hosts: map[string]bool{}, build: d.Version}
 	for _, h := range d.Config.AllowedHosts() {
 		s.hosts[h] = true
 	}
 	r := gin.New()
 	// hostAllowed comes before every route, the static files included.
-	r.Use(gin.Recovery(), s.securityHeaders, s.hostAllowed, s.cors, s.accessLog)
+	r.Use(gin.Recovery(), s.securityHeaders, s.hostAllowed, s.cors, s.accessLog, s.compress)
 	r.MaxMultipartMemory = 1 << 20
 
 	r.GET("/health", s.health)
@@ -146,19 +153,61 @@ func NewRouter(d Deps) http.Handler {
 
 	if d.WebFS != nil {
 		static := http.FileServer(http.FS(d.WebFS))
+		etags := webETags(d.WebFS)
+		s.build = d.Version + "+" + webHash(etags)
 		r.NoRoute(func(c *gin.Context) {
 			if strings.HasPrefix(c.Request.URL.Path, "/api/") {
 				c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 				return
 			}
-			// Embedded files carry no modification time, so browsers get no validator and an
-			// iOS Home Screen app kept running the previous app.js after hostd was rebuilt.
-			// The files are small and served on the local network: always fetch fresh.
+			// Embedded files carry no modification time, so an iOS Home Screen app kept running
+			// the previous app.js after hostd was rebuilt. Browsers revalidate every load
+			// (no-cache) against a content hash: unchanged files answer 304 with no body.
 			c.Header("Cache-Control", "no-cache")
+			if tag, ok := etags[c.Request.URL.Path]; ok {
+				c.Header("ETag", tag)
+			}
 			static.ServeHTTP(c.Writer, c.Request)
 		})
 	}
 	return r
+}
+
+// webETags maps each embedded file's URL path to a weak content-hash ETag ("/" is
+// index.html). Weak, because the same tag covers the gzip and the identity body.
+func webETags(fsys fs.FS) map[string]string {
+	tags := map[string]string{}
+	fs.WalkDir(fsys, ".", func(name string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return nil
+		}
+		b, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return nil
+		}
+		sum := sha256.Sum256(b)
+		tag := `W/"` + hex.EncodeToString(sum[:8]) + `"`
+		tags["/"+name] = tag
+		if name == "index.html" {
+			tags["/"] = tag
+		}
+		return nil
+	})
+	return tags
+}
+
+// webHash is a short hash over every web file's ETag, so it changes with any of them.
+func webHash(etags map[string]string) string {
+	paths := make([]string, 0, len(etags))
+	for p := range etags {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	h := sha256.New()
+	for _, p := range paths {
+		h.Write([]byte(p + " " + etags[p] + "\n"))
+	}
+	return hex.EncodeToString(h.Sum(nil)[:6])
 }
 
 // hostAllowed refuses a Host header that names no address of this daemon (421). A page on

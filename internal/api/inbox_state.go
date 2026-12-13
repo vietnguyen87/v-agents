@@ -29,12 +29,13 @@ type taskRef struct {
 	RepositoryID string            `json:"repository_id"`
 	RepoPath     string            `json:"repo_path"`
 	WorkingDir   string            `json:"working_dir"`
+	RepoName     string            `json:"repo_name"` // domain.RepoName
 }
 
 // inboxItems attaches the current state of each notification (notification.ItemStates
 // decides it) and the part of its task the Inbox shows.
 func inboxItems(ns []domain.Notification, approvals map[string]domain.ApprovalRequest,
-	tasks map[string]domain.Task, latest map[string]notification.Latest) []inboxItem {
+	tasks map[string]domain.Task, latest map[string]notification.Latest, repos []domain.Repository) []inboxItem {
 	states := notification.ItemStates(ns, approvals, tasks, latest)
 	out := make([]inboxItem, len(ns))
 	for i, n := range ns {
@@ -42,7 +43,8 @@ func inboxItems(ns []domain.Notification, approvals map[string]domain.ApprovalRe
 		it := inboxItem{NotificationDTO: toNotificationDTO(n), Open: st.Open, Outcome: st.Outcome,
 			InboxFit: st.InboxFit, Questions: st.Questions}
 		if t, ok := tasks[n.TaskID]; ok {
-			it.Task = &taskRef{Status: t.Status, Mode: t.Mode, RepositoryID: t.RepositoryID, RepoPath: t.RepoPath, WorkingDir: t.WorkingDir}
+			it.Task = &taskRef{Status: t.Status, Mode: t.Mode, RepositoryID: t.RepositoryID, RepoPath: t.RepoPath, WorkingDir: t.WorkingDir,
+				RepoName: domain.RepoName(t, repos)}
 		}
 		out[i] = it
 	}

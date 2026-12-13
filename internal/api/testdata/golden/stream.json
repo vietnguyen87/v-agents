@@ -2,7 +2,8 @@
   {
     "client": "golden#0000c11e",
     "latest_seq": 6,
-    "type": "hello"
+    "type": "hello",
+    "version": "golden"
   },
   {
     "event": {

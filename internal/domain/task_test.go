@@ -60,3 +60,24 @@ func TestStatusClasses(t *testing.T) {
 		}
 	}
 }
+
+func TestRepoName(t *testing.T) {
+	repos := []Repository{{ID: "r1", Name: "api-server", Path: "/code/api"}, {ID: "r2", Path: "/code/unnamed"}}
+	cases := []struct {
+		name string
+		task Task
+		want string
+	}{
+		{"registered name", Task{RepositoryID: "r1", RepoPath: "/code/api", WorkingDir: "/wt/x"}, "api-server"},
+		{"registered without a name: path", Task{RepositoryID: "r2", RepoPath: "/code/unnamed"}, "unnamed"},
+		{"unknown repository: path", Task{RepositoryID: "gone", RepoPath: "/code/old/"}, "old"},
+		{"no repository: working dir", Task{WorkingDir: "/home/me/scratch"}, "scratch"},
+		{"nothing", Task{}, ""},
+		{"root", Task{WorkingDir: "/"}, ""},
+	}
+	for _, c := range cases {
+		if got := RepoName(c.task, repos); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}

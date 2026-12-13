@@ -16,7 +16,7 @@ import (
 // mapper fails here, before a golden file would notice.
 func TestMappersCopyEveryField(t *testing.T) {
 	cases := map[string]func() any{
-		"task":         func() any { return toTaskDTO(filled[domain.Task]()) },
+		"task":         func() any { return toTaskDTONamed(filled[domain.Task](), nil) },
 		"repository":   func() any { return toRepositoryDTO(filled[domain.Repository]()) },
 		"session":      func() any { return toAgentSessionDTO(filled[domain.AgentSession]()) },
 		"event":        func() any { return toEventDTO(filled[domain.Event]()) },
@@ -27,12 +27,31 @@ func TestMappersCopyEveryField(t *testing.T) {
 		"command":      func() any { return toCommandHistoryDTO(filled[domain.CommandHistory]()) },
 		"audit":        func() any { return toAuditLogDTO(filled[domain.AuditLog]()) },
 	}
+	// Derived from other fields, so a filled value cannot set them all; tested on their own.
+	derived := map[string]bool{"task.WorktreeLive": true}
 	for name, mapped := range cases {
 		dto := reflect.ValueOf(mapped())
 		for i := 0; i < dto.NumField(); i++ {
-			if dto.Field(i).IsZero() {
+			if dto.Field(i).IsZero() && !derived[name+"."+dto.Type().Field(i).Name] {
 				t.Errorf("%s: %s is not copied by its mapper", name, dto.Type().Field(i).Name)
 			}
+		}
+	}
+}
+
+func TestTaskDTOWorktreeLive(t *testing.T) {
+	at := time.Now()
+	cases := []struct {
+		task domain.Task
+		want bool
+	}{
+		{domain.Task{WorktreePath: "/wt/a"}, true},
+		{domain.Task{WorktreePath: "/wt/a", WorktreeRemovedAt: &at}, false},
+		{domain.Task{}, false},
+	}
+	for _, c := range cases {
+		if got := toTaskDTO(c.task).WorktreeLive; got != c.want {
+			t.Errorf("%+v: worktree_live %t, want %t", c.task, got, c.want)
 		}
 	}
 }

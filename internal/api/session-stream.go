@@ -13,7 +13,7 @@ import (
 // Session stream protocol (JSON text frames), GET /api/v1/sessions/{id}/stream:
 //
 //	client → {"type":"auth","token":"pat_…","lines":1000,"ansi":true}   first frame, within 10 s
-//	server → {"type":"hello"}
+//	server → {"type":"hello","version":"…"}                               version: hostd + web app build
 //	server → {"type":"screen","from":N,"lines":[…],"live":bool,"alive":bool}
 //	server → {"type":"heartbeat"}                                        every heartbeat interval
 //	server → {"type":"error","error":"…"}                                then the stream closes
@@ -81,7 +81,7 @@ func (s *Server) sessionStream(c *gin.Context) {
 		conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return conn.WriteJSON(v)
 	}
-	if err := write(wsOut{Type: "hello"}); err != nil {
+	if err := write(wsOut{Type: "hello", Version: s.build}); err != nil {
 		return
 	}
 

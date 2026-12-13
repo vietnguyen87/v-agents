@@ -6,7 +6,6 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const short = (id) => (id || '').slice(0, 8);
-const baseName = (p) => (p || '').replace(/\/+$/, '').split('/').pop();
 const ago = (t) => {
   if (!t) return '—';
   const s = Math.max(0, (Date.now() - new Date(t).getTime()) / 1000);
@@ -145,9 +144,7 @@ const SKELETON = '<div class="skel w40"></div><div class="skel w70"></div><div c
 async function loadTasks() {
   try {
     const q = S.taskFilter === 'active' ? '?active=1' : S.taskFilter === 'archived' ? '?archived=1' : '';
-    // Registered repository names label the cards; fetched once (the new-task form refreshes them).
-    const reposReq = S.reposLoaded ? null : api('/api/v1/repositories').then((r) => { S.repos = r.repositories || []; S.reposLoaded = true; }).catch(() => {});
-    const [data] = await Promise.all([api('/api/v1/tasks' + q), reposReq]);
+    const data = await api('/api/v1/tasks' + q);
     S.tasks = (data.tasks || []).filter((t) => S.taskFilter !== 'archived' || t.archived);
     S.lastReplies = data.last_replies || {}; // task id -> the agent's last reply (older hosts send none)
     renderTasks();
@@ -160,11 +157,6 @@ function renderError(sel, e) {
 // Short status words for people; the raw state stays in the class for its colour.
 const STATUS_LABEL = { CREATED: 'Not started', QUEUED: 'Queued', RUNNING: 'Running', WAITING_FOR_INPUT: 'Needs reply',
   WAITING_FOR_APPROVAL: 'Needs approval', COMPLETED: 'Done', FAILED: 'Failed', CANCELLED: 'Cancelled' };
-// A task's place for people: the registered repository name, else the folder name.
-function repoName(t) {
-  const repo = S.repos.find((x) => x.id === t.repository_id);
-  return (repo && repo.name) || baseName(t.repo_path || t.working_dir);
-}
 const statusPill = (s) => `<span class="status st-${esc(s)}" title="${esc(s)}">${esc(STATUS_LABEL[s] || s.replace(/_/g, ' ').toLowerCase())}</span>`;
 // renderSummary answers "does anything need me" in one line above the Active list. Counts
 // come from the loaded list, so the band shows only on the Active filter, where they match
@@ -200,7 +192,7 @@ function renderTasks() {
     return `
     <div class="card task" data-task="${esc(t.id)}">
       <div class="row1"><div class="title">${esc(t.title)}</div>${statusPill(t.status)}</div>
-      <div class="meta"><span title="${esc(path)}">${esc(repoName(t) || '—')}</span> · ${esc(t.provider)} · ${ago(t.last_activity_at)}</div>
+      <div class="meta"><span title="${esc(path)}">${esc(t.repo_name || '—')}</span> · ${esc(t.provider)} · ${ago(t.last_activity_at)}</div>
       ${t.status_reason ? `<div class="meta reason" title="${esc(t.status_reason)}">${esc(t.status_reason)}</div>` : ''}
       ${reply ? `<div class="reply clamp2">${esc(reply)}</div>` : ''}
     </div>`;
@@ -716,11 +708,11 @@ function addRepoForm() {
 // The terminal opens on the session of the task the user came from; the picker (behind
 // "Switch session") lists the sessions of tasks that are not archived, plus the open one.
 async function loadSessions(selectId) {
-  let sessions = [], tasks = {};
+  let sessions = [];
   try {
-    const [s, t] = await Promise.all([api('/api/v1/sessions'), api('/api/v1/tasks?archived=1')]);
-    tasks = Object.fromEntries((t.tasks || []).map((x) => [x.id, x]));
-    sessions = (s.sessions || []).map((x) => ({ ...x, task: tasks[x.task_id], title: (tasks[x.task_id] || {}).title || short(x.task_id) }));
+    // Each session comes with its task's title, status, archived flag and repository name.
+    const s = await api('/api/v1/sessions?with_task=1');
+    sessions = (s.sessions || []).map((x) => ({ ...x, title: (x.task && x.task.title) || short(x.task_id) }));
   } catch (e) { $('#term').textContent = e.message; setTermStatus('Host unreachable', 'err'); return; }
   const want = selectId || S.session;
   const shown = sessions.filter((x) => !(x.task && x.task.archived) || x.id === want);
@@ -739,7 +731,7 @@ async function loadSessions(selectId) {
 function paintTermHead(cur) {
   const t = cur && cur.task;
   $('#termName').textContent = cur ? cur.title : 'Terminal';
-  $('#termRepo').textContent = t ? `· ${repoName(t) || ''}` : '';
+  $('#termRepo').textContent = t ? `· ${t.repo_name || ''}` : '';
   $('#termTask').innerHTML = t ? statusPill(t.status) : '';
 }
 function setTermStatus(text, cls) { const p = $('#termStatus'); p.textContent = text; p.className = `pill ${cls || ''}`; }
@@ -782,7 +774,8 @@ function openTermStream(first) {
   ws.onmessage = (m) => {
     if (S.termWS !== ws || S.tab !== 'terminal') return;
     let msg; try { msg = JSON.parse(m.data); } catch { return; }
-    if (msg.type === 'screen') {
+    if (msg.type === 'hello') checkHostVersion(p, msg.version);
+    else if (msg.type === 'screen') {
       S.termGot = true; S.termBackoff = 1000;
       // Keep the lines before `from`, replace the rest: only the changed tail is sent.
       S.termLines = S.termLines.slice(0, msg.from).concat(msg.lines);
@@ -1002,7 +995,7 @@ async function loadInbox() {
       return `<div class="card note ${n.read_at && !olderUnread.length ? '' : 'unread'}" data-note="${esc(n.id)}" data-older-unread="${esc(olderUnread.join(','))}" data-for="${esc(n.task_id)}">
         <div class="sev ${n.outcome ? 'closed' : esc(n.severity)}"></div>
         <div class="body"><div class="msgtext">${esc(n.message)}</div>
-        <div class="meta">${esc([n.outcome ? OUTCOME_LABEL[n.outcome] || n.outcome : noteLabel(n.type), n.task && repoName(n.task), ago(n.created_at)].filter(Boolean).join(' · '))}</div>
+        <div class="meta">${esc([n.outcome ? OUTCOME_LABEL[n.outcome] || n.outcome : noteLabel(n.type), n.task && n.task.repo_name, ago(n.created_at)].filter(Boolean).join(' · '))}</div>
         ${lastMessageHTML(n.detail)}${n.replyBox ? replyFormHTML(n.task_id) : ''}${asks ? questionFormHTML(n.approval_id, n.task_id, qs) : ''}
         ${acts.length ? `<div class="acts">${acts.map((a) => `<button class="btn small ${a.id === 'approve' || a.id === 'complete' ? 'ok' : a.id === 'reject' ? 'danger' : ''}" data-nact="${esc(a.id)}" data-note="${esc(n.id)}" data-task="${esc(n.task_id)}" data-session="${esc(n.session_id)}" data-approval="${esc(n.approval_id)}">${esc(a.label)}</button>`).join('')}</div>` : ''}
         ${earlierRepliesHTML(n)}
@@ -1130,12 +1123,40 @@ function connectEvents() {
   ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: tok, since: store.get(cursorKey(p), 0) }));
   ws.onmessage = (m) => {
     let msg; try { msg = JSON.parse(m.data); } catch { return; }
-    if (msg.type === 'hello') { S.wsBackoff = 1000; setConn('on', p.name); markSuccess(p); refreshUnread(); }
+    if (msg.type === 'hello') { S.wsBackoff = 1000; setConn('on', p.name); markSuccess(p); checkHostVersion(p, msg.version); refreshUnread(); }
     else if (msg.type === 'error') { setConn('off', `${p.name} · ${msg.error}`); ws.onclose = null; ws.close(); }
     else if (msg.type === 'event') onEvent(msg.event, ws, p);
     else if (msg.type === 'heartbeat') setConn('on', p.name);
   };
   ws.onclose = () => { setConn('off', `${p.name} · reconnecting`); scheduleReconnect(); };
+}
+// hostd's build (version + web app hash) per profile, from the first stream hello since
+// this page loaded. Another build means hostd was redeployed or rolled back (a hostd older
+// than this field sends none, which counts as another build): reload so app.js matches it,
+// unless the user is typing or has unsent text, which a reload would lose.
+const hostVersions = {};
+function checkHostVersion(p, v) {
+  v = v || '';
+  if (!(p.id in hostVersions)) { hostVersions[p.id] = v; return; }
+  if (hostVersions[p.id] === v) return;
+  hostVersions[p.id] = v; // once per build: a flapping host cannot loop
+  if (hasUnsentInput()) showReloadBanner(); else location.reload();
+}
+function hasUnsentInput() {
+  const a = document.activeElement;
+  if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT')) return true;
+  if (Object.values(S.drafts).some(Boolean)) return true;
+  if (Object.values(S.qdrafts).some((qs) => Object.values(qs).some((d) => (d.picks && d.picks.length) || d.other))) return true;
+  // Text typed anywhere else (chat, terminal, an open form), focused or not.
+  return $$('input:not([type]), input[type=text], input[type=search], input[type=url], textarea').some((el) => el.value.trim());
+}
+function showReloadBanner() {
+  if ($('#reloadBanner')) return;
+  const b = document.createElement('button');
+  b.id = 'reloadBanner'; b.className = 'reload-banner'; b.type = 'button';
+  b.textContent = 'New version — tap to reload';
+  b.addEventListener('click', () => location.reload());
+  document.body.appendChild(b);
 }
 function scheduleReconnect() {
   clearTimeout(S.reconnect);
