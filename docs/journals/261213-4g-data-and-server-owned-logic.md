@@ -3,7 +3,7 @@
 **Date**: 2026-12-13 16:55
 **Severity**: Medium
 **Component**: `internal/api` (gzip, ETag, `/inbox`, `/sessions?with_task=1`, task `actions`), `internal/notification/view.go`, `internal/task` (`Reply`, `Actions`), `internal/security/redact.go`, `apps/mobile/web/app.js`
-**Status**: Code done on three stacked branches (`perf/gzip-etag-sessions` 3c3e520, `feat/inbox-view` da1c809, `feat/task-sheet-actions`). Deployed locally from the last branch on 2026-12-13 (launchd); PRs opened, not merged. Plan: `plans/261213-1349-4g-data-and-server-owned-logic/`
+**Status**: Merged to main (PRs #7 to #10) and deployed locally via launchd on 2026-12-13. Plan: `plans/261213-1349-4g-data-and-server-owned-logic/`
 
 ## What Happened
 
@@ -46,5 +46,6 @@ The version bug came from trusting a plan line about an existing field without r
 
 ## Next Steps
 
-- No iPhone 4G before/after measurement: the user dropped it after the deploy, so the numbers above come from the clone and Playwright. The Tailscale address was not curled.
-- Follow-ups: merge `domain.Action` and `notification.Action`; decide whether `last_replies` and event `last_message` get masked on the way out.
+- No iPhone 4G before/after measurement: the user dropped it, so the numbers above come from the clone and Playwright. The Tailscale address was curled after the merge: gzip, ETag, 304 and 401 without a token all hold.
+- Done after the first write-up (PR #10): `notification.Action` is now `domain.Action`; `last_replies` and the payload of waiting-for-input events are masked on the way out.
+- Playwright WebKit times out on the first tab click on the dev machine, also on clean `main`; CI is green. Cause not found.
