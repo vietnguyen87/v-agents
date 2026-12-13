@@ -421,6 +421,10 @@ const checksBusy = () => !!($('#checks .checktail:not(.hidden)') || $('#changes 
 
 const FILE_STATUS = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R', copied: 'C', type_changed: 'T', untracked: 'U' };
 
+// Lock files and generated code, by path only: listed after the others, folded away.
+const GENERATED = /(^|\/)(go\.sum|package-lock\.json|pnpm-lock\.yaml)$|\.(lock|map)$|\.min\.(js|css)$|\.pb\.go$|_gen\.go$|\.gen\.[^/]+$/;
+const isGenerated = (path) => GENERATED.test(path);
+
 // What the task changed since it started. The list is one request; each file's diff is
 // fetched only when tapped, to keep mobile data low.
 async function loadChanges(id) {
@@ -429,45 +433,105 @@ async function loadChanges(id) {
   const box = $('#changes');
   if (!box || box.dataset.task !== id) return; // the sheet moved on to another task
   if (d.error) { box.innerHTML = `<div class="meta">${esc(d.error)}</div>`; return; }
-  const add = d.files.reduce((n, f) => n + f.additions, 0);
-  const del = d.files.reduce((n, f) => n + f.deletions, 0);
-  const count = d.files.length ? `${d.files.length} file${d.files.length === 1 ? '' : 's'} · <span class="d-add">+${add}</span> <span class="d-del">−${del}</span>` : 'No changes';
-  box.innerHTML = `
-    <div class="meta">${count}${d.truncated ? ' · list cut at 500 files' : ''} · since ${box.dataset.ref ? `${esc(box.dataset.ref)} ` : ''}<code>${esc(d.base.slice(0, 8))}</code></div>
-    ${d.note ? `<div class="meta warn">${esc(d.note)}</div>` : ''}
-    <ul class="files">${d.files.map((f) => `<li>
-      <button class="filebtn" data-act="difffile" data-id="${esc(id)}" data-path="${esc(f.path)}">
+  const sum = (fs) => `<span class="d-add">+${fs.reduce((n, f) => n + f.additions, 0)}</span> <span class="d-del">−${fs.reduce((n, f) => n + f.deletions, 0)}</span>`;
+  const count = d.files.length ? `${d.files.length} file${d.files.length === 1 ? '' : 's'} · ${sum(d.files)}` : 'No changes';
+  const gen = d.files.filter((f) => isGenerated(f.path));
+  const row = (f, cls = '') => `<li${cls}>
+      <button class="filebtn" data-act="difffile" data-id="${esc(id)}" data-path="${esc(f.path)}" aria-expanded="false">
         <span class="fst" title="${esc(f.status)}">${FILE_STATUS[f.status] || '?'}</span>
         <span class="fpath">${esc(f.old_path ? `${f.old_path} → ${f.path}` : f.path)}</span>
         <span class="fnum">${f.binary ? 'binary' : `<span class="d-add">+${f.truncated ? '≥' : ''}${f.additions}</span> <span class="d-del">−${f.deletions}</span>`}</span>
-      </button><div class="patch hidden"></div></li>`).join('')}</ul>`;
+      </button><div class="patch hidden"></div></li>`;
+  box.innerHTML = `
+    <div class="meta">${count}${d.truncated ? ' · list cut at 500 files' : ''} · since ${box.dataset.ref ? `${esc(box.dataset.ref)} ` : ''}<code>${esc(d.base.slice(0, 8))}</code></div>
+    ${d.note ? `<div class="meta warn">${esc(d.note)}</div>` : ''}
+    <ul class="files">${d.files.filter((f) => !isGenerated(f.path)).map((f) => row(f)).join('')}
+    ${gen.length ? `<li><button class="filebtn gen" data-act="genfiles" aria-expanded="false">
+      <span class="fpath">Lock and generated files (${gen.length})</span><span class="fnum">${sum(gen)}</span></button></li>
+      ${gen.map((f) => row(f, ' class="gen hidden"')).join('')}` : ''}</ul>`;
 }
 
+// toggleFileDiff opens or closes one file's diff; the patch is fetched once. Every diff but
+// the last file's ends with a "Next file" step.
 async function toggleFileDiff(btn) {
   const box = btn.nextElementSibling;
-  if (box.classList.toggle('hidden')) return; // tapped again: collapsed
-  if (box.dataset.loaded) return;
+  const open = !box.classList.toggle('hidden');
+  btn.setAttribute('aria-expanded', String(open));
+  if (!open || box.dataset.loaded) return;
   box.innerHTML = '<div class="meta">Loading…</div>';
   try {
     const d = await api(`/api/v1/tasks/${btn.dataset.id}/diff?path=${encodeURIComponent(btn.dataset.path)}`);
+    const files = $$('#changes [data-act="difffile"]');
     box.dataset.loaded = '1';
-    box.innerHTML = d.binary ? '<div class="meta">Binary file: no text diff.</div>'
-      : `<div class="output diff">${diffToHtml(d.patch)}</div>${d.truncated ? '<div class="meta">Diff cut at 256 KB.</div>' : ''}`;
+    box.innerHTML = (d.binary ? '<div class="meta">Binary file: no text diff.</div>'
+      : `${patchToHtml(d.patch)}${d.truncated ? '<div class="meta">Diff cut at 256 KB.</div>' : ''}`)
+      + (files[files.length - 1] !== btn ? '<button class="btn next" data-act="nextfile">Next file ›</button>' : '');
+    // The CSP refuses inline style attributes; the number column width is set through CSSOM.
+    const out = $('.output.diff', box);
+    if (out) out.style.setProperty('--nw', `${+out.dataset.nw}ch`);
   } catch (e) { box.innerHTML = `<div class="meta">${esc(e.message)}</div>`; }
 }
 
-// File headers run from "diff --git" to the first "@@"; only there do "---"/"+++" lines
-// name files. Inside hunks a line's first character alone decides (a removed line may
-// itself start with "--").
-function diffToHtml(patch) {
-  let header = false;
-  return patch.replace(/\n$/, '').split('\n').map((l) => {
-    if (l.startsWith('diff ')) header = true;
-    else if (l.startsWith('@@')) header = false;
-    const cls = l.startsWith('@@') ? 'd-hunk' : header || l.startsWith('\\') ? 'd-meta'
-      : l.startsWith('+') ? 'd-add' : l.startsWith('-') ? 'd-del' : '';
-    return `<span class="${cls}">${esc(l) || ' '}</span>`;
+// showGenerated folds the generated files in or out; folding closes their open diffs.
+function showGenerated(show) {
+  $('#changes [data-act="genfiles"]').setAttribute('aria-expanded', String(show));
+  $$('#changes li.gen').forEach((li) => {
+    li.classList.toggle('hidden', !show);
+    if (!show) { li.querySelector('.patch').classList.add('hidden'); li.firstElementChild.setAttribute('aria-expanded', 'false'); }
+  });
+}
+
+// nextFile closes the file whose diff holds the button and opens the one after it.
+function nextFile(btn) {
+  const files = $$('#changes [data-act="difffile"]');
+  const cur = btn.closest('li').querySelector('[data-act="difffile"]');
+  const next = files[files.indexOf(cur) + 1];
+  if (!next) return;
+  toggleFileDiff(cur);
+  const li = next.closest('li');
+  if (li.classList.contains('hidden')) showGenerated(true);
+  if (next.nextElementSibling.classList.contains('hidden')) toggleFileDiff(next);
+  li.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+
+// patchToHtml draws one file's unified patch as numbered rows. The file header (from
+// "diff " to the first "@@") becomes short notes; only there do "---"/"+++" lines name
+// files. Inside hunks a line's first character alone decides (a removed line may itself
+// start with "--"). Added and context lines carry the new line number, removed lines the
+// old one. An empty line is a blank context line (git drops its leading space under
+// diff.suppressBlankEmpty); any other line matches nothing known and gets no number.
+const HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/;
+function patchToHtml(patch) {
+  let header = false, oldNo = 0, newNo = 0, oldMode = '', maxNo = 0;
+  const note = (t) => `<div class="fmeta">${esc(t)}</div>`;
+  const row = (cls, no, sg, tx) => {
+    maxNo = Math.max(maxNo, +no || 0);
+    return `<div class="ln${cls}"><span class="no">${no}</span><span class="sg">${sg}</span><span class="tx">${esc(tx) || ' '}</span></div>`;
+  };
+  const html = patch.replace(/\n$/, '').split('\n').map((l) => {
+    if (l.startsWith('diff ')) { header = true; return ''; }
+    const h = HUNK_RE.exec(l);
+    if (h) {
+      header = false; oldNo = +h[1]; newNo = +h[2];
+      const ctx = h[3].trim().replace(/\s*\{$/, '');
+      return `<div class="hunk">⋯ line ${newNo || oldNo}${ctx ? ` · ${esc(ctx.length > 60 ? `${ctx.slice(0, 60)}…` : ctx)}` : ''}</div>`;
+    }
+    if (header) {
+      if (l.startsWith('new file')) return note('New file'); // "new file mode", or hostd's "new file (untracked)"
+      if (l.startsWith('deleted file mode')) return note('Deleted file');
+      if (l.startsWith('rename from ')) return note(`renamed from ${l.slice(12)}`);
+      if (l.startsWith('old mode ')) { oldMode = l.slice(9); return ''; }
+      if (l.startsWith('new mode ')) return note(`mode ${oldMode} → ${l.slice(9)}`);
+      return ''; // index, ---, +++, similarity index, rename to
+    }
+    if (l.startsWith('+')) return row(' a', newNo++, '+', l.slice(1));
+    if (l.startsWith('-')) return row(' r', oldNo++, '−', l.slice(1));
+    if (l.startsWith(' ') || l === '') { oldNo++; return row('', newNo++, '', l.slice(1)); }
+    if (l.startsWith('\\')) return note(l.slice(2));
+    return row('', '', '', l);
   }).join('');
+  // The number column is as wide as the largest number shown, at least three digits.
+  return `<div class="output diff" data-nw="${Math.max(3, String(maxNo).length)}">${html}</div>`;
 }
 
 // shownCommand escapes the server's marked-up target (target_shown: invisible characters
@@ -1635,6 +1699,8 @@ document.addEventListener('click', async (e) => {
     case 'approve': case 'reject': await decide(d.id, d.task, d.act === 'approve'); openTask(d.task); break;
     case 'openterm': closeSheet(); showTab('terminal'); loadSessions(d.session); break;
     case 'difffile': toggleFileDiff(btn); break;
+    case 'genfiles': showGenerated(btn.getAttribute('aria-expanded') !== 'true'); break;
+    case 'nextfile': nextFile(btn); break;
     case 'checktail': btn.nextElementSibling.classList.toggle('hidden'); btn.classList.toggle('open'); break;
     case 'addrepo': addRepoForm(); break;
     case 'profiles': profilesSheet(); break;

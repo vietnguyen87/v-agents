@@ -39,7 +39,7 @@ type Tasks interface {
 	Sessions(ctx context.Context, activeOnly bool) ([]domain.AgentSession, error)
 	LiveSession(ctx context.Context, id string) (task.SessionStatus, error)
 	Diff(ctx context.Context, id string) (task.TaskDiff, error)
-	DiffFile(ctx context.Context, id, path string) (task.FileDiff, error)
+	DiffFile(ctx context.Context, id, path, actor string) (task.FileDiff, error)
 	Checks(ctx context.Context, id string) (task.CheckList, error)
 	WorktreePreview(ctx context.Context, id string) (workspace.Preview, error)
 	RemoveWorktree(ctx context.Context, id, actor, lossHash string) (task.TaskResult, error)
