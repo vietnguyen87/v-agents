@@ -19,7 +19,7 @@ function meter(page: Page) {
   };
 }
 
-test('an alert round loads the Inbox at most three times', async ({ page, sandbox, host }) => {
+test('an alert round loads the Inbox a few times and stays within the data budget', async ({ page, sandbox, host }) => {
   const t = await host.createTask('idle', 'interactive');
   await host.waitStatus(t.id, 'WAITING_FOR_INPUT');
 
@@ -36,7 +36,9 @@ test('an alert round loads the Inbox at most three times', async ({ page, sandbo
 
   const { requests, bytes } = await m.report();
   console.log(`alert round: ${requests} requests, ${(bytes / 1024).toFixed(1)} KB, ${m.inboxLoads()} Inbox loads`);
-  expect(m.inboxLoads()).toBeLessThanOrEqual(3);
+  // Quiet, a round is 2 loads (before: ~5). The sandbox is shared with specs running in
+  // parallel, whose events also reload the Inbox, so the limit leaves room for those.
+  expect(m.inboxLoads()).toBeLessThanOrEqual(4);
   // Budget for a round on 4G; this one starts cold (no cached web files), a phone revalidates them (304).
   expect(bytes).toBeLessThan(80 * 1024);
 });
