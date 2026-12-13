@@ -86,6 +86,7 @@ const S = {
   focusTask: null, focusScrolled: false, // task an alert link opened the Inbox at
   replied: new Map(), // task id -> time of a sent reply, until the task's next event
   qdrafts: {}, // approval id -> question index -> { picks: [labels], other: text }, kept across redraws
+  earlierOpen: new Set(), // task ids whose earlier replies are unfolded in the Inbox
   qdata: {}, // approval id -> its checked questions; answers are keyed by their exact text
   lastReplies: {}, sheetStale: null, // task id whose open sheet needs a redraw
   checksStale: null, // task id whose open sheet needs its checks block reloaded
@@ -571,7 +572,7 @@ function questionAnswers(f) {
 }
 function markNoteRead(el) {
   const note = el.closest('[data-note].note');
-  if (note) api(`/api/v1/notifications/${note.dataset.note}/read`, { method: 'POST' }).then(refreshUnread).catch(() => {});
+  if (note) readCard(note).then(refreshUnread);
 }
 function afterQuestion(f) {
   const task = f.dataset.task;
@@ -914,6 +915,7 @@ async function loadInbox() {
     if (S.inboxFilter === 'approvals') ns = ns.filter((n) => n.open && APPROVAL_TYPES.has(n.type));
     // An answered item is history, not a problem.
     if (S.inboxFilter === 'problems') ns = ns.filter((n) => n.severity !== 'info' && !n.outcome);
+    ns = foldEarlierReplies(ns);
     for (const n of ns) {
       // Only an open question (newest of a task still waiting) gets a reply box. Right after a
       // reply the task still reads WAITING until the agent's hook arrives; a second Send in
@@ -929,18 +931,49 @@ async function loadInbox() {
       const acts = JSON.parse(n.actions || '[]').filter((a) => ((a.id !== 'approve' && a.id !== 'reject') || (n.open && n.approval_id && !asks))
         && (a.id !== 'complete' || n.replyBox))
         .map((a) => (a.id === 'approve' && !n.inbox_fit ? { id: 'open_task', label: 'Review' } : a));
-      return `<div class="card note ${n.read_at ? '' : 'unread'}" data-note="${esc(n.id)}" data-for="${esc(n.task_id)}">
+      const olderUnread = (n.earlier || []).filter((o) => !o.read_at).map((o) => o.id);
+      return `<div class="card note ${n.read_at && !olderUnread.length ? '' : 'unread'}" data-note="${esc(n.id)}" data-older-unread="${esc(olderUnread.join(','))}" data-for="${esc(n.task_id)}">
         <div class="sev ${n.outcome ? 'closed' : esc(n.severity)}"></div>
         <div class="body"><div class="msgtext">${esc(n.message)}</div>
         <div class="meta">${esc([n.outcome ? OUTCOME_LABEL[n.outcome] || n.outcome : noteLabel(n.type), n.task && repoName(n.task), ago(n.created_at)].filter(Boolean).join(' · '))}</div>
         ${lastMessageHTML(n.detail)}${n.replyBox ? replyFormHTML(n.task_id) : ''}${asks ? questionFormHTML(n.approval_id, n.task_id, qs) : ''}
         ${acts.length ? `<div class="acts">${acts.map((a) => `<button class="btn small ${a.id === 'approve' || a.id === 'complete' ? 'ok' : a.id === 'reject' ? 'danger' : ''}" data-nact="${esc(a.id)}" data-note="${esc(n.id)}" data-task="${esc(n.task_id)}" data-session="${esc(n.session_id)}" data-approval="${esc(n.approval_id)}">${esc(a.label)}</button>`).join('')}</div>` : ''}
+        ${earlierRepliesHTML(n)}
         </div></div>`;
     }).join('') : '<div class="empty">Nothing here.</div>';
     $$('#inboxList form[data-reply]').forEach((f) => { f.elements.text.value = S.drafts[f.dataset.reply] || ''; });
     $$('#inboxList form[data-question]').forEach(paintQuestion);
     if (S.focusTask) focusInboxTask();
   } catch (e) { renderError('#inboxList', e); }
+}
+// A task's older "Needs reply" items fold into its newest one (the list is newest first):
+// only the newest reply is something to act on, and the terminal is gone once the task is
+// done, so the earlier replies stay readable at the bottom of that card. Grouped by task,
+// not title; approvals, warnings and failures keep their own cards.
+function foldEarlierReplies(ns) {
+  const head = {};
+  return ns.filter((n) => {
+    if (n.type !== 'agent.waiting_for_input' || !n.task_id) return true;
+    const h = head[n.task_id];
+    if (!h) { head[n.task_id] = n; n.earlier = []; return true; }
+    h.earlier.push(n);
+    return false;
+  });
+}
+// The fold under a card: closed unless opened on this device (kept across redraws).
+function earlierRepliesHTML(n) {
+  const older = n.earlier || [];
+  if (!older.length) return '';
+  const open = S.earlierOpen.has(n.task_id);
+  const label = `${older.length} earlier repl${older.length === 1 ? 'y' : 'ies'}`;
+  const time = (s) => new Date(s).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return `<button type="button" class="linkbtn earlier-toggle" data-earlier="${esc(n.task_id)}" data-label="${esc(label)}">${open ? '▾' : '▸'} ${esc(label)}</button>
+    <div class="earlier${open ? '' : ' hidden'}">${older.map((o) => `<div><div class="meta">${esc(time(o.created_at))} · ${esc(ago(o.created_at))}</div>${lastMessageHTML(o.detail, 3)}</div>`).join('')}</div>`;
+}
+// Marks an Inbox card read: its own item and the unread earlier replies folded into it.
+function readCard(card) {
+  const ids = [card.dataset.note, ...(card.dataset.olderUnread ? card.dataset.olderUnread.split(',') : [])];
+  return Promise.all(ids.map((id) => api(`/api/v1/notifications/${id}/read`, { method: 'POST' }).catch(() => {})));
 }
 // Inbox items say what happened in words, never as an event type.
 const NOTE_LABEL = { 'agent.waiting_for_input': 'Needs reply', 'agent.permission_requested': 'Needs approval',
@@ -964,10 +997,11 @@ function focusInboxTask() {
   card.classList.add('focus');
   if (!S.focusScrolled) { S.focusScrolled = true; card.scrollIntoView({ block: 'start' }); }
 }
-// The agent's last reply, as plain text (never rendered as HTML), clamped when long.
-function lastMessageHTML(text) {
+// The agent's last reply, as plain text (never rendered as HTML), clamped when long
+// (6 lines; 3 for earlier replies, whose CSS clamp matches).
+function lastMessageHTML(text, lines = 6) {
   if (!text) return '';
-  const long = text.split('\n').length > 6 || text.length > 360;
+  const long = text.split('\n').length > lines || text.length > lines * 60;
   return `<div class="lastmsg${long ? ' clamp' : ''}">${esc(text)}</div>${long ? '<button type="button" class="linkbtn" data-more>Show all</button>' : ''}`;
 }
 const REPLY_CHIPS = ['Continue', 'Yes, go ahead', 'Run the tests'];
@@ -1396,7 +1430,7 @@ document.addEventListener('click', async (e) => {
   if (nact) {
     const d = nact.dataset;
     if (d.nact === 'complete' && !confirm(CONFIRM_COMPLETE)) return;
-    api(`/api/v1/notifications/${d.note}/read`, { method: 'POST' }).then(refreshUnread).catch(() => {});
+    readCard(nact.closest('.note')).then(refreshUnread);
     if (d.nact === 'approve' || d.nact === 'reject') { await decide(d.approval, d.task, d.nact === 'approve'); loadInbox(); }
     if (d.nact === 'complete') {
       try { await api(`/api/v1/tasks/${d.task}/complete`, { method: 'POST' }); toast('Task marked done'); }
@@ -1414,8 +1448,17 @@ document.addEventListener('click', async (e) => {
   if (chip) { const f = chip.closest('form'); f.elements.text.value = chip.dataset.chip; S.drafts[f.dataset.reply] = chip.dataset.chip; f.elements.text.focus(); return; }
   const more = e.target.closest('[data-more]');
   if (more) { const clamped = more.previousElementSibling.classList.toggle('clamp'); more.textContent = clamped ? 'Show all' : 'Show less'; return; }
+  const earlier = e.target.closest('[data-earlier]');
+  if (earlier) {
+    const id = earlier.dataset.earlier;
+    const open = !S.earlierOpen.has(id);
+    if (open) S.earlierOpen.add(id); else S.earlierOpen.delete(id);
+    earlier.nextElementSibling.classList.toggle('hidden', !open);
+    earlier.textContent = `${open ? '▾' : '▸'} ${earlier.dataset.label}`;
+    return;
+  }
   const note = e.target.closest('[data-note].note');
-  if (note && !e.target.closest('button, .reply, .question')) { await api(`/api/v1/notifications/${note.dataset.note}/read`, { method: 'POST' }).catch(() => {}); loadInbox(); return; }
+  if (note && !e.target.closest('button, .reply, .question')) { await readCard(note); loadInbox(); return; }
   const btn = e.target.closest('[data-act]'); if (!btn) return;
   const d = btn.dataset;
   switch (d.act) {

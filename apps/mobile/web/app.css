@@ -146,6 +146,10 @@ th { color: var(--muted); font-weight: 500; }
 .note .lastmsg, .lastreply .lastmsg { margin-top: 8px; padding: 8px 10px; background: var(--surface2); border-radius: 10px;
   white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
 .note .lastmsg.clamp, .lastreply .lastmsg.clamp { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.note .earlier-toggle { display: block; margin-top: 6px; }
+.note .earlier { margin-top: 4px; border-left: 2px solid var(--border); padding-left: 10px; display: flex; flex-direction: column; gap: 8px; }
+.note .earlier .lastmsg { margin-top: 4px; color: var(--muted); }
+.note .earlier .lastmsg.clamp { -webkit-line-clamp: 3; }
 .linkbtn { border: 0; background: none; color: var(--accent); padding: 4px 0; font-size: 13px; cursor: pointer; }
 .note .reply, .lastreply .reply { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .note .reply .chips, .lastreply .reply .chips { display: flex; gap: 6px; flex-wrap: wrap; }
