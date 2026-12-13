@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"personal-ai-workspace/internal/domain"
+	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/task"
 )
@@ -63,14 +64,6 @@ func toTaskDTO(t domain.Task) TaskDTO {
 
 // worktreeLive: the task has a worktree hostd has not removed.
 func worktreeLive(t domain.Task) bool { return t.WorktreePath != "" && t.WorktreeRemovedAt == nil }
-
-// actionDTO is a button the phone shows (task sheet).
-type actionDTO struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-}
-
-func toActionDTO(a domain.Action) actionDTO { return actionDTO{ID: a.ID, Label: a.Label} }
 
 // toTaskDTONamed is toTaskDTO with the task's repository name.
 func toTaskDTONamed(t domain.Task, repos []domain.Repository) TaskDTO {
@@ -212,8 +205,17 @@ type EventDTO struct {
 func toEventDTO(e domain.Event) EventDTO {
 	return EventDTO{
 		Seq: e.Seq, ID: e.ID, Type: e.Type, Source: e.Source, Severity: e.Severity, TaskID: e.TaskID,
-		SessionID: e.SessionID, SessionSeq: e.SessionSeq, Message: e.Message, Payload: e.Payload, CreatedAt: e.CreatedAt,
+		SessionID: e.SessionID, SessionSeq: e.SessionSeq, Message: e.Message, Payload: eventPayload(e), CreatedAt: e.CreatedAt,
 	}
+}
+
+// eventPayload masks the agent's reply carried by a waiting-for-input event (replayed over
+// /events and the WebSocket), like the same text in the Inbox. Other payloads are as stored.
+func eventPayload(e domain.Event) string {
+	if e.Type == event.AgentWaitingInput {
+		return security.Redact(e.Payload)
+	}
+	return e.Payload
 }
 
 // NotificationDTO is the JSON shape of an Inbox entry (also decoded by the self-test and e2e clients).

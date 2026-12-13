@@ -12,16 +12,15 @@ import (
 
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
+	"personal-ai-workspace/internal/security"
 )
 
 // ErrNotFound means no Inbox entry has the requested id.
 var ErrNotFound = errors.New("notification not found")
 
-// Action is a client-side action offered on a notification.
-type Action struct {
-	ID    string `json:"id"` // open_task | open_terminal | approve | reject | complete
-	Label string `json:"label"`
-}
+// Action is a client-side action offered on a notification (the same button type the task
+// sheet uses).
+type Action = domain.Action
 
 // notifiable lists event types that create inbox entries and their default actions.
 // Host threshold events are left out: they offer nothing to act on, so they stay in
@@ -29,16 +28,16 @@ type Action struct {
 // (complete) closes a finished task from the item that shows its last message; the web
 // app offers it only on the newest item of a task that is still waiting.
 var notifiable = map[string][]Action{
-	event.AgentStarted:        {{"open_task", "Open task"}, {"open_terminal", "Open terminal"}},
-	event.AgentCompleted:      {{"open_task", "Open task"}},
-	event.AgentFailed:         {{"open_task", "Open task"}, {"open_terminal", "Open terminal"}},
-	event.AgentWaitingInput:   {{"open_terminal", "Open terminal"}, {"open_task", "Open task"}, {"complete", "Mark done"}},
-	event.AgentPermission:     {{"approve", "Approve"}, {"reject", "Reject"}, {"open_terminal", "Open terminal"}},
-	event.AgentApproval:       {{"approve", "Approve"}, {"reject", "Reject"}, {"open_terminal", "Open terminal"}},
-	event.SessionDisconnected: {{"open_task", "Open task"}},
-	event.ToolCompleted:       {{"open_task", "Open task"}},
+	event.AgentStarted:        {{ID: "open_task", Label: "Open task"}, {ID: "open_terminal", Label: "Open terminal"}},
+	event.AgentCompleted:      {{ID: "open_task", Label: "Open task"}},
+	event.AgentFailed:         {{ID: "open_task", Label: "Open task"}, {ID: "open_terminal", Label: "Open terminal"}},
+	event.AgentWaitingInput:   {{ID: "open_terminal", Label: "Open terminal"}, {ID: "open_task", Label: "Open task"}, {ID: "complete", Label: "Mark done"}},
+	event.AgentPermission:     {{ID: "approve", Label: "Approve"}, {ID: "reject", Label: "Reject"}, {ID: "open_terminal", Label: "Open terminal"}},
+	event.AgentApproval:       {{ID: "approve", Label: "Approve"}, {ID: "reject", Label: "Reject"}, {ID: "open_terminal", Label: "Open terminal"}},
+	event.SessionDisconnected: {{ID: "open_task", Label: "Open task"}},
+	event.ToolCompleted:       {{ID: "open_task", Label: "Open task"}},
 	event.MergeRequestUpdated: {},
-	event.WorktreeWarning:     {{"open_task", "Open task"}},
+	event.WorktreeWarning:     {{ID: "open_task", Label: "Open task"}},
 }
 
 // Inbox stores and queries notifications.
@@ -130,6 +129,8 @@ func (n *Inbox) LastReplies(ctx context.Context, taskIDs []string, maxRunes int)
 		return nil, err
 	}
 	for id, d := range out {
+		d = security.Redact(d) // before the cut, so a secret cut in half is not left readable
+		out[id] = d
 		if rs := []rune(d); maxRunes > 0 && len(rs) > maxRunes {
 			out[id] = string(rs[:maxRunes]) + "…"
 		}

@@ -188,7 +188,8 @@ account can do anything you can. Treat tokens like SSH keys.
   (e.g. `SECRET_KEY=…`, JSON `"password":"…"`, `redis://:pass@`). The same masking runs on diff
   patches, check output and logs, so a code line such as `token = getToken()` shows its value as
   `[REDACTED]` in the Changes view (accepted 2026-12-13).
-  Notification `message` and `detail` pass it again on every response, so items stored before a
+  Notification `message` and `detail`, the task list's `last_replies` and the reply carried by a
+  waiting-for-input event (`/events`, the WebSocket) pass it on every response, so items stored before a
   shape was added are masked too. This also reduces the "secret in the body" condition of a
   compression attack on the gzipped Inbox (see [Network exposure](#network-exposure)).
 - `audit_logs` records auth failures, token changes, task transitions, terminal input and
