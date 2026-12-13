@@ -22,6 +22,7 @@ import (
 	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/command"
+	"personal-ai-workspace/internal/config"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 	"personal-ai-workspace/internal/gitexec"
@@ -70,6 +71,12 @@ func newGoldenServer(t *testing.T) goldenServer {
 // newGoldenServerTmux is newGoldenServer with a chosen tmux stand-in script.
 func newGoldenServerTmux(t *testing.T, tmuxScript string) goldenServer {
 	t.Helper()
+	return newGoldenServerConfig(t, tmuxScript, true)
+}
+
+// newGoldenServerConfig is newGoldenServerTmux with terminal.web_input_enabled chosen.
+func newGoldenServerConfig(t *testing.T, tmuxScript string, webInput bool) goldenServer {
+	t.Helper()
 	dir := t.TempDir()
 	db, err := sqlite.Open(filepath.Join(dir, "w.db"))
 	if err != nil {
@@ -107,7 +114,9 @@ func newGoldenServerTmux(t *testing.T, tmuxScript string) goldenServer {
 		TokenHash: security.HashSecret(secret), CreatedAt: goldenT0})
 	seedGolden(t, db, inbox)
 
-	h := NewRouter(Deps{Log: log, Tokens: tokens, Audit: audit, Bus: bus, Inbox: inbox, Approvals: approvals,
+	var cfg config.Config
+	cfg.Terminal.WebInputEnabled = webInput
+	h := NewRouter(Deps{Config: cfg, Log: log, Tokens: tokens, Audit: audit, Bus: bus, Inbox: inbox, Approvals: approvals,
 		Tasks: tasks, Providers: agent.NewRegistry(), Workspace: ws, Monitor: monitor, Usage: use,
 		Commands: commands, Tmux: tmux, Version: "golden", StartedAt: goldenT0})
 	return goldenServer{h: h, token: secret, approvals: approvals, db: db}
@@ -217,6 +226,8 @@ type goldenCase struct {
 	// volatile value paths, blanked before comparison: "a.*.b:kind", where "*" is every
 	// array element and kind (time, string, number) is checked before blanking.
 	volatile []string
+	// webInputOff runs the case with terminal.web_input_enabled false.
+	webInputOff bool
 }
 
 // TestGoldenResponses locks the REST responses the phone app depends on. Every case
@@ -248,6 +259,15 @@ func TestGoldenResponses(t *testing.T) {
 		{name: "events", method: get, path: "/api/v1/events"},
 		{name: "notifications", method: get, path: "/api/v1/notifications"},
 		{name: "notifications-unread", method: get, path: "/api/v1/notifications?unread=1&limit=1"},
+		{name: "inbox", method: get, path: "/api/v1/inbox", setup: seedInboxFold},
+		{name: "inbox-approvals", method: get, path: "/api/v1/inbox?filter=approvals"},
+		{name: "inbox-problems", method: get, path: "/api/v1/inbox?filter=problems", setup: seedInboxFold},
+		{name: "inbox-unread", method: get, path: "/api/v1/inbox?filter=unread", setup: seedInboxFold},
+		{name: "inbox-web-input-off", method: get, path: "/api/v1/inbox", webInputOff: true},
+		{name: "inbox-bad-filter", method: get, path: "/api/v1/inbox?filter=nope"},
+		// An item stored before the wider masking is masked on the way out.
+		{name: "notifications-masked", method: get, path: "/api/v1/notifications?task_id=task-wait&type=agent.waiting_for_input",
+			setup: seedInboxFold},
 		{name: "approvals", method: get, path: "/api/v1/approvals"},
 		{name: "commands", method: get, path: "/api/v1/commands"},
 		{name: "command-history", method: get, path: "/api/v1/commands/history"},
@@ -312,7 +332,7 @@ func TestGoldenResponses(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			srv := newGoldenServer(t)
+			srv := newGoldenServerConfig(t, "#!/bin/sh\necho \"can't find session\" >&2\nexit 1\n", !c.webInputOff)
 			path := c.path
 			if c.setup != nil {
 				if p := c.setup(t, srv); p != "" {
@@ -469,5 +489,17 @@ func firstGoldenDiff(want, got string) string {
 			return "line " + strconv.Itoa(i+1) + ":\n  want: " + wl + "\n  got:  " + gl
 		}
 	}
+	return ""
+}
+
+// seedInboxFold gives task-wait an older, read question (folded into the newest one) and a
+// stored reply with a secret from before the wider masking (masked on the way out).
+func seedInboxFold(t *testing.T, s goldenServer) string {
+	t.Helper()
+	read := goldenAt(5)
+	seed(t, s.db, domain.Notification{ID: "note-old", EventSeq: 2, EventID: "ev-old", Type: event.AgentWaitingInput,
+		Source: "claude", Severity: event.SevWarning, TaskID: "task-wait", SessionID: "sess-wait", Message: "Waiting for input",
+		Detail: "Set DB_PASSWORD=hunter22 first?", Actions: `[{"id":"open_terminal","label":"Open terminal"},{"id":"open_task","label":"Open task"},{"id":"complete","label":"Mark done"}]`,
+		ReadAt: &read, CreatedAt: goldenAt(4)})
 	return ""
 }

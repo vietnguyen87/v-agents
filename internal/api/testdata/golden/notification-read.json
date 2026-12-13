@@ -13,7 +13,8 @@
     "severity": "warning",
     "source": "claude",
     "task_id": "task-wait",
-    "type": "agent.waiting_for_input"
+    "type": "agent.waiting_for_input",
+    "unread": 2
   },
   "status": 200
 }

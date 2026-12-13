@@ -620,14 +620,24 @@ const replyMax = 2000
 // Reply types a one-line answer plus Enter into an interactive task that is waiting for
 // input. Unlike SendInput it checks the task first: an Inbox item can be stale, and text
 // typed into an agent that is working again would land in the middle of its turn. Newlines
-// become spaces, because each one would press Enter and submit the answer early. It returns
-// the task as found, so a caller can report the current status on ErrNotWaiting.
+// become spaces, because each one would press Enter and submit the answer early.
+//
+// The task moves to RUNNING ("reply sent") before the text is typed, under the transition
+// lock: a second reply, from any device and however close in time, finds it no longer
+// waiting (ErrNotWaiting), and the status event closes the question on every phone. If the
+// text cannot be typed the task goes back to waiting. The agent's own hook setting RUNNING
+// afterwards changes nothing; when it waits again (a new question, Esc in the terminal) a
+// reply is accepted. It returns the task as found, so a caller can report the current
+// status on ErrNotWaiting.
 func (lc *Lifecycle) Reply(ctx context.Context, taskID, text, actor string) (domain.Task, error) {
+	lc.mu.Lock()
 	t, err := lc.Get(ctx, taskID)
 	if err != nil {
+		lc.mu.Unlock()
 		return t, err
 	}
 	if t.Mode != agent.ModeInteractive || t.Status != domain.StatusWaitingForInput {
+		lc.mu.Unlock()
 		return t, fmt.Errorf("%w (task is %s)", ErrNotWaiting, t.Status)
 	}
 	// Control characters (newline, Escape, Ctrl-C, Tab…) would act as keys in the agent's
@@ -640,10 +650,19 @@ func (lc *Lifecycle) Reply(ctx context.Context, taskID, text, actor string) (dom
 	}, strings.ReplaceAll(text, "\r\n", "\n")))
 	n := utf8.RuneCountInString(text)
 	if n == 0 || n > replyMax {
+		lc.mu.Unlock()
 		return t, fmt.Errorf("a reply must be 1–%d characters (got %d)", replyMax, n)
 	}
+	found := t
+	err = lc.transitionLocked(ctx, &t, domain.StatusRunning, "reply sent", TransitionFacts{})
+	lc.mu.Unlock()
+	if err != nil {
+		return found, err
+	}
+	// Typing waits for the terminal (and pauses between text and Enter): outside the lock.
 	if err := lc.SendInput(ctx, t.SessionID, text, []string{"Enter"}, actor); err != nil {
-		return t, err
+		lc.setStatusIf(ctx, t.ID, domain.StatusWaitingForInput, "reply not delivered", domain.StatusRunning)
+		return found, err
 	}
 	lc.d.Audit.Record(ctx, actor, "task.reply", t.ID, fmt.Sprintf("chars=%d", n))
 	// The question is answered: its inbox entries no longer need attention.

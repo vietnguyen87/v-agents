@@ -128,6 +128,7 @@ func NewRouter(d Deps) http.Handler {
 
 	v1.GET("/events", s.listEvents)
 	v1.GET("/notifications", s.listNotifications)
+	v1.GET("/inbox", s.inbox)
 	v1.POST("/notifications/:id/read", s.readNotification)
 	v1.POST("/notifications/read-all", s.readAll)
 

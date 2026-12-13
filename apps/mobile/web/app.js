@@ -83,7 +83,8 @@ const S = {
   session: null, termTimer: null, ctrl: false, follow: true, ws: null, wsBackoff: 1000, seen: new Set(),
   unread: 0, chatPending: null, drafts: {}, inboxStale: false,
   focusTask: null, focusScrolled: false, // task an alert link opened the Inbox at
-  replied: new Map(), // task id -> time of a sent reply, until the task's next event
+  inboxSeq: 0, // latest_seq of the Inbox list on screen: events up to it are already in it
+  inboxEarlier: {}, // task id -> its folded earlier replies ({id, created_at, read_at}) on screen
   qdrafts: {}, // approval id -> question index -> { picks: [labels], other: text }, kept across redraws
   termWS: null, termLines: [], termGot: false, termBackoff: 1000, termRetry: null, // live terminal stream
   earlierOpen: new Set(), // task ids whose earlier replies are unfolded in the Inbox
@@ -260,10 +261,8 @@ async function openTask(id) {
   // then the actions. IDs, paths, sessions, usage and the timeline sit under "Technical
   // details", kept open across refreshes; the live output is one tap away in the terminal.
   const lastReply = (d.notifications || []).find((n) => n.type === 'agent.waiting_for_input' && n.detail);
-  // Same guard as the Inbox: right after a reply the task still reads WAITING until the
-  // agent's hook arrives, and a second Send would type into the agent's new turn.
-  const canReply = t.status === 'WAITING_FOR_INPUT' && t.mode === 'interactive'
-    && !(Date.now() - (S.replied.get(t.id) || 0) < 15000);
+  // A reply moves the task to RUNNING on the host, so a second Send is refused there.
+  const canReply = t.status === 'WAITING_FOR_INPUT' && t.mode === 'interactive';
   const techOpen = sheetShows(key) && !!$('#sheetContent details.tech[open]');
   openSheet(t.title, `
     ${statusPill(t.status)}
@@ -565,13 +564,13 @@ function questionAnswers(f) {
 }
 function markNoteRead(el) {
   const note = el.closest('[data-note].note');
-  if (note) readCard(note).then(refreshUnread);
+  if (note) readCard(note); else refreshUnread();
 }
 function afterQuestion(f) {
   const task = f.dataset.task;
   markNoteRead(f);
   if (sheetShows(`task:${task}`)) openTask(task);
-  if (S.tab === 'inbox') { S.inboxStale = false; loadInbox(); }
+  if (S.tab === 'inbox') { S.inboxStale = false; afterInboxAction(); }
 }
 async function sendAnswer(f) {
   const btn = f.querySelector('[type=submit]'), id = f.dataset.question;
@@ -964,83 +963,122 @@ async function runCommand(req) {
 }
 
 // ---------------------------------------------------------------- inbox
+// hostd sends the Inbox ready to show (GET /inbox): filtered, folded per task, each card
+// with its buttons and whether it takes a reply. The app only draws it and decides when to
+// load it again: a load is skipped when the events seen are already in the list on screen
+// (seq <= latest_seq), an older response never overwrites a newer one, and an event that
+// arrives during a load triggers one more load only if the list did not include it.
+let inboxGen = 0, inboxInFlight = false, inboxDirtySeq = 0, inboxFallback = null;
 async function loadInbox() {
+  clearTimeout(inboxFallback);
+  const gen = ++inboxGen;
+  inboxInFlight = true; inboxDirtySeq = 0;
   try {
-    const q = S.inboxFilter === 'unread' ? '?unread=1&limit=200' : '?limit=200';
-    // Each item comes with its current state (open, outcome, inbox_fit, task) from the server.
-    const d = await api('/api/v1/notifications' + q);
+    const d = await api(`/api/v1/inbox?filter=${encodeURIComponent(S.inboxFilter)}&limit=200`);
+    if (gen !== inboxGen) return; // a newer load started: its answer wins
+    S.inboxSeq = d.latest_seq || 0;
     setUnread(d.unread);
-    // A start needs no action (stored read; still in the task's Timeline).
-    let ns = (d.notifications || []).filter((n) => n.type !== 'agent.started');
-    if (S.inboxFilter === 'approvals') ns = ns.filter((n) => n.open && APPROVAL_TYPES.has(n.type));
-    // An answered item is history, not a problem.
-    if (S.inboxFilter === 'problems') ns = ns.filter((n) => n.severity !== 'info' && !n.outcome);
-    ns = foldEarlierReplies(ns);
-    for (const n of ns) {
-      // Only an open question (newest of a task still waiting) gets a reply box. Right after a
-      // reply the task still reads WAITING until the agent's hook arrives; a second Send in
-      // that gap would type into the agent's new turn.
-      if (n.type === 'agent.waiting_for_input' && n.open) n.replyBox = !(Date.now() - (S.replied.get(n.task_id) || 0) < 15000);
+    renderInbox(d.items || []);
+  } catch (e) {
+    if (gen === inboxGen) renderError('#inboxList', e);
+  } finally {
+    if (gen === inboxGen) {
+      inboxInFlight = false;
+      if (inboxDirtySeq > S.inboxSeq) loadInboxUnlessTyping();
     }
-    $('#inboxList').innerHTML = ns.length ? ns.map((n) => {
-      // Approve/Reject only while the approval is pending (open); Mark done only where the
-      // reply box shows. Quick Approve only when the whole request fits the Inbox line;
-      // otherwise Review opens the task, which shows all of it.
-      const qs = n.open ? checkedQuestions(n.questions) : null; // answered here, not approved
-      const asks = !!qs;
-      const acts = JSON.parse(n.actions || '[]').filter((a) => ((a.id !== 'approve' && a.id !== 'reject') || (n.open && n.approval_id && !asks))
-        && (a.id !== 'complete' || n.replyBox))
-        .map((a) => (a.id === 'approve' && !n.inbox_fit ? { id: 'open_task', label: 'Review' } : a));
-      const olderUnread = (n.earlier || []).filter((o) => !o.read_at).map((o) => o.id);
-      return `<div class="card note ${n.read_at && !olderUnread.length ? '' : 'unread'}" data-note="${esc(n.id)}" data-older-unread="${esc(olderUnread.join(','))}" data-for="${esc(n.task_id)}">
-        <div class="sev ${n.outcome ? 'closed' : esc(n.severity)}"></div>
-        <div class="body"><div class="msgtext">${esc(n.message)}</div>
-        <div class="meta">${esc([n.outcome ? OUTCOME_LABEL[n.outcome] || n.outcome : noteLabel(n.type), n.task && n.task.repo_name, ago(n.created_at)].filter(Boolean).join(' · '))}</div>
-        ${lastMessageHTML(n.detail)}${n.replyBox ? replyFormHTML(n.task_id) : ''}${asks ? questionFormHTML(n.approval_id, n.task_id, qs) : ''}
-        ${acts.length ? `<div class="acts">${acts.map((a) => `<button class="btn small ${a.id === 'approve' || a.id === 'complete' ? 'ok' : a.id === 'reject' ? 'danger' : ''}" data-nact="${esc(a.id)}" data-note="${esc(n.id)}" data-task="${esc(n.task_id)}" data-session="${esc(n.session_id)}" data-approval="${esc(n.approval_id)}">${esc(a.label)}</button>`).join('')}</div>` : ''}
-        ${earlierRepliesHTML(n)}
-        </div></div>`;
-    }).join('') : '<div class="empty">Nothing here.</div>';
-    $$('#inboxList form[data-reply]').forEach((f) => { f.elements.text.value = S.drafts[f.dataset.reply] || ''; });
-    $$('#inboxList form[data-question]').forEach(paintQuestion);
-    if (S.focusTask) focusInboxTask();
-  } catch (e) { renderError('#inboxList', e); }
+  }
 }
-// A task's older "Needs reply" items fold into its newest one (the list is newest first):
-// only the newest reply is something to act on, and the terminal is gone once the task is
-// done, so the earlier replies stay readable at the bottom of that card. Grouped by task,
-// not title; approvals, warnings and failures keep their own cards.
-function foldEarlierReplies(ns) {
-  const head = {};
-  return ns.filter((n) => {
-    if (n.type !== 'agent.waiting_for_input' || !n.task_id) return true;
-    const h = head[n.task_id];
-    if (!h) { head[n.task_id] = n; n.earlier = []; return true; }
-    h.earlier.push(n);
-    return false;
-  });
+// loadInboxUnlessTyping: redrawing the Inbox while a reply is typed would close the phone
+// keyboard, so the load waits until the field loses focus (see the focusout handler).
+function loadInboxUnlessTyping() {
+  if (replyFocused()) S.inboxStale = true; else loadInbox();
 }
+// scheduleInbox reacts to events up to seq: nothing if the list already has them, a note
+// for later while a load is running, else a load.
+function scheduleInbox(seq) {
+  if (inboxInFlight) { inboxDirtySeq = Math.max(inboxDirtySeq, seq); return; }
+  if (seq > S.inboxSeq) loadInbox();
+}
+// afterInboxAction: an approve, answer, reply or Mark done causes events that reload the
+// Inbox. A fallback load covers an action whose event never comes; any load started
+// meanwhile cancels it. Without the event stream, load soon.
+function afterInboxAction() {
+  clearTimeout(inboxFallback);
+  if (S.tab !== 'inbox') return;
+  const gen = inboxGen, live = S.ws && S.ws.readyState === WebSocket.OPEN;
+  inboxFallback = setTimeout(() => { if (gen === inboxGen && S.tab === 'inbox') loadInboxUnlessTyping(); }, live ? 1500 : 300);
+}
+function renderInbox(items) {
+  S.inboxEarlier = {};
+  $('#inboxList').innerHTML = items.length ? items.map((n) => {
+    const qs = n.open ? checkedQuestions(n.questions) : null; // answered here, not approved
+    const acts = n.card_actions || [];
+    const earlier = n.earlier || [];
+    if (earlier.length) S.inboxEarlier[n.task_id] = earlier; // older cards of the task have none
+    const olderUnread = earlier.filter((o) => !o.read_at).map((o) => o.id);
+    return `<div class="card note ${n.read_at && !olderUnread.length ? '' : 'unread'}" data-note="${esc(n.id)}" data-older-unread="${esc(olderUnread.join(','))}" data-for="${esc(n.task_id)}">
+      <div class="sev ${n.outcome ? 'closed' : esc(n.severity)}"></div>
+      <div class="body"><div class="msgtext">${esc(n.message)}</div>
+      <div class="meta">${esc([n.outcome ? OUTCOME_LABEL[n.outcome] || n.outcome : noteLabel(n.type), n.repo_name, ago(n.created_at)].filter(Boolean).join(' · '))}</div>
+      ${lastMessageHTML(n.detail)}${n.reply_allowed ? replyFormHTML(n.task_id) : ''}${qs ? questionFormHTML(n.approval_id, n.task_id, qs) : ''}
+      ${acts.length ? `<div class="acts">${acts.map((a) => `<button class="btn small ${a.id === 'approve' || a.id === 'complete' ? 'ok' : a.id === 'reject' ? 'danger' : ''}" data-nact="${esc(a.id)}" data-note="${esc(n.id)}" data-task="${esc(n.task_id)}" data-session="${esc(n.session_id)}" data-approval="${esc(n.approval_id)}">${esc(a.label)}</button>`).join('')}</div>` : ''}
+      ${earlierRepliesHTML(n.task_id, earlier)}
+      </div></div>`;
+  }).join('') : '<div class="empty">Nothing here.</div>';
+  $$('#inboxList form[data-reply]').forEach((f) => { f.elements.text.value = S.drafts[f.dataset.reply] || ''; });
+  $$('#inboxList form[data-question]').forEach(paintQuestion);
+  if (S.focusTask) focusInboxTask();
+  for (const id of S.earlierOpen) if (S.inboxEarlier[id]) loadEarlier(id);
+}
+// Earlier replies of a card come without their text; it is fetched on the first unfold and
+// kept by item id (a stored reply never changes).
+const earlierText = new Map();
 // The fold under a card: closed unless opened on this device (kept across redraws).
-function earlierRepliesHTML(n) {
-  const older = n.earlier || [];
+function earlierRepliesHTML(taskId, older) {
   if (!older.length) return '';
-  const open = S.earlierOpen.has(n.task_id);
+  const open = S.earlierOpen.has(taskId);
   const label = `${older.length} earlier repl${older.length === 1 ? 'y' : 'ies'}`;
-  const time = (s) => new Date(s).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  return `<button type="button" class="linkbtn earlier-toggle" data-earlier="${esc(n.task_id)}" data-label="${esc(label)}">${open ? '▾' : '▸'} ${esc(label)}</button>
-    <div class="earlier${open ? '' : ' hidden'}">${older.map((o) => `<div><div class="meta">${esc(time(o.created_at))} · ${esc(ago(o.created_at))}</div>${lastMessageHTML(o.detail, 3)}</div>`).join('')}</div>`;
+  return `<button type="button" class="linkbtn earlier-toggle" data-earlier="${esc(taskId)}" data-label="${esc(label)}">${open ? '▾' : '▸'} ${esc(label)}</button>
+    <div class="earlier${open ? '' : ' hidden'}">${earlierBodyHTML(older)}</div>`;
 }
-// Marks an Inbox card read: its own item and the unread earlier replies folded into it.
-function readCard(card) {
+function earlierBodyHTML(older) {
+  const time = (s) => new Date(s).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return older.map((o) => `<div><div class="meta">${esc(time(o.created_at))} · ${esc(ago(o.created_at))}</div>${earlierText.has(o.id)
+    ? lastMessageHTML(earlierText.get(o.id), 3) : '<div class="meta earlier-loading">Loading…</div>'}</div>`).join('');
+}
+// loadEarlier fetches the text of a task's folded replies not cached yet: its newest
+// len+1 questions cover them; if some are still missing (the Unread view folds unread
+// ones only), one wider request follows.
+async function loadEarlier(taskId) {
+  const missing = () => (S.inboxEarlier[taskId] || []).filter((o) => !earlierText.has(o.id));
+  if (!missing().length) return;
+  for (const limit of [(S.inboxEarlier[taskId] || []).length + 1, 200]) {
+    try {
+      const d = await api(`/api/v1/notifications?task_id=${encodeURIComponent(taskId)}&type=agent.waiting_for_input&limit=${limit}`);
+      for (const n of d.notifications || []) earlierText.set(n.id, n.detail || '');
+    } catch { return; }
+    if (!missing().length) break;
+  }
+  for (const o of missing()) earlierText.set(o.id, ''); // gone (pruned): show its time only
+  const box = $(`#inboxList [data-earlier="${CSS.escape(taskId)}"]`);
+  if (box) box.nextElementSibling.innerHTML = earlierBodyHTML(S.inboxEarlier[taskId] || []);
+}
+// readCard marks an Inbox card read (its item and the unread earlier replies folded into
+// it) in place: no reload. The badge takes the lowest unread count the host answered,
+// since the responses can arrive in any order; any failure reloads the Inbox.
+async function readCard(card) {
   const ids = [card.dataset.note, ...(card.dataset.olderUnread ? card.dataset.olderUnread.split(',') : [])];
-  return Promise.all(ids.map((id) => api(`/api/v1/notifications/${id}/read`, { method: 'POST' }).catch(() => {})));
+  const rs = await Promise.all(ids.map((id) => api(`/api/v1/notifications/${id}/read`, { method: 'POST' }).catch(() => null)));
+  if (rs.some((r) => !r)) { if (S.tab === 'inbox') loadInboxUnlessTyping(); return; }
+  card.classList.remove('unread'); card.dataset.olderUnread = '';
+  const counts = rs.map((r) => r.unread).filter((n) => typeof n === 'number');
+  if (counts.length) setUnread(Math.min(...counts));
 }
 // Inbox items say what happened in words, never as an event type.
 const NOTE_LABEL = { 'agent.waiting_for_input': 'Needs reply', 'agent.permission_requested': 'Needs approval',
   'agent.approval_requested': 'Needs approval', 'approval.decided': 'Approval answered', 'agent.failed': 'Failed',
   'agent.completed': 'Done', 'worktree.warning': 'Worktree warning', 'host.threshold_exceeded': 'Host alert' };
 const noteLabel = (type) => NOTE_LABEL[type] || type.replace(/[._]/g, ' ');
-const APPROVAL_TYPES = new Set(['agent.permission_requested', 'agent.approval_requested']);
 // How an item that needed the user ended (`outcome` from the server); such items get a grey bar.
 const OUTCOME_LABEL = { approved: 'Approved', rejected: 'Rejected', expired: 'Expired', cancelled: 'Cancelled',
   answered: 'Answered', replied: 'Replied', task_completed: 'Task done', task_cancelled: 'Task cancelled',
@@ -1082,19 +1120,25 @@ async function sendReply(f) {
   const text = inp.value.trim();
   if (!text || btn.disabled) { inp.focus(); return; }
   btn.disabled = true;
-  // Set before sending: a redraw while the request is in flight must not offer Send again.
-  S.replied.set(id, Date.now());
+  let moved = false;
   try {
     await api(`/api/v1/tasks/${id}/reply`, { method: 'POST', body: { text } });
     delete S.drafts[id]; inp.value = ''; inp.blur();
     toast('Reply sent to the agent');
+    // The host moved the task to RUNNING; its status event closes the card everywhere.
+    // Until that load, this card shows no reply box and no Mark done.
+    if (f.closest('#inboxList')) {
+      const card = f.closest('.note');
+      f.remove();
+      if (card) card.querySelectorAll('[data-nact="complete"]').forEach((b) => b.remove());
+    }
   } catch (e) {
-    S.replied.delete(id);
-    if (e.status === 409) toast('No longer waiting: the task has moved on', 'info'); else toast(e.message, 'error');
+    moved = e.status === 409;
+    if (moved) toast('No longer waiting: the task has moved on', 'info'); else toast(e.message, 'error');
   }
   btn.disabled = false;
   if (sheetShows(`task:${id}`)) openTask(id);
-  if (S.tab === 'inbox') { S.inboxStale = false; loadInbox(); }
+  if (S.tab === 'inbox') { S.inboxStale = false; if (moved) loadInbox(); else afterInboxAction(); }
   refreshUnread();
 }
 function setUnread(n) {
@@ -1167,7 +1211,7 @@ function markSuccess(p) {
   const ps = profiles(); const x = ps.find((q) => q.id === p.id);
   if (x) { x.lastSuccess = new Date().toISOString(); store.set('profiles', ps); }
 }
-let refreshTimer = null;
+let refreshTimer = null, refreshMaxSeq = 0;
 // Events that change the first screen of a task sheet (status, last reply, approvals).
 // They come about once per agent turn; each redraw reloads the Changes list (an open file
 // diff closes). Tool events are left out, as they would redraw many times per turn.
@@ -1176,7 +1220,6 @@ function onEvent(ev, ws, p) {
   const cur = store.get(cursorKey(p), 0);
   if (ev.seq <= cur || S.seen.has(ev.id)) return; // duplicate (replay overlap)
   S.seen.add(ev.id);
-  if (ev.task_id) S.replied.delete(ev.task_id); // the task moved on: its next question may be answered
   store.set(cursorKey(p), ev.seq);
   ws.send(JSON.stringify({ type: 'ack', seq: ev.seq }));
   const live = Date.now() - new Date(ev.created_at).getTime() < 60000;
@@ -1184,8 +1227,10 @@ function onEvent(ev, ws, p) {
   if (ev.task_id && SHEET_REFRESH.has(ev.type) && sheetShows(`task:${ev.task_id}`)) S.sheetStale = ev.task_id;
   // A recorded check reloads only the checks block, never the whole sheet or the file list.
   if (ev.type === 'check.recorded' && ev.task_id && sheetShows(`task:${ev.task_id}`)) S.checksStale = ev.task_id;
+  refreshMaxSeq = Math.max(refreshMaxSeq, ev.seq);
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
+    const seq = refreshMaxSeq; refreshMaxSeq = 0;
     refreshUnread();
     if (S.tab === 'work') loadTasks();
     // The open task sheet shows the agent's new reply or approval; not while a reply is typed.
@@ -1196,11 +1241,12 @@ function onEvent(ev, ws, p) {
     else if (S.checksStale && !checksBusy()) { const id = S.checksStale; S.checksStale = null; loadChecks(id); }
     // Redrawing the Inbox while the user types a reply would close the phone keyboard;
     // refresh once the field loses focus instead.
-    if (S.tab === 'inbox') { if (replyFocused()) S.inboxStale = true; else loadInbox(); }
+    if (S.tab === 'inbox') { if (replyFocused()) S.inboxStale = true; else scheduleInbox(seq); }
     if (S.tab === 'terminal' && ev.type.startsWith('agent.started')) loadSessions(S.session);
   }, 300);
 }
-async function refreshUnread() { try { setUnread((await api('/api/v1/notifications?unread=1&limit=1')).unread); } catch { /* offline */ } }
+// The Inbox tab gets its unread count with each load and each mark-read.
+async function refreshUnread() { if (S.tab === 'inbox') return; try { setUnread((await api('/api/v1/notifications?unread=1&limit=1')).unread); } catch { /* offline */ } }
 
 // ---------------------------------------------------------------- web push
 // Alerts reach the phone while the app is closed through Web Push. A web app origin has
@@ -1526,12 +1572,12 @@ document.addEventListener('click', async (e) => {
   if (nact) {
     const d = nact.dataset;
     if (d.nact === 'complete' && !confirm(CONFIRM_COMPLETE)) return;
-    readCard(nact.closest('.note')).then(refreshUnread);
-    if (d.nact === 'approve' || d.nact === 'reject') { await decide(d.approval, d.task, d.nact === 'approve'); loadInbox(); }
+    readCard(nact.closest('.note'));
+    if (d.nact === 'approve' || d.nact === 'reject') { await decide(d.approval, d.task, d.nact === 'approve'); afterInboxAction(); }
     if (d.nact === 'complete') {
       try { await api(`/api/v1/tasks/${d.task}/complete`, { method: 'POST' }); toast('Task marked done'); }
       catch (err) { toast(err.message, 'error'); }
-      loadInbox(); loadTasks();
+      afterInboxAction(); loadTasks();
     }
     if (d.nact === 'open_task') { showTab('work'); openTask(d.task); }
     if (d.nact === 'open_terminal') { showTab('terminal'); loadSessions(d.session); }
@@ -1551,10 +1597,11 @@ document.addEventListener('click', async (e) => {
     if (open) S.earlierOpen.add(id); else S.earlierOpen.delete(id);
     earlier.nextElementSibling.classList.toggle('hidden', !open);
     earlier.textContent = `${open ? '▾' : '▸'} ${earlier.dataset.label}`;
+    if (open) loadEarlier(id);
     return;
   }
   const note = e.target.closest('[data-note].note');
-  if (note && !e.target.closest('button, .reply, .question')) { await readCard(note); loadInbox(); return; }
+  if (note && !e.target.closest('button, .reply, .question')) { readCard(note); return; }
   const btn = e.target.closest('[data-act]'); if (!btn) return;
   const d = btn.dataset;
   switch (d.act) {

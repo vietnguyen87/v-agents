@@ -1,6 +1,7 @@
 {
   "body": {
-    "marked": 3
+    "marked": 3,
+    "unread": 0
   },
   "status": 200
 }

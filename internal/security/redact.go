@@ -15,14 +15,33 @@ var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`),
 	regexp.MustCompile(`glpat-[A-Za-z0-9_\-]{16,}`),
 	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`),
+	regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),                                 // AWS access key id
+	regexp.MustCompile(`xox[abprs]-[A-Za-z0-9-]{10,}`),                                  // Slack token
+	regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), // JWT
+}
+
+// partPatterns mask only the secret part of a match, so the text around it still reads:
+// the value of an assignment whose key names a secret (DB_PASSWORD=…, api_key: "…") and
+// the credentials of a URL (postgres://user:pass@host).
+var partPatterns = []struct {
+	re   *regexp.Regexp
+	with string
+}{
+	{regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY))([ \t]*[=:][ \t]*["']?)[^\s"']{4,}`),
+		"${1}${2}[REDACTED]"},
+	{regexp.MustCompile(`://[^/\s:@]+:[^/\s@]+@`), "://[REDACTED]@"},
 }
 
 var sensitiveKeys = []string{"token", "secret", "password", "authorization", "api_key", "apikey", "private_key", "cookie"}
 
-// Redact replaces known secret shapes in s with a placeholder.
+// Redact replaces known secret shapes in s with a placeholder. It is best effort: a secret
+// in a shape it does not know is kept.
 func Redact(s string) string {
 	for _, re := range secretPatterns {
 		s = re.ReplaceAllString(s, "[REDACTED]")
+	}
+	for _, p := range partPatterns {
+		s = p.re.ReplaceAllString(s, p.with)
 	}
 	return s
 }

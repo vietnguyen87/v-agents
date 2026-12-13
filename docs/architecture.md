@@ -38,7 +38,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 | `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser, confirmation tokens. Reaches storage and other modules through `command/ports.go` (`HistoryRepository`, `Events`, `Auditor`, narrow `Tasks`, `Usage`, `Host`, `Repositories`) |
 | `approval` | Permission Manager: risk classification (`risk.go`), requests, validation, expiry, in-memory waiters and delivery to waiting provider hooks. Storage through `approval.Repository` (`ports.go`; SQLite adapter `storage/sqlite/approval_repo.go`); time from `domain.Clock` |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
-| `notification` | Rules only: Inbox entries derived from important events (`inbox.go`), whether an Inbox item is still open and how it ended (`item_state.go`; `api` only loads the approvals, tasks and latest seqs it needs), subscription rules (`subscriptions.go`), the alert loop (`alerts.go`) and message composition (`compose.go`). Delivery is behind `notification.Sender`: Web Push to subscribed phones (`notification/webpush/`, which also holds the VAPID key), Teams webhook as fallback (`notification/webhook/`) |
+| `notification` | Rules only: Inbox entries derived from important events (`inbox.go`), whether an Inbox item is still open and how it ended (`item_state.go`; `api` only loads the approvals, tasks and latest seqs it needs), the Inbox view the phone draws as-is: filters, folding per task, card buttons and whether a card takes a reply (`view.go`, `GET /inbox`), subscription rules (`subscriptions.go`), the alert loop (`alerts.go`) and message composition (`compose.go`). Delivery is behind `notification.Sender`: Web Push to subscribed phones (`notification/webpush/`, which also holds the VAPID key), Teams webhook as fallback (`notification/webhook/`) |
 | `resource` | Resource Monitor: thresholds, alert cooldown, history retention. Reads the host through `resource.Sampler`, storage through `MetricRepository` (`ports.go`) |
 | `sysmetrics` | Host sampler: CPU, memory, disk and load via gopsutil; implements `resource.Sampler`. Also `HostInfo` (`ssh-keygen` fingerprints of the SSH host keys) for `api.HostInfo` |
 | `usage` | Usage Tracker: provider-reported tokens/cost only; storage through `usage.Repository` (`ports.go`) |
@@ -143,6 +143,11 @@ Fakes for the ports make the module testable without SQLite, tmux or git.
    `~/.codex/config.toml` is never edited.
 4. The monitor loop (2 s) checks each active session: dead pane → COMPLETED/FAILED by exit
    code; missing session → FAILED (lost) + `session.disconnected`.
+
+A quick reply (`POST /tasks/{id}/reply`) moves a waiting task to RUNNING under the transition
+lock before typing it, so a second reply from any phone is refused and every Inbox closes the
+question; the agent's `UserPromptSubmit` then changes nothing. A reply that cannot be typed puts
+the task back to WAITING_FOR_INPUT.
 
 Client connections never change task state. Closing the app or losing the network leaves
 agents running; reconnecting replays missed events from the client's cursor.

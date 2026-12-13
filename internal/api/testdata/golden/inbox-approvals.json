@@ -1,0 +1,40 @@
+{
+  "body": {
+    "items": [
+      {
+        "approval_id": "appr-1",
+        "card_actions": [
+          {
+            "id": "approve",
+            "label": "Approve"
+          },
+          {
+            "id": "reject",
+            "label": "Reject"
+          },
+          {
+            "id": "open_terminal",
+            "label": "Open terminal"
+          }
+        ],
+        "created_at": "2026-01-02T03:11:05Z",
+        "detail": "",
+        "id": "note-3",
+        "inbox_fit": true,
+        "message": "Approval requested: Bash",
+        "open": true,
+        "read_at": null,
+        "reply_allowed": false,
+        "repo_name": "app",
+        "session_id": "sess-wait",
+        "severity": "warning",
+        "task_id": "task-wait",
+        "task_status": "WAITING_FOR_INPUT",
+        "type": "agent.approval_requested"
+      }
+    ],
+    "latest_seq": 6,
+    "unread": 3
+  },
+  "status": 200
+}

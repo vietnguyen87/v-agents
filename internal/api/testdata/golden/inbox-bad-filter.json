@@ -1,0 +1,6 @@
+{
+  "body": {
+    "error": "filter must be all, unread, approvals or problems"
+  },
+  "status": 400
+}

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"time"
+
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/notification"
@@ -47,6 +49,49 @@ func inboxItems(ns []domain.Notification, approvals map[string]domain.ApprovalRe
 				RepoName: domain.RepoName(t, repos)}
 		}
 		out[i] = it
+	}
+	return out
+}
+
+// inboxCardDTO is one card of GET /inbox: the stored entry, its state, and what the card
+// offers (notification.ViewItems decides it). Older replies folded into it carry only their
+// ids and times; their text loads on tap.
+type inboxCardDTO struct {
+	ID           string                `json:"id"`
+	Type         string                `json:"type"`
+	Severity     string                `json:"severity"`
+	TaskID       string                `json:"task_id"`
+	SessionID    string                `json:"session_id"`
+	ApprovalID   string                `json:"approval_id"`
+	Message      string                `json:"message"`
+	Detail       string                `json:"detail"`
+	CreatedAt    time.Time             `json:"created_at"`
+	ReadAt       *time.Time            `json:"read_at"`
+	Open         bool                  `json:"open"`
+	Outcome      string                `json:"outcome,omitempty"`
+	InboxFit     bool                  `json:"inbox_fit,omitempty"`
+	Questions    []approval.Question   `json:"questions,omitempty"`
+	RepoName     string                `json:"repo_name"`
+	TaskStatus   domain.TaskStatus     `json:"task_status"`
+	CardActions  []notification.Action `json:"card_actions"`
+	ReplyAllowed bool                  `json:"reply_allowed"`
+	Earlier      []earlierReplyDTO     `json:"earlier,omitempty"`
+}
+
+type earlierReplyDTO struct {
+	ID        string     `json:"id"`
+	CreatedAt time.Time  `json:"created_at"`
+	ReadAt    *time.Time `json:"read_at"`
+}
+
+func toInboxCardDTO(it notification.ViewItem) inboxCardDTO {
+	n := toNotificationDTO(it.Notification) // redacts message and detail
+	out := inboxCardDTO{ID: n.ID, Type: n.Type, Severity: n.Severity, TaskID: n.TaskID, SessionID: n.SessionID,
+		ApprovalID: n.ApprovalID, Message: n.Message, Detail: n.Detail, CreatedAt: n.CreatedAt, ReadAt: n.ReadAt,
+		Open: it.Open, Outcome: it.Outcome, InboxFit: it.InboxFit, Questions: it.Questions, RepoName: it.RepoName,
+		TaskStatus: it.TaskStatus, CardActions: it.CardActions, ReplyAllowed: it.ReplyAllowed}
+	for _, e := range it.Earlier {
+		out.Earlier = append(out.Earlier, earlierReplyDTO{ID: e.ID, CreatedAt: e.CreatedAt, ReadAt: e.ReadAt})
 	}
 	return out
 }
