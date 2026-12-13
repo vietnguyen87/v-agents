@@ -32,20 +32,28 @@
 
   <!-- TERMINAL -->
   <section id="view-terminal" class="view">
-    <div class="toolbar">
-      <select id="sessionPick" aria-label="Terminal session"></select>
-      <span id="termStatus" class="pill">No session</span>
+    <div class="termhead">
+      <div class="name"><div id="termName" class="title">Terminal</div>
+        <div class="sub"><span id="termStatus" class="pill">No session</span><span id="termRepo"></span>
+          <button class="linkbtn" id="switchBtn" type="button">Switch session ▾</button></div></div>
+      <span id="termTask"></span>
     </div>
+    <select id="sessionPick" class="hidden" aria-label="Terminal session"></select>
     <pre id="term" class="term" tabindex="0"></pre>
     <div class="keys" id="keys">
-      <button data-k="CTRL" id="ctrlKey">Ctrl</button>
       <button data-k="Escape">Esc</button>
       <button data-k="Tab">Tab</button>
-      <button data-k="PageUp" title="Scroll back (Page Up)">PgUp</button><button data-k="PageDown" title="Scroll forward (Page Down)">PgDn</button>
-      <button data-k="Up">↑</button><button data-k="Down">↓</button><button data-k="Left">←</button><button data-k="Right">→</button>
+      <button data-k="Up">↑</button><button data-k="Down">↓</button>
       <button data-k="Enter">Enter</button>
       <button data-k="C-c">Ctrl+C</button>
-      <button data-k="C-b">Ctrl+B</button>
+      <button id="moreKeysBtn" class="more" type="button" aria-expanded="false">More ▾</button>
+      <div class="morekeys hidden" id="moreKeys">
+        <button data-k="CTRL" id="ctrlKey">Ctrl</button>
+        <button data-k="C-b">Ctrl+B</button>
+        <button data-k="PageUp" title="Scroll back (Page Up)">PgUp</button><button data-k="PageDown" title="Scroll forward (Page Down)">PgDn</button>
+        <button data-k="Left">←</button><button data-k="Right">→</button>
+        <button class="btn" id="sshBtn" type="button">SSH attach</button>
+      </div>
     </div>
     <form id="termForm" class="termform">
       <input id="termInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type, then Send (adds Enter)">
@@ -55,7 +63,6 @@
       <button class="btn" id="copyBtn">Copy</button>
       <button class="btn" id="pasteBtn">Paste</button>
       <button class="btn" id="fitBtn">Fit size</button>
-      <button class="btn" id="sshBtn">SSH attach</button>
     </div>
     <div id="sshInfo" class="card hidden"></div>
   </section>

@@ -94,9 +94,20 @@ body.swipe-settle .sheet { transition: transform .22s cubic-bezier(.2, .8, .2, 1
 .empty { text-align: center; color: var(--muted); padding: 36px 12px; }
 
 .term { background: #070a10; border: 1px solid var(--border); border-radius: 12px; padding: 10px; margin: 0;
-  height: 46vh; overflow: auto; font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; color: #d6dbe6; }
-.keys { display: flex; gap: 6px; overflow-x: auto; padding: 8px 0; }
-.keys button { flex: none; border: 1px solid var(--border); background: var(--surface2); padding: 8px 11px; border-radius: 9px; font-size: 13px; cursor: pointer; }
+  height: calc(100vh - var(--topbar) - var(--tabbar) - 292px); height: calc(100dvh - var(--topbar) - var(--tabbar) - 292px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); min-height: 200px; overflow: auto; font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; color: #d6dbe6; }
+.keys { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0; }
+.keys .more { margin-left: auto; color: var(--accent); }
+.morekeys { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+.morekeys .btn { padding: 8px 10px; font-size: 13px; }
+.view.more-open .term { height: calc(100vh - var(--topbar) - var(--tabbar) - 340px); height: calc(100dvh - var(--topbar) - var(--tabbar) - 340px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+.termhead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.termhead .name { flex: 1; min-width: 0; }
+.termhead .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.termhead .sub { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
+.termhead .sub .pill { padding: 2px 8px; }
+.termhead .linkbtn { padding: 2px 0; font-size: 12px; }
+#sessionPick { width: 100%; margin-bottom: 8px; }
+.keys button { flex: none; border: 1px solid var(--border); background: var(--surface2); padding: 8px 8px; border-radius: 9px; font-size: 13px; cursor: pointer; }
 .keys button.on { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
 .termform, .chatform { display: flex; gap: 8px; }
 .termform input, .chatform input, .question input, .field input, .field select, .field textarea, #sessionPick {

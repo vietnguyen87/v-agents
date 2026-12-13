@@ -44,10 +44,10 @@ function baseURL(p) {
   if (!p.host) return '';
   return `${p.protocol || 'https'}://${p.host}${p.port ? ':' + p.port : ''}`;
 }
-function wsURL(p) {
+function wsURL(p, path = '/api/v1/events/stream') {
   const b = baseURL(p);
-  if (!b) return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1/events/stream`;
-  return b.replace(/^http/, 'ws') + '/api/v1/events/stream';
+  if (!b) return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`;
+  return b.replace(/^http/, 'ws') + path;
 }
 
 class ApiError extends Error { constructor(msg, status, kind, data) { super(msg); this.status = status; this.kind = kind; this.data = data; } }
@@ -86,6 +86,7 @@ const S = {
   focusTask: null, focusScrolled: false, // task an alert link opened the Inbox at
   replied: new Map(), // task id -> time of a sent reply, until the task's next event
   qdrafts: {}, // approval id -> question index -> { picks: [labels], other: text }, kept across redraws
+  termWS: null, termLines: [], termGot: false, termBackoff: 1000, termRetry: null, // live terminal stream
   earlierOpen: new Set(), // task ids whose earlier replies are unfolded in the Inbox
   qdata: {}, // approval id -> its checked questions; answers are keyed by their exact text
   lastReplies: {}, sheetStale: null, // task id whose open sheet needs a redraw
@@ -712,47 +713,113 @@ function addRepoForm() {
 }
 
 // ---------------------------------------------------------------- terminal
+// The terminal opens on the session of the task the user came from; the picker (behind
+// "Switch session") lists the sessions of tasks that are not archived, plus the open one.
 async function loadSessions(selectId) {
-  let sessions = [];
+  let sessions = [], tasks = {};
   try {
     const [s, t] = await Promise.all([api('/api/v1/sessions'), api('/api/v1/tasks?archived=1')]);
-    const titles = Object.fromEntries((t.tasks || []).map((x) => [x.id, x.title]));
-    sessions = (s.sessions || []).map((x) => ({ ...x, title: titles[x.task_id] || short(x.task_id) }));
+    tasks = Object.fromEntries((t.tasks || []).map((x) => [x.id, x]));
+    sessions = (s.sessions || []).map((x) => ({ ...x, task: tasks[x.task_id], title: (tasks[x.task_id] || {}).title || short(x.task_id) }));
   } catch (e) { $('#term').textContent = e.message; setTermStatus('Host unreachable', 'err'); return; }
-  const pick = $('#sessionPick');
-  pick.innerHTML = sessions.length ? sessions.map((x) => `<option value="${esc(x.id)}">${esc(x.title)} · ${esc(x.state)} · ${esc(x.tmux_session)}</option>`).join('') : '<option value="">No sessions yet</option>';
   const want = selectId || S.session;
-  if (want && sessions.some((x) => x.id === want)) pick.value = want;
+  const shown = sessions.filter((x) => !(x.task && x.task.archived) || x.id === want);
+  const pick = $('#sessionPick');
+  pick.innerHTML = shown.length ? shown.map((x) => `<option value="${esc(x.id)}">${esc(x.title)} · ${esc(x.state)}</option>`).join('') : '<option value="">No sessions yet</option>';
+  if (want && shown.some((x) => x.id === want)) pick.value = want;
   S.session = pick.value || null;
+  $('#switchBtn').classList.toggle('hidden', shown.length < 2);
+  pick.classList.add('hidden');
+  const cur = shown.find((x) => x.id === S.session);
+  paintTermHead(cur);
   $('#sshInfo').classList.add('hidden');
   if (S.session) startTerm(); else { $('#term').textContent = 'Start a task to get a terminal session.'; setTermStatus('No session', ''); }
 }
+// Which task this terminal belongs to: its title, repository and status pill.
+function paintTermHead(cur) {
+  const t = cur && cur.task;
+  $('#termName').textContent = cur ? cur.title : 'Terminal';
+  $('#termRepo').textContent = t ? `· ${repoName(t) || ''}` : '';
+  $('#termTask').innerHTML = t ? statusPill(t.status) : '';
+}
 function setTermStatus(text, cls) { const p = $('#termStatus'); p.textContent = text; p.className = `pill ${cls || ''}`; }
-function stopTerm() { clearInterval(S.termTimer); S.termTimer = null; }
+function stopTerm() {
+  clearInterval(S.termTimer); S.termTimer = null;
+  clearTimeout(S.termRetry); S.termRetry = null;
+  if (S.termWS) { S.termWS.onclose = null; S.termWS.close(); S.termWS = null; }
+  S.termGot = false;
+}
 // Opening a session fits it to this screen, so a phone does not get a 120-column
 // pane cut off on the right. The host refuses while a laptop/SSH client is attached.
-function startTerm() { stopTerm(); fitTerm(true); refreshTerm(true); S.termTimer = setInterval(() => refreshTerm(false), 1000); }
+// The screen then arrives over a WebSocket, only when it changes; if that cannot be
+// opened the tab polls once a second as before.
+function startTerm() { stopTerm(); S.termLines = []; S.termBackoff = 1000; fitTerm(true); openTermStream(true); }
+function startTermPolling() {
+  stopTerm();
+  refreshTerm(true);
+  S.termTimer = setInterval(() => refreshTerm(false), 1000);
+}
+// The text, scroll position and status line of the terminal view. first scrolls to the end.
+function paintTerm(text, live, alive, first) {
+  const term = $('#term');
+  const atBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 30;
+  const html = ansiToHtml(text);
+  if (term._last !== html) { term.innerHTML = html; term._last = html; }
+  if (first || (S.follow && atBottom)) term.scrollTop = term.scrollHeight;
+  if (live && alive) setTermStatus('● Live', 'live');
+  else if (live) setTermStatus('Agent exited · last output', 'ended');
+  else setTermStatus('Session ended · showing saved output', 'ended');
+}
+function openTermStream(first) {
+  const sid = S.session, p = activeProfile();
+  const tok = localStorage.getItem(tokenKey(p));
+  if (!sid || !tok) { startTermPolling(); return; }
+  let ws;
+  try { ws = new WebSocket(wsURL(p, `/api/v1/sessions/${sid}/stream`)); } catch { startTermPolling(); return; }
+  S.termWS = ws; S.termGot = false;
+  let firstScreen = first;
+  ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: tok, lines: 1000, ansi: true }));
+  ws.onmessage = (m) => {
+    if (S.termWS !== ws || S.tab !== 'terminal') return;
+    let msg; try { msg = JSON.parse(m.data); } catch { return; }
+    if (msg.type === 'screen') {
+      S.termGot = true; S.termBackoff = 1000;
+      // Keep the lines before `from`, replace the rest: only the changed tail is sent.
+      S.termLines = S.termLines.slice(0, msg.from).concat(msg.lines);
+      paintTerm(S.termLines.join('\n'), msg.live, msg.alive, firstScreen);
+      firstScreen = false;
+      if (!msg.live) { ws.onclose = null; ws.close(); S.termWS = null; } // ended: nothing more will come
+    } else if (msg.type === 'error') {
+      ws.onclose = null; ws.close(); S.termWS = null;
+      if (S.termGot) setTermStatus(msg.error, 'err'); else startTermPolling();
+    }
+  };
+  ws.onclose = () => {
+    if (S.termWS !== ws) return;
+    S.termWS = null;
+    if (!S.termGot) { startTermPolling(); return; } // never worked here (proxy, old host): poll
+    setTermStatus('Disconnected · retrying', 'err');
+    S.termRetry = setTimeout(() => { if (S.tab === 'terminal' && S.session === sid) openTermStream(false); }, S.termBackoff);
+    S.termBackoff = Math.min(S.termBackoff * 2, 10000);
+  };
+}
+// Right after typing or a resize the next screen is wanted at once; a stream pushes it,
+// polling has to ask.
+const pokeTerm = (ms) => { if (S.termTimer) setTimeout(() => refreshTerm(false), ms); };
 async function refreshTerm(first) {
   if (!S.session || S.tab !== 'terminal') return;
-  const term = $('#term');
   try {
     const d = await api(`/api/v1/sessions/${S.session}/output?ansi=1&lines=1000`);
-    const atBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 30;
-    const html = ansiToHtml(d.output.replace(/\n+$/, ''));
-    if (term._last !== html) { term.innerHTML = html; term._last = html; }
-    if (first || (S.follow && atBottom)) term.scrollTop = term.scrollHeight;
-    if (d.live) {
-      const st = await api(`/api/v1/sessions/${S.session}`).catch(() => null);
-      if (st && st.alive) setTermStatus('● Live (session persists when you leave)', 'live');
-      else setTermStatus('Agent exited · last output', 'ended');
-    } else setTermStatus('Session ended · showing saved output', 'ended');
+    let alive = false;
+    if (d.live) { const st = await api(`/api/v1/sessions/${S.session}`).catch(() => null); alive = !!(st && st.alive); }
+    paintTerm(d.output.replace(/\n+$/, ''), d.live, alive, first);
   } catch (e) {
     setTermStatus(e.kind === 'network' || e.kind === 'timeout' ? 'Disconnected · retrying' : e.message, 'err');
   }
 }
 async function sendTerm(text, keys) {
   if (!S.session) return;
-  try { await api(`/api/v1/sessions/${S.session}/input`, { method: 'POST', body: { text, keys } }); setTimeout(() => refreshTerm(false), 150); }
+  try { await api(`/api/v1/sessions/${S.session}/input`, { method: 'POST', body: { text, keys } }); pokeTerm(150); }
   catch (e) { toast(e.message, 'error'); }
 }
 // quiet: automatic fit on open; stays silent when the host declines (another device
@@ -766,7 +833,7 @@ async function fitTerm(quiet = false) {
   try {
     await api(`/api/v1/sessions/${S.session}/resize`, { method: 'POST', body: { cols, rows } });
     if (!quiet) toast(`Resized to ${cols}×${rows}`);
-    setTimeout(() => refreshTerm(false), 300);
+    pokeTerm(300);
   } catch (e) {
     if (!quiet) toast(e.message, e.status === 409 ? 'info' : 'error');
   }
@@ -1420,7 +1487,15 @@ document.addEventListener('click', async (e) => {
   const inf = e.target.closest('#inboxFilter button');
   if (inf) { S.inboxFilter = inf.dataset.f; $$('#inboxFilter button').forEach((b) => b.classList.toggle('on', b === inf)); loadInbox(); return; }
   const taskCard = e.target.closest('[data-task].task'); if (taskCard && !e.target.closest('button')) { openTask(taskCard.dataset.task); return; }
-  const key = e.target.closest('#keys button');
+  const keysMore = e.target.closest('#moreKeysBtn');
+  if (keysMore) {
+    const open = $('#moreKeys').classList.toggle('hidden') === false;
+    keysMore.textContent = open ? 'Less ▴' : 'More ▾'; keysMore.setAttribute('aria-expanded', String(open));
+    $('#view-terminal').classList.toggle('more-open', open);
+    return;
+  }
+  if (e.target.closest('#switchBtn')) { $('#sessionPick').classList.toggle('hidden'); return; }
+  const key = e.target.closest('#keys button[data-k]');
   if (key) {
     if (key.dataset.k === 'CTRL') { S.ctrl = !S.ctrl; key.classList.toggle('on', S.ctrl); $('#termInput').focus(); return; }
     sendTerm('', [key.dataset.k]); return;
@@ -1552,7 +1627,7 @@ $('#termInput').addEventListener('input', (e) => {
   if (S.ctrl && e.target.value.length) { sendTerm('', [`C-${e.target.value[0].toLowerCase()}`]); e.target.value = ''; S.ctrl = false; $('#ctrlKey').classList.remove('on'); }
 });
 $('#term').addEventListener('scroll', () => { const t = $('#term'); S.follow = t.scrollHeight - t.scrollTop - t.clientHeight < 30; });
-$('#sessionPick').addEventListener('change', (e) => { S.session = e.target.value; $('#sshInfo').classList.add('hidden'); startTerm(); });
+$('#sessionPick').addEventListener('change', (e) => { S.session = e.target.value; $('#sshInfo').classList.add('hidden'); $('#sessionPick').classList.add('hidden'); loadSessions(S.session); });
 $('#copyBtn').addEventListener('click', () => {
   const sel = String(window.getSelection()); const text = sel || $('#term').textContent;
   navigator.clipboard.writeText(text).then(() => toast(sel ? 'Selection copied' : 'Terminal text copied')).catch(() => toast('Clipboard unavailable (needs HTTPS or localhost)', 'warning'));
