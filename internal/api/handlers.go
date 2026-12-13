@@ -158,7 +158,12 @@ func (s *Server) listTasks(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	resp := gin.H{"tasks": mapAll(ts, toTaskDTO)}
+	repos := s.repositories(c.Request.Context())
+	out := make([]TaskDTO, len(ts))
+	for i, t := range ts {
+		out[i] = toTaskDTONamed(t, repos)
+	}
+	resp := gin.H{"tasks": out}
 	// The agent's last reply per task lets the Work cards show it without another request.
 	// A failure here must not fail the list: the cards then show no reply.
 	if s.d.Inbox != nil {
@@ -204,7 +209,7 @@ func (s *Server) getTask(c *gin.Context) {
 	approvals, _ := s.d.Approvals.List(c.Request.Context(), "", t.ID, 50)
 	use, _ := s.d.Usage.ForTask(c.Request.Context(), t.ID)
 	events, _ := s.d.Bus.List(c.Request.Context(), event.Query{TaskID: t.ID, Limit: 200, Latest: true})
-	resp := gin.H{"task": toTaskDTO(t), "notifications": mapAll(notes, toNotificationDTO), "approvals": mapAll(approvals, toApprovalDTO),
+	resp := gin.H{"task": toTaskDTONamed(t, s.repositories(c.Request.Context())), "notifications": mapAll(notes, toNotificationDTO), "approvals": mapAll(approvals, toApprovalDTO),
 		"usage": mapAll(use, toAgentUsageDTO), "events": mapAll(events, toEventDTO)}
 	if t.SessionID != "" {
 		if live, err := s.d.Tasks.LiveSession(c.Request.Context(), t.SessionID); err == nil {
@@ -339,7 +344,46 @@ func (s *Server) listSessions(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"sessions": mapAll(ss, toAgentSessionDTO)})
+	if c.Query("with_task") != "1" {
+		c.JSON(http.StatusOK, gin.H{"sessions": mapAll(ss, toAgentSessionDTO)})
+		return
+	}
+	// The Terminal tab names each session by its task, so it needs no task list.
+	var ids []string
+	seen := map[string]bool{}
+	for _, x := range ss {
+		if !seen[x.TaskID] {
+			seen[x.TaskID] = true
+			ids = append(ids, x.TaskID)
+		}
+	}
+	tasks, err := s.d.Tasks.ByIDs(c.Request.Context(), ids)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	repos := s.repositories(c.Request.Context())
+	out := make([]sessionWithTaskDTO, len(ss))
+	for i, x := range ss {
+		out[i] = sessionWithTaskDTO{agentSessionDTO: toAgentSessionDTO(x)}
+		if t, ok := tasks[x.TaskID]; ok {
+			out[i].Task = &sessionTaskRef{Title: t.Title, Status: t.Status, Archived: t.Archived, RepoName: domain.RepoName(t, repos)}
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"sessions": out})
+}
+
+// repositories lists the registered repositories for naming tasks. A failure only costs
+// the names (they fall back to folder names), so it is logged, not returned.
+func (s *Server) repositories(ctx context.Context) []domain.Repository {
+	if s.d.Workspace == nil {
+		return nil
+	}
+	repos, err := s.d.Workspace.ListRepositories(ctx)
+	if err != nil && s.d.Log != nil {
+		s.d.Log.Warn("repositories for task names", "err", err)
+	}
+	return repos
 }
 
 func (s *Server) getSession(c *gin.Context) {
@@ -490,7 +534,7 @@ func (s *Server) inboxState(ctx context.Context, ns []domain.Notification) ([]in
 	if err != nil {
 		return nil, err
 	}
-	return inboxItems(ns, approvals, tasks, latest), nil
+	return inboxItems(ns, approvals, tasks, latest, s.repositories(ctx)), nil
 }
 
 func (s *Server) readNotification(c *gin.Context) {

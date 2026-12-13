@@ -29,6 +29,7 @@
         "title": "Fix the login test",
         "updated_at": "2026-01-02T03:16:05Z",
         "working_dir": "/golden/worktrees/task-wait",
+        "worktree_live": true,
         "worktree_path": "/golden/worktrees/task-wait",
         "worktree_removed_at": null
       }

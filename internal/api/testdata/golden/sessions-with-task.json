@@ -1,0 +1,58 @@
+{
+  "body": {
+    "sessions": [
+      {
+        "created_at": "2026-01-02T03:08:05Z",
+        "ended_at": "2026-01-02T03:13:05Z",
+        "id": "sess-done",
+        "log_path": "/golden/logs/sess-done.log",
+        "provider": "codex",
+        "provider_session_id": "",
+        "state": "ended",
+        "task": {
+          "archived": false,
+          "repo_name": "app",
+          "status": "COMPLETED",
+          "title": "Bump deps"
+        },
+        "task_id": "task-done",
+        "tmux_session": "golden-task-done",
+        "updated_at": "2026-01-02T03:13:05Z",
+        "working_dir": "/golden/gone/task-done"
+      },
+      {
+        "created_at": "2026-01-02T03:06:05Z",
+        "ended_at": null,
+        "id": "sess-wait",
+        "log_path": "/golden/logs/sess-wait.log",
+        "provider": "claude",
+        "provider_session_id": "prov-wait",
+        "state": "active",
+        "task": {
+          "archived": false,
+          "repo_name": "app",
+          "status": "WAITING_FOR_INPUT",
+          "title": "Fix the login test"
+        },
+        "task_id": "task-wait",
+        "tmux_session": "golden-task-wait",
+        "updated_at": "2026-01-02T03:16:05Z",
+        "working_dir": "/golden/worktrees/task-wait"
+      },
+      {
+        "created_at": "2026-01-02T02:59:05Z",
+        "ended_at": null,
+        "id": "sess-orphan",
+        "log_path": "",
+        "provider": "claude",
+        "provider_session_id": "",
+        "state": "ended",
+        "task_id": "task-gone",
+        "tmux_session": "golden-task-gone",
+        "updated_at": "2026-01-02T02:59:05Z",
+        "working_dir": ""
+      }
+    ]
+  },
+  "status": 200
+}

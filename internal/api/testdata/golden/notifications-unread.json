@@ -17,6 +17,7 @@
         "source": "codex",
         "task": {
           "mode": "interactive",
+          "repo_name": "app",
           "repo_path": "/golden/repos/app",
           "repository_id": "repo-1",
           "status": "COMPLETED",

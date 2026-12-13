@@ -22,6 +22,15 @@ account can do anything you can. Treat tokens like SSH keys.
   `server.allowed_origins` (any port). Anything else gets `421`, so a web page that points its
   own DNS name at 127.0.0.1 cannot use the browser to reach hostd. Reaching a TLS listener by a
   host name needs that name in `notifications.app_url` or `server.allowed_origins`.
+- Compression (BREACH-style size oracles): HTTP responses are gzip-compressed, and both
+  WebSockets negotiate permessage-deflate. An attack needs all of: a network observer of the
+  encrypted traffic (on the tailnet or the TLS segment), text the attacker can inject into the
+  same response (e.g. through a prompt injection into an agent's reply), a secret in that response
+  that redaction missed, and many repeated requests. HTTP gzip is therefore skipped for the two
+  responses that mix agent-controlled text with unredacted data: terminal output
+  (`/sessions/{id}/output`) and the task diff. The Inbox (`/notifications`) is compressed by
+  decision (2026-12-13): its agent text is redacted and it is most of the phone's mobile data.
+  The terminal WebSocket stays deflated (unredacted, as before).
 
 ## Authentication
 - Single user, bearer tokens: 256-bit random, shown once, stored only as SHA-256.

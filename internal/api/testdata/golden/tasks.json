@@ -21,6 +21,7 @@
         "progress": 0.5,
         "provider": "claude",
         "provider_session_id": "prov-wait",
+        "repo_name": "app",
         "repo_path": "/golden/repos/app",
         "repository_id": "repo-1",
         "session_id": "sess-wait",
@@ -30,6 +31,7 @@
         "title": "Fix the login test",
         "updated_at": "2026-01-02T03:16:05Z",
         "working_dir": "/golden/worktrees/task-wait",
+        "worktree_live": true,
         "worktree_path": "/golden/worktrees/task-wait",
         "worktree_removed_at": null
       },
@@ -50,6 +52,7 @@
         "progress": null,
         "provider": "codex",
         "provider_session_id": "",
+        "repo_name": "app",
         "repo_path": "/golden/repos/app",
         "repository_id": "repo-1",
         "session_id": "sess-done",
@@ -59,6 +62,7 @@
         "title": "Bump deps",
         "updated_at": "2026-01-02T03:13:05Z",
         "working_dir": "/golden/gone/task-done",
+        "worktree_live": false,
         "worktree_path": "",
         "worktree_removed_at": null
       }

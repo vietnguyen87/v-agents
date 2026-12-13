@@ -237,6 +237,13 @@ func TestGoldenResponses(t *testing.T) {
 		{name: "task-not-found", method: get, path: "/api/v1/tasks/nope"},
 		{name: "task-checks", method: get, path: "/api/v1/tasks/task-done/checks"},
 		{name: "sessions", method: get, path: "/api/v1/sessions"},
+		{name: "sessions-with-task", method: get, path: "/api/v1/sessions?with_task=1",
+			setup: func(t *testing.T, s goldenServer) string {
+				// A session whose task is gone carries no task.
+				seed(t, s.db, domain.AgentSession{ID: "sess-orphan", TaskID: "task-gone", Provider: "claude",
+					TmuxSession: "golden-task-gone", State: domain.SessionEnded, CreatedAt: goldenAt(-5), UpdatedAt: goldenAt(-5)})
+				return ""
+			}},
 		{name: "session-detail", method: get, path: "/api/v1/sessions/sess-wait"},
 		{name: "events", method: get, path: "/api/v1/events"},
 		{name: "notifications", method: get, path: "/api/v1/notifications"},
