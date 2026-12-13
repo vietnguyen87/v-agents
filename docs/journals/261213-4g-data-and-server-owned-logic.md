@@ -3,7 +3,7 @@
 **Date**: 2026-12-13 16:55
 **Severity**: Medium
 **Component**: `internal/api` (gzip, ETag, `/inbox`, `/sessions?with_task=1`, task `actions`), `internal/notification/view.go`, `internal/task` (`Reply`, `Actions`), `internal/security/redact.go`, `apps/mobile/web/app.js`
-**Status**: Code done on three stacked branches (`perf/gzip-etag-sessions` 3c3e520, `feat/inbox-view` da1c809, `feat/task-sheet-actions`). Not merged, not deployed. Plan: `plans/261213-1349-4g-data-and-server-owned-logic/`
+**Status**: Code done on three stacked branches (`perf/gzip-etag-sessions` 3c3e520, `feat/inbox-view` da1c809, `feat/task-sheet-actions`). Deployed locally from the last branch on 2026-12-13 (launchd); PRs opened, not merged. Plan: `plans/261213-1349-4g-data-and-server-owned-logic/`
 
 ## What Happened
 
@@ -46,5 +46,5 @@ The version bug came from trusting a plan line about an existing field without r
 
 ## Next Steps
 
-- User: iPhone 4G before (current live) / after (combined deploy) check, and a live `curl` through `tailscale serve` for `content-encoding: gzip` and `304`.
+- No iPhone 4G before/after measurement: the user dropped it after the deploy, so the numbers above come from the clone and Playwright. The Tailscale address was not curled.
 - Follow-ups: merge `domain.Action` and `notification.Action`; decide whether `last_replies` and event `last_message` get masked on the way out.
