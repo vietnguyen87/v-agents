@@ -71,8 +71,10 @@ func (lc *Lifecycle) Diff(ctx context.Context, id string) (TaskDiff, error) {
 }
 
 // DiffFile returns the patch of one changed file; a path that did not change is refused,
-// so this never reads files the diff would not list.
-func (lc *Lifecycle) DiffFile(ctx context.Context, id, path string) (FileDiff, error) {
+// so this never reads files the diff would not list. Each file read is audited as
+// task.diff_view (the file list is not: it loads on every sheet open), so how often diffs
+// are read on the phone can be counted.
+func (lc *Lifecycle) DiffFile(ctx context.Context, id, path, actor string) (FileDiff, error) {
 	t, err := lc.Get(ctx, id)
 	if err != nil {
 		return FileDiff{}, err
@@ -86,7 +88,11 @@ func (lc *Lifecycle) DiffFile(ctx context.Context, id, path string) (FileDiff, e
 		return FileDiff{}, err
 	}
 	patch, binary, truncated, err := lc.d.Workspace.FilePatch(tg.dir, tg.base, f)
-	return FileDiff{Path: f.Path, Patch: patch, Binary: binary, Truncated: truncated}, err
+	if err != nil {
+		return FileDiff{}, err
+	}
+	lc.d.Audit.Record(ctx, actor, "task.diff_view", t.ID, "path="+f.Path)
+	return FileDiff{Path: f.Path, Patch: patch, Binary: binary, Truncated: truncated}, nil
 }
 
 type target struct{ dir, base, source, note string }

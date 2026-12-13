@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -82,5 +83,35 @@ func TestDiffTargetErrors(t *testing.T) {
 		if _, err := diffTarget(realGit(), c.task); !errors.Is(err, c.want) {
 			t.Errorf("%s: err = %v, want %v", name, err, c.want)
 		}
+	}
+}
+
+// Reading one file's diff is audited with its path; listing the changed files is not, and
+// neither is a refused path.
+func TestDiffFileAuditsTheFileViewOnly(t *testing.T) {
+	dir, base := repoWithCommit(t)
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a\nb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := newTestManager(t, func(d *Deps, _ *Options) { d.Workspace = realGit() })
+	worldOf(m).putTask(domain.Task{ID: "diff0001-view", Title: "T", Provider: "mock", WorkingDir: dir, BaseCommit: base})
+	ctx := context.Background()
+
+	if _, err := m.Diff(ctx, "diff0001-view"); err != nil {
+		t.Fatal(err)
+	}
+	if a := worldOf(m).auditsOf("task.diff_view"); len(a) != 0 {
+		t.Fatalf("file list audited: %+v", a)
+	}
+	if _, err := m.DiffFile(ctx, "diff0001-view", "untouched.txt", "phone"); err == nil {
+		t.Fatal("a path outside the changes was served")
+	}
+	f, err := m.DiffFile(ctx, "diff0001-view", "a.txt", "phone")
+	if err != nil || !strings.Contains(f.Patch, "+b") {
+		t.Fatalf("got %+v, %v", f, err)
+	}
+	a := worldOf(m).auditsOf("task.diff_view")
+	if len(a) != 1 || a[0] != (auditEntry{"phone", "task.diff_view", "diff0001-view", "path=a.txt"}) {
+		t.Fatalf("audits = %+v", a)
 	}
 }

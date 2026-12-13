@@ -91,6 +91,7 @@ a trace and screenshot are kept only for a failed spec. About 6 s once `hostd` i
 | `approve` | the Inbox item shows the whole command; Approve → COMPLETED; the item then reads Approved with a grey bar and leaves the Approvals filter; opening the task marks all its items read |
 | `question` | an agent question shows option buttons (single-select replaces, multi-select keeps both); Send stays off until both are answered; the agent receives the answers → COMPLETED |
 | `reply` | a waiting task's Inbox item shows the agent's last reply; a quick-reply chip is sent and the agent's next reply appears |
+| `changes` | a task's Changes (own repository, edited after start): lock files listed last and folded; a file's diff has no git header, line numbers as `git diff` gives them over two hunks, one hunk row each; an untracked file shows "New file" and "No newline at end of file"; "Next file" closes the current file and opens the next, unfolding the generated group; the redraw guard (`checksBusy`) sees an open diff |
 | `new-task` | the form (mock agent, own directory, worktree) makes one task on a double tap; the sheet shows the isolated worktree, Checks (pass, fail with exit code and output, unknown) and Changes |
 
 Each spec was checked once against the bug it guards (2026-12-09). The fixes `a2d2016`, `cfa5915`

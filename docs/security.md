@@ -196,7 +196,8 @@ account can do anything you can. Treat tokens like SSH keys.
   quick replies (sizes, not content), commands, approval decisions, and Web Push subscription
   changes and test sends (the push service's host name only, never the endpoint). Worktree
   copies, archive and removal outcomes, and restores are recorded without file names (counts,
-  outcomes, branch names). View with `GET /api/v1/audit`.
+  outcomes, branch names). Reading one file's task diff is recorded with its path
+  (`task.diff_view`, `path=<path>`). View with `GET /api/v1/audit`.
 - The agent's last reply is kept when a task starts waiting for input: redacted, at most
   4,000 characters, stored with the event and the Inbox entry. It is therefore in the
   database and in `hostd backup` copies. Redaction only removes known secret shapes, not

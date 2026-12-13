@@ -319,6 +319,20 @@ are dropped from the stored text. A command not on this list is not recorded at 
 - Limits: 3 s in all (the hook client waits 5 s); more than 2,000 changed paths gives no fingerprint; a file
   over 1 MB counts by size and mtime.
 
+## Task changes
+
+- `GET /api/v1/tasks/{id}/diff` lists the changed files (one request on every sheet open); `?path=` returns one
+  file's unified patch, redacted and cut at 256 KB. The server sends git's patch as it is.
+- The app draws it (`patchToHtml` in `app.js`): git's file header becomes short notes (new or deleted file,
+  "renamed from", mode change), each hunk starts with `⋯ line N · <function context>`, added and context
+  lines show their new line number, removed lines their old one. Every line goes through `esc()`. The diff
+  scrolls with the sheet, long lines wrap, and the open file's row stays on top while its diff scrolls.
+- Lock and generated files are recognised by path only (`isGenerated`: `go.sum`, `*.lock`,
+  `package-lock.json`, `pnpm-lock.yaml`, `*.min.js`, `*.min.css`, `*.map`, `*.pb.go`, `*_gen.go`, `*.gen.*`)
+  and listed last, folded under one row. Each open diff but the last file's ends with "Next file".
+- Each file diff read is audited as `task.diff_view` (target the task, detail `path=<path>`); refused paths
+  and the file list are not, since the list loads on every sheet open.
+
 ## Restart recovery
 
 On start: pending approvals are expired (their hooks are gone), then every active task is
@@ -431,7 +445,9 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
   tokens only.
 - Task diffs: tasks without a worktree work in the repository itself, so their diff includes
   changes made outside the task. A single line longer than 256 KB is dropped when a patch is
-  cut. Files inside a nested git repository are not listed.
+  cut. Files inside a nested git repository are not listed. Redaction turns a multi-line private
+  key block into one `[REDACTED]` line, so the app's line numbers after it are lower than git's
+  (and a block spanning two hunks hides the hunk row between them).
 - Worktrees share ports, databases and credentials with the main checkout. Copied local files are
   copies, not isolation.
 - A `worktree add` killed by its 2-minute timeout can leave an `agent/<id>` branch the database

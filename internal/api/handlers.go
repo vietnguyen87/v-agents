@@ -225,7 +225,7 @@ func (s *Server) getTask(c *gin.Context) {
 // taskDiff lists what a task changed; with ?path= it returns that file's patch.
 func (s *Server) taskDiff(c *gin.Context) {
 	if path := c.Query("path"); path != "" {
-		d, err := s.d.Tasks.DiffFile(c.Request.Context(), c.Param("id"), path)
+		d, err := s.d.Tasks.DiffFile(writeCtx(c), c.Param("id"), path, actor(c)) // audited: a write
 		if err != nil {
 			fail(c, err)
 			return

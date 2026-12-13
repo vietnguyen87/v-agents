@@ -1,6 +1,6 @@
 # Project roadmap
 
-Last updated: 2026-12-06. Status of what exists and a prioritised backlog to pick up later.
+Last updated: 2026-12-13. Status of what exists and a prioritised backlog to pick up later.
 Acceptance status against the spec lives in [product-requirements.md](product-requirements.md);
 this file is the working backlog.
 
@@ -17,6 +17,7 @@ this file is the working backlog.
 | Terminal tab streams the screen over a WebSocket (only changed lines, every 250 ms) instead of polling once a second; polling stays as the fallback ([plan](../plans/261213-1115-terminal-live-stream/plan.md)) | browser suite and unit tests; not yet checked on the iPhone |
 | Phone UX: "needs you" summary band, agent's last reply on Work cards, task sheet that puts approvals and the reply first (technical data under "Technical details"), Inbox lines in words, a task's earlier replies folded under its newest one (2026-12-13), title made from the instructions, back swipe from the left edge | checked on the iPhone with real Claude and Codex tasks 2026-12-06 ([plan](../plans/261206-1400-phone-ux-simplification/plan.md)); reply folding checked in the browser suite only |
 | Mobile data and server-owned rules: gzip for JSON and web files, content-hash ETag (304 on reload), app reloads itself on a new hostd build; hostd serves the Inbox ready to show (`GET /inbox`: filters, folding, card buttons), task sheet buttons and `can_reply`, repo names, Terminal header in one request; a reply moves the task to RUNNING so a second reply is refused; wider secret masking ([plan](../plans/261213-1349-4g-data-and-server-owned-logic/plan.md)) | browser suite and unit tests (alert round 8 requests, ~53 KB from a cold start); measured on a clone of the live database 2026-12-13 (Inbox 193.6 → 19.1 KB, Terminal open 72.3 → 6.0 KB, alert round ≈ 41 KB with cached web files); deployed 2026-12-13 (local check of gzip, ETag, 304); no iPhone 4G before/after measurement taken |
+| Readable task diff: line numbers, no git header, no inner scroll box, lock and generated files folded, "Next file"; each file diff read is audited as `task.diff_view` ([plan](../plans/261213-2057-readable-diff-and-view-log/plan.md)) | browser suite (`changes`) and unit tests; not yet checked on the iPhone |
 | Web Push alerts to the phone while the app is closed (#T) | working; checked on the iPhone and desktop Chrome 2026-12-05 |
 | Alerts to a chat webhook ("Waiting for your input", "Needs your approval"), fallback when push reaches no phone | verified with a real Teams flow |
 | Connection profiles: LAN, FortiClient VPN, Tailscale, SSH tunnel | Tailscale (`tailscale serve`) verified from an iPhone on Wi-Fi and 4G; SSH tunnel is the fallback; LAN and FortiClient not tested from a phone |
@@ -362,6 +363,12 @@ of the agent's latest response); D, E and I are built and tested together.
  prompt (`path:line — note`) through `SendInput` to the task's session. Orca has this on
  desktop only; its phone app can only add pull-request review comments, so this is where
  the app does more than Orca from the phone.
+  - **Revisit when** (agreed 2026-12-13): over 14 days, at least 5 file diff views per week
+  **and** at least 2 replies to agents that name a file or line. Diff views are counted in
+  `audit_logs` (`select count(*) from audit_logs where action='task.diff_view' and created_at > datetime('now','-14 days');`);
+  replies are counted in the agent transcripts, since audit keeps no reply text. On
+  2026-12-13, 0 of 24 follow-up messages in hostd task transcripts named a file or line.
+  The line numbers of the readable diff are the starting point when it is built.
 
 ### Stage 5 — stalled tasks and plan limits
 
