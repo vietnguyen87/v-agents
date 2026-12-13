@@ -568,6 +568,8 @@ type fakeRunner struct {
 	panes    map[string]*fakePane
 	killed   []string
 	startErr error
+	// sendGate, when set, holds every SendText until it is closed (a slow terminal).
+	sendGate chan struct{}
 }
 
 func newFakeRunner() *fakeRunner { return &fakeRunner{panes: map[string]*fakePane{}} }
@@ -605,6 +607,9 @@ func (r *fakeRunner) Capture(name string, _ int, _ bool) (string, error) {
 }
 
 func (r *fakeRunner) SendText(name, text string) error {
+	if r.sendGate != nil {
+		<-r.sendGate
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if p, ok := r.panes[name]; ok && text != "" {

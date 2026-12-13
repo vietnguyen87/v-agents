@@ -511,6 +511,45 @@ func (s *Server) listNotifications(c *gin.Context) {
 // inboxState loads the current state of the listed items' approvals and tasks (one batch
 // query each) and attaches it.
 func (s *Server) inboxState(ctx context.Context, ns []domain.Notification) ([]inboxItem, error) {
+	approvals, tasks, latest, err := s.inboxLoad(ctx, ns)
+	if err != nil {
+		return nil, err
+	}
+	return inboxItems(ns, approvals, tasks, latest, s.repositories(ctx)), nil
+}
+
+// inbox serves the Inbox ready to show: filtered, folded per task, each card with its
+// buttons (notification.ViewItems). latest_seq is read before the list, so an event the
+// client sees with a higher seq is not in it yet: Inbox rows commit with their event.
+func (s *Server) inbox(c *gin.Context) {
+	ctx := c.Request.Context()
+	filter := c.DefaultQuery("filter", notification.FilterAll)
+	switch filter {
+	case notification.FilterAll, notification.FilterUnread, notification.FilterApprovals, notification.FilterProblems:
+	default:
+		fail(c, errors.New("filter must be all, unread, approvals or problems"))
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
+	seq := s.d.Bus.LatestSeq(ctx)
+	ns, err := s.d.Inbox.List(ctx, notification.Filter{UnreadOnly: filter == notification.FilterUnread, Limit: limit})
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	approvals, tasks, latest, err := s.inboxLoad(ctx, ns)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	states := notification.ItemStates(ns, approvals, tasks, latest)
+	items := notification.ViewItems(ns, states, tasks, s.repositories(ctx), filter, s.d.Config.Terminal.WebInputEnabled)
+	c.JSON(http.StatusOK, gin.H{"items": mapAll(items, toInboxCardDTO), "unread": s.d.Inbox.UnreadCount(ctx), "latest_seq": seq})
+}
+
+// inboxLoad batch-loads the listed items' approvals, tasks and newest prompt seqs.
+func (s *Server) inboxLoad(ctx context.Context, ns []domain.Notification) (map[string]domain.ApprovalRequest,
+	map[string]domain.Task, map[string]notification.Latest, error) {
 	var approvalIDs, taskIDs []string
 	seenTask := map[string]bool{}
 	for _, n := range ns {
@@ -524,17 +563,17 @@ func (s *Server) inboxState(ctx context.Context, ns []domain.Notification) ([]in
 	}
 	approvals, err := s.d.Approvals.ByIDs(ctx, approvalIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	tasks, err := s.d.Tasks.ByIDs(ctx, taskIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	latest, err := s.d.Inbox.LatestSeqs(ctx, taskIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	return inboxItems(ns, approvals, tasks, latest, s.repositories(ctx)), nil
+	return approvals, tasks, latest, nil
 }
 
 func (s *Server) readNotification(c *gin.Context) {
@@ -543,11 +582,15 @@ func (s *Server) readNotification(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, toNotificationDTO(n))
+	c.JSON(http.StatusOK, struct {
+		NotificationDTO
+		Unread int64 `json:"unread"`
+	}{toNotificationDTO(n), s.d.Inbox.UnreadCount(c.Request.Context())})
 }
 
 func (s *Server) readAll(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"marked": s.d.Inbox.MarkAllRead(writeCtx(c), c.Query("task_id"))})
+	marked := s.d.Inbox.MarkAllRead(writeCtx(c), c.Query("task_id"))
+	c.JSON(http.StatusOK, gin.H{"marked": marked, "unread": s.d.Inbox.UnreadCount(c.Request.Context())})
 }
 
 func (s *Server) listApprovals(c *gin.Context) {

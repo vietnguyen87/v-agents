@@ -180,6 +180,17 @@ account can do anything you can. Treat tokens like SSH keys.
 ## Logging and audit
 - Logs pass through a redacting handler (tokens, bearer headers, API keys, private keys,
   sensitive attribute names). Command history and audit details are redacted too.
+- `security.Redact` masks known secret shapes: hostd client and hook tokens, `sk-…`, `Bearer …`,
+  GitHub (`gh?_…`) and GitLab (`glpat-…`) tokens, PEM private keys, AWS access key ids
+  (`AKIA…`/`ASIA…`), Slack tokens (`xox?-…`), JWTs, the value of an assignment whose key names a
+  secret (`DB_PASSWORD=…`, `api_key: "…"`; the key stays readable) and URL credentials
+  (`postgres://user:pass@` → `://[REDACTED]@`). It is best effort: other shapes are kept
+  (e.g. `SECRET_KEY=…`, JSON `"password":"…"`, `redis://:pass@`). The same masking runs on diff
+  patches, check output and logs, so a code line such as `token = getToken()` shows its value as
+  `[REDACTED]` in the Changes view (accepted 2026-12-13).
+  Notification `message` and `detail` pass it again on every response, so items stored before a
+  shape was added are masked too. This also reduces the "secret in the body" condition of a
+  compression attack on the gzipped Inbox (see [Network exposure](#network-exposure)).
 - `audit_logs` records auth failures, token changes, task transitions, terminal input and
   quick replies (sizes, not content), commands, approval decisions, and Web Push subscription
   changes and test sends (the push service's host name only, never the endpoint). Worktree

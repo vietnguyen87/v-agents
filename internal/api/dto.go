@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"personal-ai-workspace/internal/domain"
+	"personal-ai-workspace/internal/security"
 	"personal-ai-workspace/internal/task"
 )
 
@@ -225,7 +226,9 @@ type NotificationDTO struct {
 func toNotificationDTO(n domain.Notification) NotificationDTO {
 	return NotificationDTO{
 		ID: n.ID, EventSeq: n.EventSeq, EventID: n.EventID, Type: n.Type, Source: n.Source, Severity: n.Severity,
-		TaskID: n.TaskID, SessionID: n.SessionID, ApprovalID: n.ApprovalID, Message: n.Message, Detail: n.Detail,
+		TaskID: n.TaskID, SessionID: n.SessionID, ApprovalID: n.ApprovalID,
+		// Masked again on the way out: items stored before a secret shape was known get it too.
+		Message: security.Redact(n.Message), Detail: security.Redact(n.Detail),
 		Actions: n.Actions, ReadAt: n.ReadAt, CreatedAt: n.CreatedAt,
 	}
 }

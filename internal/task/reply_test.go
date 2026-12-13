@@ -67,3 +67,76 @@ func TestReplyLengthBounds(t *testing.T) {
 		}
 	}
 }
+
+// Two replies at once (two phones, or a double tap) type exactly once: the first moves the
+// task to RUNNING before typing, so the second finds it no longer waiting.
+func TestConcurrentRepliesTypeOnce(t *testing.T) {
+	m, _, _ := newHookManager(t)
+	addHookTask(t, m, "c", domain.StatusWaitingForInput)
+	withSessions(t, m, "c")
+	gate := make(chan struct{})
+	runnerOf(m).sendGate = gate
+
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := m.Reply(context.Background(), "c", "go on", "tester"); results <- err }()
+	}
+	// The refused reply returns while the accepted one is still typing.
+	var errs []error
+	select {
+	case err := <-results:
+		errs = append(errs, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no reply returned while the terminal was busy")
+	}
+	close(gate)
+	errs = append(errs, <-results)
+	refused := 0
+	for _, err := range errs {
+		if errors.Is(err, ErrNotWaiting) {
+			refused++
+		} else if err != nil {
+			t.Fatalf("unexpected error %v", err)
+		}
+	}
+	p, _ := runnerOf(m).pane("reply-c")
+	if refused != 1 || !slices.Equal(p.input, []string{"text:go on", "key:Enter"}) {
+		t.Fatalf("refused %d, typed %q; want one refusal and one reply", refused, p.input)
+	}
+	if got := worldOf(m).task("c"); got.Status != domain.StatusRunning {
+		t.Fatalf("status %s, want RUNNING", got.Status)
+	}
+}
+
+// A reply that cannot be typed leaves the task waiting, so it can be answered again.
+func TestReplyNotDeliveredKeepsTaskWaiting(t *testing.T) {
+	m, _, _ := newHookManager(t)
+	addHookTask(t, m, "x", domain.StatusWaitingForInput) // no terminal session
+	if _, err := m.Reply(context.Background(), "x", "hello", "tester"); err == nil || errors.Is(err, ErrNotWaiting) {
+		t.Fatalf("err = %v, want a delivery error", err)
+	}
+	if got := worldOf(m).task("x"); got.Status != domain.StatusWaitingForInput {
+		t.Fatalf("status %s, want WAITING_FOR_INPUT", got.Status)
+	}
+}
+
+// After a reply the task can wait again without a new question (Esc in the terminal, a
+// hook that left): a reply is accepted then, there is no lockout.
+func TestReplyAcceptedWhenTaskWaitsAgain(t *testing.T) {
+	m, _, _ := newHookManager(t)
+	addHookTask(t, m, "e", domain.StatusWaitingForInput)
+	withSessions(t, m, "e")
+	if _, err := m.Reply(context.Background(), "e", "first", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if !m.setStatusIf(context.Background(), "e", domain.StatusWaitingForInput, "interrupted", domain.StatusRunning) {
+		t.Fatal("could not move the task back to waiting")
+	}
+	if _, err := m.Reply(context.Background(), "e", "second", "tester"); err != nil {
+		t.Fatalf("second reply after waiting again: %v", err)
+	}
+	p, _ := runnerOf(m).pane("reply-e")
+	if !slices.Equal(p.input, []string{"text:first", "key:Enter", "text:second", "key:Enter"}) {
+		t.Fatalf("typed %q", p.input)
+	}
+}

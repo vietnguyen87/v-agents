@@ -1,0 +1,59 @@
+{
+  "body": {
+    "notifications": [
+      {
+        "actions": "[{\"id\":\"open_terminal\",\"label\":\"Open terminal\"},{\"id\":\"open_task\",\"label\":\"Open task\"},{\"id\":\"complete\",\"label\":\"Mark done\"}]",
+        "approval_id": "",
+        "created_at": "2026-01-02T03:10:05Z",
+        "detail": "Which test should I fix first?",
+        "event_id": "ev-4",
+        "event_seq": 4,
+        "id": "note-4",
+        "message": "Waiting for input",
+        "open": true,
+        "read_at": null,
+        "session_id": "sess-wait",
+        "severity": "warning",
+        "source": "claude",
+        "task": {
+          "mode": "interactive",
+          "repo_name": "app",
+          "repo_path": "/golden/repos/app",
+          "repository_id": "repo-1",
+          "status": "WAITING_FOR_INPUT",
+          "working_dir": "/golden/worktrees/task-wait"
+        },
+        "task_id": "task-wait",
+        "type": "agent.waiting_for_input"
+      },
+      {
+        "actions": "[{\"id\":\"open_terminal\",\"label\":\"Open terminal\"},{\"id\":\"open_task\",\"label\":\"Open task\"},{\"id\":\"complete\",\"label\":\"Mark done\"}]",
+        "approval_id": "",
+        "created_at": "2026-01-02T03:08:05Z",
+        "detail": "Set DB_PASSWORD=[REDACTED] first?",
+        "event_id": "ev-old",
+        "event_seq": 2,
+        "id": "note-old",
+        "message": "Waiting for input",
+        "open": false,
+        "outcome": "replied",
+        "read_at": "2026-01-02T03:09:05Z",
+        "session_id": "sess-wait",
+        "severity": "warning",
+        "source": "claude",
+        "task": {
+          "mode": "interactive",
+          "repo_name": "app",
+          "repo_path": "/golden/repos/app",
+          "repository_id": "repo-1",
+          "status": "WAITING_FOR_INPUT",
+          "working_dir": "/golden/worktrees/task-wait"
+        },
+        "task_id": "task-wait",
+        "type": "agent.waiting_for_input"
+      }
+    ],
+    "unread": 3
+  },
+  "status": 200
+}
