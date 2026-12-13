@@ -215,6 +215,24 @@ client → {"type":"ack","seq":N}                                     optional; 
 Missed events (seq > since) are replayed first, then live events follow in order. Clients
 drop anything with seq ≤ their cursor (duplicates) and persist the highest seq.
 
+### Session stream
+`GET /api/v1/sessions/{id}/stream` (upgrade) pushes a session's terminal instead of polling
+`/output`. Same first-frame auth and origin check; permessage-deflate is negotiated.
+
+```text
+client → {"type":"auth","token":"pat_…","lines":1000,"ansi":true}   within 10 s; lines default 1000, max 10000
+server → {"type":"hello"}
+server → {"type":"screen","from":N,"lines":[…],"live":true,"alive":true}
+server → {"type":"heartbeat","time":"…"}                            every heartbeat interval (plus WS ping)
+server → {"type":"error","error":"…"}                               then the stream closes
+```
+
+hostd looks at the terminal every 250 ms and sends a `screen` frame on connect and whenever it
+changed. The terminal is a list of lines: keep your lines `[0, from)` and replace the rest with
+`lines` (empty when the screen only got shorter). `live: false` means the tmux session is gone;
+that frame carries its saved output and is the last one. `alive: false` means the agent process
+exited. Typing and resizing stay on `POST /sessions/{id}/input` and `/resize`.
+
 Event types: `task.created`, `task.status_changed`, `agent.started`, `agent.completed`,
 `agent.failed`, `agent.waiting_for_input`, `agent.permission_requested`,
 `approval.decided`, `session.disconnected`, `host.threshold_exceeded`, `tool.completed`,

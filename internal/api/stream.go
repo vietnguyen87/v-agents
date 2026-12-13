@@ -8,6 +8,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"personal-ai-workspace/internal/config"
+	"personal-ai-workspace/internal/domain"
 	"personal-ai-workspace/internal/event"
 )
 
@@ -25,6 +26,7 @@ type wsIn struct {
 	Token string `json:"token"`
 	Since int64  `json:"since"`
 	Seq   int64  `json:"seq"`
+	Lines int    `json:"lines"` // session stream: scrollback lines wanted
 }
 
 type wsOut struct {
@@ -36,10 +38,12 @@ type wsOut struct {
 	Error     string     `json:"error,omitempty"`
 }
 
-func (s *Server) stream(c *gin.Context) {
-	ctx := c.Request.Context() // stays live until the handler returns, hijacked or not
+// wsHandshake upgrades the request and authenticates with the first frame, as both
+// streams do. On failure it has already answered the client and closed the connection
+// (ok false). The read deadline is cleared on success.
+func (s *Server) wsHandshake(c *gin.Context) (conn *websocket.Conn, hello wsIn, client domain.ClientToken, ok bool) {
 	up := websocket.Upgrader{
-		ReadBufferSize: 4096, WriteBufferSize: 4096,
+		ReadBufferSize: 4096, WriteBufferSize: 4096, EnableCompression: true,
 		CheckOrigin: func(r *http.Request) bool {
 			o := r.Header.Get("Origin")
 			return o == "" || s.originAllowed(o, r.Host)
@@ -47,26 +51,37 @@ func (s *Server) stream(c *gin.Context) {
 	}
 	conn, err := up.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
-		return
+		return nil, hello, client, false
 	}
-	defer conn.Close()
 	conn.SetReadLimit(64 * 1024)
+	conn.EnableWriteCompression(true)
 
 	// Authenticate with the first frame.
 	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	var hello wsIn
 	if err := conn.ReadJSON(&hello); err != nil || hello.Type != "auth" {
 		conn.WriteJSON(wsOut{Type: "error", Error: "first message must be auth"})
-		return
+		conn.Close()
+		return nil, hello, client, false
 	}
-	client, err := s.d.Tokens.Verify(c.Request.Context(), hello.Token, remoteIP(c.Request))
+	client, err = s.d.Tokens.Verify(c.Request.Context(), hello.Token, remoteIP(c.Request))
 	if err != nil {
 		s.auditAuthFailure(c.Request, err)
 		conn.WriteJSON(wsOut{Type: "error", Error: "authentication failed"})
+		conn.Close()
+		return nil, hello, client, false
+	}
+	conn.SetReadDeadline(time.Time{})
+	return conn, hello, client, true
+}
+
+func (s *Server) stream(c *gin.Context) {
+	ctx := c.Request.Context() // stays live until the handler returns, hijacked or not
+	conn, hello, client, ok := s.wsHandshake(c)
+	if !ok {
 		return
 	}
+	defer conn.Close()
 	clientName := client.Name + "#" + client.ID[:8]
-	conn.SetReadDeadline(time.Time{})
 
 	// Subscribe before replaying so nothing published during replay is lost;
 	// duplicates are dropped by seq below.

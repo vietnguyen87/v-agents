@@ -64,6 +64,12 @@ type goldenServer struct {
 // the golden files must not.
 func newGoldenServer(t *testing.T) goldenServer {
 	t.Helper()
+	return newGoldenServerTmux(t, "#!/bin/sh\necho \"can't find session\" >&2\nexit 1\n")
+}
+
+// newGoldenServerTmux is newGoldenServer with a chosen tmux stand-in script.
+func newGoldenServerTmux(t *testing.T, tmuxScript string) goldenServer {
+	t.Helper()
 	dir := t.TempDir()
 	db, err := sqlite.Open(filepath.Join(dir, "w.db"))
 	if err != nil {
@@ -73,7 +79,7 @@ func newGoldenServer(t *testing.T) goldenServer {
 
 	// A tmux stand-in that knows no session: live session fields stay deterministic.
 	fakeTmux := filepath.Join(dir, "tmux")
-	if err := os.WriteFile(fakeTmux, []byte("#!/bin/sh\necho \"can't find session\" >&2\nexit 1\n"), 0o755); err != nil {
+	if err := os.WriteFile(fakeTmux, []byte(tmuxScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	tmux := &session.Tmux{Path: fakeTmux, Socket: "golden"}

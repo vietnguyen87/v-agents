@@ -84,6 +84,7 @@ func NewRouter(d Deps) http.Handler {
 	r.POST("/api/v1/hooks/:provider/:event", s.loopbackOnly, s.hook)
 	// The WebSocket authenticates in its first message (browsers cannot set headers).
 	r.GET("/api/v1/events/stream", s.stream)
+	r.GET("/api/v1/sessions/:id/stream", s.sessionStream)
 
 	v1 := r.Group("/api/v1", s.auth)
 	v1.GET("/auth/check", s.authCheck)
