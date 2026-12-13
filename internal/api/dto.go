@@ -57,9 +57,20 @@ func toTaskDTO(t domain.Task) TaskDTO {
 		Isolation: t.Isolation, Status: t.Status, StatusReason: t.StatusReason, Progress: t.Progress,
 		SessionID: t.SessionID, ProviderSessionID: t.ProviderSessionID, Archived: t.Archived, ExitCode: t.ExitCode,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt,
-		LastActivityAt: t.LastActivityAt, WorktreeLive: t.WorktreePath != "" && t.WorktreeRemovedAt == nil,
+		LastActivityAt: t.LastActivityAt, WorktreeLive: worktreeLive(t),
 	}
 }
+
+// worktreeLive: the task has a worktree hostd has not removed.
+func worktreeLive(t domain.Task) bool { return t.WorktreePath != "" && t.WorktreeRemovedAt == nil }
+
+// actionDTO is a button the phone shows (task sheet).
+type actionDTO struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+func toActionDTO(a domain.Action) actionDTO { return actionDTO{ID: a.ID, Label: a.Label} }
 
 // toTaskDTONamed is toTaskDTO with the task's repository name.
 func toTaskDTONamed(t domain.Task, repos []domain.Repository) TaskDTO {

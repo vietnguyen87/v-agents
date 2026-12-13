@@ -200,6 +200,26 @@ function renderTasks() {
   }).join('');
 }
 
+// Task sheet buttons by the id hostd sends: the click handler each uses and its style.
+// Resume and Restart both resume; Archive asks about a live worktree first. Unknown ids are
+// not drawn.
+const TASK_ACTIONS = {
+  start: { act: 'start', cls: 'primary' },
+  complete: { act: 'complete', cls: 'ok' },
+  cancel: { act: 'cancel', cls: 'danger' },
+  resume: { act: 'resume' },
+  restart: { act: 'resume' },
+  open_terminal: { act: 'openterm' },
+  archive: { act: 'archive' },
+  remove_worktree: { act: 'wtsheet' },
+};
+function taskActionHTML(a, t) {
+  const h = TASK_ACTIONS[a.id];
+  if (!h) return '';
+  const target = h.act === 'openterm' ? `data-session="${esc(t.session_id)}"` : `data-id="${esc(t.id)}"`;
+  const extra = (h.act === 'archive' && t.worktree_live ? ' data-wt="1"' : '') + (h.act === 'wtsheet' ? ' data-mode="remove"' : '');
+  return `<button class="${h.cls ? `btn ${h.cls}` : 'btn'}" data-act="${h.act}" ${target}${extra}>${esc(a.label)}</button>`;
+}
 // Timeline of the task sheet, newest first, with a date line where the day changes.
 // usage.updated repeats the Usage row and agent.waiting_for_input always comes with the
 // status change to WAITING_FOR_INPUT, so both are left out. Event messages name the task;
@@ -254,15 +274,14 @@ async function openTask(id) {
   const pending = (d.approvals || []).filter((a) => a.status === 'pending');
   if (gen !== sheetGen || req !== taskReq) return; // closed, another sheet opened, or a newer load started
   const usage = (d.usage || []).map((u) => `${u.input_tokens} in / ${u.output_tokens} out tokens${u.cost_usd != null ? ` · $${u.cost_usd.toFixed(4)}` : ''} <span class="meta">(${esc(u.source)})</span>`).join('<br>') || '<span class="meta">Not reported by the provider</span>';
-  const ended = ['COMPLETED', 'FAILED', 'CANCELLED'].includes(t.status);
-  const liveWt = t.worktree_path && !t.worktree_removed_at;
   // What the user acts on comes first: pending approvals (they block the agent), then the
   // agent's last reply (notifications are newest first) with a reply box while it waits,
   // then the actions. IDs, paths, sessions, usage and the timeline sit under "Technical
   // details", kept open across refreshes; the live output is one tap away in the terminal.
   const lastReply = (d.notifications || []).find((n) => n.type === 'agent.waiting_for_input' && n.detail);
-  // A reply moves the task to RUNNING on the host, so a second Send is refused there.
-  const canReply = t.status === 'WAITING_FOR_INPUT' && t.mode === 'interactive';
+  // hostd decides the buttons and whether a reply can be sent (a reply moves the task to
+  // RUNNING there, so a second Send is refused).
+  const canReply = !!d.can_reply;
   const techOpen = sheetShows(key) && !!$('#sheetContent details.tech[open]');
   openSheet(t.title, `
     ${statusPill(t.status)}
@@ -271,15 +290,7 @@ async function openTask(id) {
     ${lastReply || canReply ? `<div class="card lastreply">
       ${lastReply ? `<h3>Agent's last reply</h3>${lastMessageHTML(lastReply.detail)}` : ''}
       ${canReply ? replyFormHTML(t.id) : ''}</div>` : ''}
-    <div class="actions">
-      ${t.status === 'CREATED' ? `<button class="btn primary" data-act="start" data-id="${t.id}">Start</button>` : ''}
-      ${t.status === 'WAITING_FOR_INPUT' ? `<button class="btn ok" data-act="complete" data-id="${t.id}">Mark done</button>` : ''}
-      ${!ended ? `<button class="btn danger" data-act="cancel" data-id="${t.id}">Cancel</button>` : ''}
-      ${ended ? `<button class="btn" data-act="resume" data-id="${t.id}">${t.provider_session_id ? 'Resume session' : 'Restart'}</button>` : ''}
-      ${t.session_id ? `<button class="btn" data-act="openterm" data-session="${t.session_id}">Open terminal</button>` : ''}
-      ${ended && !t.archived ? `<button class="btn" data-act="archive" data-id="${t.id}" ${liveWt ? 'data-wt="1"' : ''}>Archive</button>` : ''}
-      ${ended && liveWt ? `<button class="btn" data-act="wtsheet" data-mode="remove" data-id="${t.id}">Remove worktree</button>` : ''}
-    </div>
+    <div class="actions">${(d.actions || []).map((a) => taskActionHTML(a, t)).join('')}</div>
     ${t.working_dir ? `<h3>Checks</h3><div id="checks" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>
     <h3>Changes</h3><div id="changes" data-task="${esc(t.id)}" data-ref="${esc(t.base_ref || '')}"><div class="meta">Loading…</div></div>` : ''}
     ${t.description ? `<h3>Description</h3><div class="card">${esc(t.description)}</div>` : ''}

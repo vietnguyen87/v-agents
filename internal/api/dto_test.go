@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/domain"
 )
 
@@ -52,6 +53,26 @@ func TestTaskDTOWorktreeLive(t *testing.T) {
 	for _, c := range cases {
 		if got := toTaskDTO(c.task).WorktreeLive; got != c.want {
 			t.Errorf("%+v: worktree_live %t, want %t", c.task, got, c.want)
+		}
+	}
+}
+
+func TestCanReply(t *testing.T) {
+	waiting := domain.Task{Mode: agent.ModeInteractive, Status: domain.StatusWaitingForInput}
+	cases := []struct {
+		name     string
+		task     domain.Task
+		webInput bool
+		want     bool
+	}{
+		{"interactive, waiting for input", waiting, true, true},
+		{"web input off", waiting, false, false},
+		{"headless", domain.Task{Mode: agent.ModeHeadless, Status: domain.StatusWaitingForInput}, true, false},
+		{"waiting for approval", domain.Task{Mode: agent.ModeInteractive, Status: domain.StatusWaitingForApproval}, true, false},
+	}
+	for _, c := range cases {
+		if got := canReply(c.task, c.webInput); got != c.want {
+			t.Errorf("%s: %t, want %t", c.name, got, c.want)
 		}
 	}
 }

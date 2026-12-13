@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"personal-ai-workspace/internal/agent"
 	"personal-ai-workspace/internal/agent/hookclient"
 	"personal-ai-workspace/internal/approval"
 	"personal-ai-workspace/internal/command"
@@ -209,7 +210,9 @@ func (s *Server) getTask(c *gin.Context) {
 	approvals, _ := s.d.Approvals.List(c.Request.Context(), "", t.ID, 50)
 	use, _ := s.d.Usage.ForTask(c.Request.Context(), t.ID)
 	events, _ := s.d.Bus.List(c.Request.Context(), event.Query{TaskID: t.ID, Limit: 200, Latest: true})
-	resp := gin.H{"task": toTaskDTONamed(t, s.repositories(c.Request.Context())), "notifications": mapAll(notes, toNotificationDTO), "approvals": mapAll(approvals, toApprovalDTO),
+	// The sheet shows these buttons and offers a reply box only when can_reply.
+	resp := gin.H{"task": toTaskDTONamed(t, s.repositories(c.Request.Context())),
+		"actions": mapAll(task.Actions(t, worktreeLive(t)), toActionDTO), "can_reply": canReply(t, s.d.Config.Terminal.WebInputEnabled), "notifications": mapAll(notes, toNotificationDTO), "approvals": mapAll(approvals, toApprovalDTO),
 		"usage": mapAll(use, toAgentUsageDTO), "events": mapAll(events, toEventDTO)}
 	if t.SessionID != "" {
 		if live, err := s.d.Tasks.LiveSession(c.Request.Context(), t.SessionID); err == nil {
@@ -371,6 +374,11 @@ func (s *Server) listSessions(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"sessions": out})
+}
+
+// canReply: a quick reply can be sent to t from a phone (POST /tasks/{id}/reply accepts it).
+func canReply(t domain.Task, webInput bool) bool {
+	return t.Mode == agent.ModeInteractive && t.Status == domain.StatusWaitingForInput && webInput
 }
 
 // repositories lists the registered repositories for naming tasks. A failure only costs

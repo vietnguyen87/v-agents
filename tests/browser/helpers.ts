@@ -6,7 +6,8 @@ export type Sandbox = { url: string; token: string; repo: string };
 
 export type Task = { id: string; title: string; status: string; mode: string; session_id?: string; repo_name?: string; worktree_live?: boolean };
 type Note = { id: string; type: string; read_at?: string | null };
-export type TaskDetail = { task: Task; notifications: Note[]; approvals: { id: string; status: string }[] };
+export type TaskDetail = { task: Task; notifications: Note[]; approvals: { id: string; status: string }[];
+  actions?: { id: string; label: string }[]; can_reply?: boolean };
 
 const ENDED = ['COMPLETED', 'FAILED', 'CANCELLED'];
 

@@ -1,0 +1,151 @@
+{
+  "body": {
+    "actions": [
+      {
+        "id": "restart",
+        "label": "Restart"
+      },
+      {
+        "id": "open_terminal",
+        "label": "Open terminal"
+      },
+      {
+        "id": "archive",
+        "label": "Archive"
+      }
+    ],
+    "approvals": [
+      {
+        "action": "Edit",
+        "created_at": "2026-01-02T03:08:05Z",
+        "decided_at": "2026-01-02T03:12:05Z",
+        "decision_note": "ok",
+        "expires_at": "2026-01-02T03:13:05Z",
+        "id": "appr-2",
+        "inbox_fit": true,
+        "input_cut": false,
+        "provider": "codex",
+        "reason": "",
+        "risk_level": "low",
+        "session_id": "sess-done",
+        "status": "approved",
+        "target": "go.mod",
+        "target_shown": "go.mod",
+        "task_id": "task-done",
+        "tool_input": "{\"file_path\":\"go.mod\"}"
+      }
+    ],
+    "can_reply": false,
+    "events": [
+      {
+        "created_at": "2026-01-02T03:13:05Z",
+        "id": "ev-5",
+        "message": "Completed",
+        "payload": "{\"exit_code\":0}",
+        "seq": 5,
+        "session_id": "sess-done",
+        "session_seq": 1,
+        "severity": "info",
+        "source": "codex",
+        "task_id": "task-done",
+        "type": "agent.completed"
+      },
+      {
+        "created_at": "2026-01-02T03:14:05Z",
+        "id": "ev-6",
+        "message": "build failed",
+        "payload": "{\"kind\":\"build\",\"check\":\"go build ./...\",\"result\":\"fail\",\"session_id\":\"sess-done\"}",
+        "seq": 6,
+        "session_id": "sess-done",
+        "session_seq": 2,
+        "severity": "info",
+        "source": "codex",
+        "task_id": "task-done",
+        "type": "check.recorded"
+      }
+    ],
+    "notifications": [
+      {
+        "actions": "[{\"id\":\"open_task\",\"label\":\"Open task\"}]",
+        "approval_id": "",
+        "created_at": "2026-01-02T03:13:05Z",
+        "detail": "",
+        "event_id": "ev-5",
+        "event_seq": 5,
+        "id": "note-5",
+        "message": "Completed",
+        "read_at": null,
+        "session_id": "sess-done",
+        "severity": "info",
+        "source": "codex",
+        "task_id": "task-done",
+        "type": "agent.completed"
+      }
+    ],
+    "session": {
+      "alive": false,
+      "attach_command": "tmux -L golden attach -t golden-task-done",
+      "attached_clients": 0,
+      "created_at": "2026-01-02T03:08:05Z",
+      "ended_at": "2026-01-02T03:13:05Z",
+      "exists": false,
+      "id": "sess-done",
+      "log_path": "/golden/logs/sess-done.log",
+      "provider": "codex",
+      "provider_session_id": "",
+      "state": "ended",
+      "task_id": "task-done",
+      "tmux_session": "golden-task-done",
+      "updated_at": "2026-01-02T03:13:05Z",
+      "working_dir": "/golden/gone/task-done"
+    },
+    "task": {
+      "archived": false,
+      "base_commit": "",
+      "base_ref": "",
+      "branch": "",
+      "category": "coding",
+      "created_at": "2026-01-02T03:07:05Z",
+      "description": "",
+      "exit_code": 0,
+      "finished_at": "2026-01-02T03:13:05Z",
+      "id": "task-done",
+      "isolation": "none",
+      "last_activity_at": "2026-01-02T03:13:05Z",
+      "mode": "interactive",
+      "progress": null,
+      "provider": "codex",
+      "provider_session_id": "",
+      "repo_name": "app",
+      "repo_path": "/golden/repos/app",
+      "repository_id": "repo-1",
+      "session_id": "sess-done",
+      "started_at": "2026-01-02T03:08:05Z",
+      "status": "COMPLETED",
+      "status_reason": "agent finished",
+      "title": "Bump deps",
+      "updated_at": "2026-01-02T03:13:05Z",
+      "working_dir": "/golden/gone/task-done",
+      "worktree_live": false,
+      "worktree_path": "",
+      "worktree_removed_at": null
+    },
+    "usage": [
+      {
+        "cache_creation_tokens": 0,
+        "cache_read_tokens": 0,
+        "cost_usd": null,
+        "created_at": "2026-01-02T03:09:05Z",
+        "id": 2,
+        "input_tokens": 800,
+        "output_tokens": 90,
+        "provider": "codex",
+        "session_id": "sess-done",
+        "source": "transcript",
+        "task_id": "task-done",
+        "updated_at": "2026-01-02T03:13:05Z"
+      }
+    ]
+  },
+  "status": 200
+}
