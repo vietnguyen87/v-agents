@@ -432,6 +432,9 @@ func (s memEvents) Query(ctx context.Context, q event.Query) (out []domain.Event
 		}
 		return nil
 	})
+	if q.Latest {
+		return out[max(0, len(out)-q.Limit):], err
+	}
 	return out[:min(len(out), q.Limit)], err
 }
 

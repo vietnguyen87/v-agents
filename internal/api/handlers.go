@@ -203,7 +203,7 @@ func (s *Server) getTask(c *gin.Context) {
 	notes, _ := s.d.Inbox.List(c.Request.Context(), notification.Filter{TaskID: t.ID, Limit: 50})
 	approvals, _ := s.d.Approvals.List(c.Request.Context(), "", t.ID, 50)
 	use, _ := s.d.Usage.ForTask(c.Request.Context(), t.ID)
-	events, _ := s.d.Bus.List(c.Request.Context(), event.Query{TaskID: t.ID, Limit: 200})
+	events, _ := s.d.Bus.List(c.Request.Context(), event.Query{TaskID: t.ID, Limit: 200, Latest: true})
 	resp := gin.H{"task": toTaskDTO(t), "notifications": mapAll(notes, toNotificationDTO), "approvals": mapAll(approvals, toApprovalDTO),
 		"usage": mapAll(use, toAgentUsageDTO), "events": mapAll(events, toEventDTO)}
 	if t.SessionID != "" {

@@ -69,6 +69,11 @@ func TestEventStoreOrderingAndReplay(t *testing.T) {
 	if len(byType) != 2 || byType[0].SessionID != "s2" {
 		t.Fatalf("filtered list = %+v", byType)
 	}
+	// Latest keeps the newest matches, still oldest first.
+	newest, _ := b.List(ctx, event.Query{Limit: 2, Latest: true})
+	if len(newest) != 2 || newest[0].Seq != all[4].Seq || newest[1].Seq != all[5].Seq {
+		t.Fatalf("latest 2 = %+v, want seq %d and %d", newest, all[4].Seq, all[5].Seq)
+	}
 }
 
 // The event, its Inbox entry and anything else written in the same transaction commit or

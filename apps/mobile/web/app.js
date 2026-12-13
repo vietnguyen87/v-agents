@@ -205,6 +205,34 @@ function renderTasks() {
   }).join('');
 }
 
+// Timeline of the task sheet, newest first, with a date line where the day changes.
+// usage.updated repeats the Usage row and agent.waiting_for_input always comes with the
+// status change to WAITING_FOR_INPUT, so both are left out. Event messages name the task;
+// inside its own sheet the title is cut. A status change reads in the pill's words, with
+// its reason unless that only restates the new state.
+const TIMELINE_SKIP = new Set(['usage.updated', 'agent.waiting_for_input']);
+const ROUTINE_REASON = new Set(['agent finished its turn', 'agent is working']);
+const stateWord = (s) => STATUS_LABEL[s] || String(s || '').replace(/_/g, ' ').toLowerCase();
+function timelineText(e, title) {
+  if (e.type === 'task.status_changed') {
+    let p = {};
+    try { p = JSON.parse(e.payload || '{}'); } catch { /* old payload: fall back to the message */ }
+    if (p.to) return `${stateWord(p.from)} → ${stateWord(p.to)}${p.reason && !ROUTINE_REASON.has(p.reason) ? ` · ${p.reason}` : ''}`;
+  }
+  const text = String(e.message || '').replace(title, '').replace(/^[\s:·-]+|[\s:·-]+$/g, '');
+  return text ? text[0].toUpperCase() + text.slice(1) : e.type;
+}
+function timelineHTML(events, title) {
+  let day = '';
+  return events.filter((e) => !TIMELINE_SKIP.has(e.type)).slice(-30).reverse().map((e) => {
+    const at = new Date(e.created_at);
+    const d = at.toLocaleDateString();
+    const head = d === day ? '' : `<div class="day">${esc(d)}</div>`;
+    day = d;
+    return `${head}<div>${at.toLocaleTimeString()} · ${esc(timelineText(e, title))}</div>`;
+  }).join('') || '—';
+}
+
 // taskReq numbers openTask loads: when refreshes overlap (a reply, an event, a focusout),
 // only the newest one draws, so an older response never replaces a fresher one.
 let taskReq = 0;
@@ -229,18 +257,14 @@ async function openTask(id) {
   const t = d.task;
   const live = d.session && d.session.alive;
   const pending = (d.approvals || []).filter((a) => a.status === 'pending');
-  let output = '';
-  if (t.session_id) {
-    try { output = (await api(`/api/v1/sessions/${t.session_id}/output?lines=60`)).output; } catch { output = ''; }
-  }
   if (gen !== sheetGen || req !== taskReq) return; // closed, another sheet opened, or a newer load started
   const usage = (d.usage || []).map((u) => `${u.input_tokens} in / ${u.output_tokens} out tokens${u.cost_usd != null ? ` · $${u.cost_usd.toFixed(4)}` : ''} <span class="meta">(${esc(u.source)})</span>`).join('<br>') || '<span class="meta">Not reported by the provider</span>';
   const ended = ['COMPLETED', 'FAILED', 'CANCELLED'].includes(t.status);
   const liveWt = t.worktree_path && !t.worktree_removed_at;
   // What the user acts on comes first: pending approvals (they block the agent), then the
   // agent's last reply (notifications are newest first) with a reply box while it waits,
-  // then the actions. IDs,
-  // paths, output and timeline sit under "Technical details", kept open across refreshes.
+  // then the actions. IDs, paths, sessions, usage and the timeline sit under "Technical
+  // details", kept open across refreshes; the live output is one tap away in the terminal.
   const lastReply = (d.notifications || []).find((n) => n.type === 'agent.waiting_for_input' && n.detail);
   // Same guard as the Inbox: right after a reply the task still reads WAITING until the
   // agent's hook arrives, and a second Send would type into the agent's new turn.
@@ -264,27 +288,21 @@ async function openTask(id) {
       ${ended && liveWt ? `<button class="btn" data-act="wtsheet" data-mode="remove" data-id="${t.id}">Remove worktree</button>` : ''}
     </div>
     ${t.working_dir ? `<h3>Checks</h3><div id="checks" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>
-    <h3>Changes</h3><div id="changes" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>` : ''}
+    <h3>Changes</h3><div id="changes" data-task="${esc(t.id)}" data-ref="${esc(t.base_ref || '')}"><div class="meta">Loading…</div></div>` : ''}
     ${t.description ? `<h3>Description</h3><div class="card">${esc(t.description)}</div>` : ''}
     <details class="adv tech"${techOpen ? ' open' : ''}><summary>Technical details</summary>
     <dl class="kv card">
       <dt>Task ID</dt><dd class="mono">${esc(t.id)}</dd>
       <dt>Agent</dt><dd>${esc(t.provider)} (${esc(t.mode)})</dd>
-      <dt>Category</dt><dd>${esc(t.category)}</dd>
       <dt>Directory</dt><dd class="mono">${esc(t.working_dir)}</dd>
       <dt>Branch</dt><dd>${esc(t.branch || '—')}${t.worktree_path ? (t.worktree_removed_at ? ' (worktree removed)' : ' (isolated worktree)') : ''}</dd>
-      ${t.worktree_path && t.base_commit ? `<dt>Started from</dt><dd>${t.base_ref ? esc(t.base_ref) + ' · ' : ''}<span class="mono">${esc(t.base_commit.slice(0, 10))}</span></dd>` : ''}
       <dt>Session</dt><dd class="mono">${esc(t.session_id ? short(t.session_id) : '—')} ${d.session ? (live ? '· live' : d.session.exists ? '· agent exited' : '· ended') : ''}</dd>
       <dt>Provider session</dt><dd class="mono">${esc(t.provider_session_id || '—')}</dd>
       <dt>Created</dt><dd>${new Date(t.created_at).toLocaleString()}</dd>
-      <dt>Last activity</dt><dd>${ago(t.last_activity_at)}</dd>
-      <dt>Progress</dt><dd>${t.progress != null ? Math.round(t.progress * 100) + '%' : '<span class="meta">not reported</span>'}</dd>
       <dt>Usage</dt><dd>${usage}</dd>
     </dl>
-    ${d.session ? `<div class="meta">SSH: <code>${esc(d.session.attach_command)}</code></div>` : ''}
-    ${output ? `<h3>Latest output</h3><div class="output">${ansiToHtml(output.trimEnd().split('\n').slice(-40).join('\n'))}</div>` : ''}
     <h3>Timeline</h3>
-    <div class="timeline">${(d.events || []).slice(-30).reverse().map((e) => `<div>${new Date(e.created_at).toLocaleTimeString()} · ${esc(e.message || e.type)}</div>`).join('') || '—'}</div>
+    <div class="timeline">${timelineHTML(d.events || [], t.title)}</div>
     </details>
   `, key);
   const rf = $('#sheetContent form[data-reply]');
@@ -411,7 +429,7 @@ async function loadChanges(id) {
   const del = d.files.reduce((n, f) => n + f.deletions, 0);
   const count = d.files.length ? `${d.files.length} file${d.files.length === 1 ? '' : 's'} · <span class="d-add">+${add}</span> <span class="d-del">−${del}</span>` : 'No changes';
   box.innerHTML = `
-    <div class="meta">${count}${d.truncated ? ' · list cut at 500 files' : ''} · since <code>${esc(d.base.slice(0, 8))}</code></div>
+    <div class="meta">${count}${d.truncated ? ' · list cut at 500 files' : ''} · since ${box.dataset.ref ? `${esc(box.dataset.ref)} ` : ''}<code>${esc(d.base.slice(0, 8))}</code></div>
     ${d.note ? `<div class="meta warn">${esc(d.note)}</div>` : ''}
     <ul class="files">${d.files.map((f) => `<li>
       <button class="filebtn" data-act="difffile" data-id="${esc(id)}" data-path="${esc(f.path)}">

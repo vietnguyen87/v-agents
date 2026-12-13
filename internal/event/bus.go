@@ -267,6 +267,9 @@ type Query struct {
 	SessionID string
 	Types     []string
 	Limit     int
+	// Latest keeps the newest q.Limit matches instead of the oldest; the result is
+	// still in ascending seq order. Replay after a cursor leaves it off.
+	Latest bool
 }
 
 // List returns stored events in ascending seq order: at most q.Limit, 200 when the

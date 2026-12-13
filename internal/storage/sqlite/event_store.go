@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -43,8 +44,15 @@ func (s *EventStore) Query(ctx context.Context, q event.Query) ([]domain.Event, 
 		tx = tx.Where("type IN ?", q.Types)
 	}
 	var rows []eventRow
-	if err := tx.Order("seq ASC").Limit(q.Limit).Find(&rows).Error; err != nil {
+	order := "seq ASC"
+	if q.Latest {
+		order = "seq DESC"
+	}
+	if err := tx.Order(order).Limit(q.Limit).Find(&rows).Error; err != nil {
 		return nil, err
+	}
+	if q.Latest {
+		slices.Reverse(rows)
 	}
 	return mapRows(rows, func(r eventRow) domain.Event { return domain.Event(r) }), nil
 }

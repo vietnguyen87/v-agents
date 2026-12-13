@@ -217,6 +217,7 @@ th { color: var(--muted); font-weight: 500; }
 .diff .d-hunk { color: var(--accent); } .diff .d-meta { color: var(--muted); }
 .timeline { font-size: 13px; color: var(--muted); }
 .timeline div { padding: 3px 0; border-bottom: 1px dashed var(--border); }
+.timeline .day { padding-top: 8px; font-weight: 600; color: var(--text); border-bottom: none; }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--tabbar) + 16px + env(safe-area-inset-bottom));
   background: var(--surface2); border: 1px solid var(--border); padding: 10px 14px; border-radius: 12px; z-index: 30; max-width: 92vw;
   animation: toast-in .2s ease-out; }
