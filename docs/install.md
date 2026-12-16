@@ -2,7 +2,7 @@
 
 ## Requirements
 - macOS or Linux, your normal user account (hostd refuses to run as root)
-- Go 1.25+ (build only), git, tmux 3.0+
+- Go 1.26+ (build only), git, tmux 3.0+
 - Claude Code (`claude`) logged in, for real agent tasks; Codex CLI optional (verified with
   codex-cli 0.172.0, see [Codex CLI](#codex-cli-optional); the last-reply capture and phone
   quick reply were checked with 0.173.0)

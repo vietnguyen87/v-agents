@@ -17,7 +17,7 @@ by hostd, so there is nothing to install from an app store. No cloud service, no
 | | |
 |---|---|
 | Computer | macOS (tested daily) or Linux (not tested yet). Your normal user account: hostd refuses to run as root |
-| To build | Go 1.25 or newer, git |
+| To build | Go 1.26 or newer, git |
 | To run | tmux 3.0 or newer |
 | Agents | Claude Code (`claude`), installed and logged in. Codex CLI (`codex`) is optional |
 | Phone | Any modern browser. Alerts while the app is closed need an HTTPS address (see [Use it from your phone](#use-it-from-your-phone)) and, on iPhone, iOS 16.4 or later |
