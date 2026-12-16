@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 func TestMigrateIsIdempotentAndBackupRestores(t *testing.T) {

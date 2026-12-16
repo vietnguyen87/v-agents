@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"personal-ai-workspace/internal/workspace"
+	"github.com/vietnguyen87/v-agents/internal/workspace"
 )
 
 const (

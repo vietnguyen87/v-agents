@@ -6,7 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // MetricRepo implements resource.MetricRepository on the host_metrics table.

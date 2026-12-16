@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
 )
 
 // Alerts is the one loop that turns attention events into outbound alerts. Senders are

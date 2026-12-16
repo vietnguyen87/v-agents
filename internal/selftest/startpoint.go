@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"personal-ai-workspace/internal/api"
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/api"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // stepStartPoint: with default settings a task gets a worktree that starts from freshly

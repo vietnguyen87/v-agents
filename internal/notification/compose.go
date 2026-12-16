@@ -5,8 +5,8 @@ import (
 	"net/url"
 	"strings"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
 )
 
 // pushTypes are the events worth interrupting the user for while the app is closed:

@@ -4,17 +4,17 @@ import (
 	"context"
 	"time"
 
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/command"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/notification"
-	"personal-ai-workspace/internal/resource"
-	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
-	"personal-ai-workspace/internal/workspace"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/approval"
+	"github.com/vietnguyen87/v-agents/internal/command"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/notification"
+	"github.com/vietnguyen87/v-agents/internal/resource"
+	"github.com/vietnguyen87/v-agents/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/task"
+	"github.com/vietnguyen87/v-agents/internal/usage"
+	"github.com/vietnguyen87/v-agents/internal/workspace"
 )
 
 // The interfaces below name only what the handlers call. internal/app wires the concrete

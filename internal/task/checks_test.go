@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/agent/claude"
-	"personal-ai-workspace/internal/agent/codex"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/agent/claude"
+	"github.com/vietnguyen87/v-agents/internal/agent/codex"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
 )
 
 // newCheckManager is newHookManager with real providers and a task working in a repo.

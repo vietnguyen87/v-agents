@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // errLocked stands in for a store failure that is not "no such task".

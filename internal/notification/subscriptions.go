@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // maxSubsPerToken caps the devices one client token may register; registering more

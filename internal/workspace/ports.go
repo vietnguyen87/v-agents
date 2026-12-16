@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // ErrRepositoryExists refuses a repository whose name or path is already registered.

@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"personal-ai-workspace/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/agent"
 )
 
 // Rollout read limits: one call reads at most maxRolloutRead bytes; a line longer than

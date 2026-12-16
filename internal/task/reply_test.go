@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // withSessions gives each task id a live terminal session named "reply-<id>".

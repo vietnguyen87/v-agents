@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // memStore is an in-memory Store. memTx rolls it back by restoring a snapshot.

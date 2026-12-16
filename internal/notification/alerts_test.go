@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
 )
 
 // memSource is an in-memory EventSource: publish stores an event and offers it to live

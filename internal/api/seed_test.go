@@ -7,8 +7,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/storage/sqlite"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/storage/sqlite"
 )
 
 // seed stores domain values through the SQLite repositories, the way the modules write

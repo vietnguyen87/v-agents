@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/task"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/task"
 )
 
 // Deps are the modules the built-in commands use.

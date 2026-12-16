@@ -10,8 +10,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/notification"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/notification"
 )
 
 var _ notification.SubscriptionRepository = (*PushSubscriptionRepo)(nil)

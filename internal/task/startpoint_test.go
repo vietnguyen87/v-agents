@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
 )
 
 // featureClone returns a clone of a bare origin whose master has moved on since the clone

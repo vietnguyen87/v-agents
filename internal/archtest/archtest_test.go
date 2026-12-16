@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-const module = "personal-ai-workspace/"
+const module = "github.com/vietnguyen87/v-agents/"
 
 // adapters may import infrastructure. Every other package under internal/ is core, so a
 // new package is checked unless it is added here on purpose. Core packages must not

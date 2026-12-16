@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/api"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/selftest"
+	"github.com/vietnguyen87/v-agents/internal/api"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/selftest"
 )
 
 // TestSandboxServe starts `hostd --sandbox-serve`, reads its JSON line, runs one mock

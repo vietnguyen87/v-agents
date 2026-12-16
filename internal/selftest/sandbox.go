@@ -23,10 +23,10 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"personal-ai-workspace/internal/api"
-	"personal-ai-workspace/internal/app"
-	"personal-ai-workspace/internal/config"
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/api"
+	"github.com/vietnguyen87/v-agents/internal/app"
+	"github.com/vietnguyen87/v-agents/internal/config"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // Sandbox is a fully isolated running daemon.

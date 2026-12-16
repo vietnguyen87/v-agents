@@ -20,8 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/notification"
+	"github.com/vietnguyen87/v-agents/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/notification"
 )
 
 // SubStore is where WebPush finds devices and records delivery results.

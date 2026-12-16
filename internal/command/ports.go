@@ -4,12 +4,12 @@ import (
 	"context"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/resource"
-	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/resource"
+	"github.com/vietnguyen87/v-agents/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/task"
+	"github.com/vietnguyen87/v-agents/internal/usage"
 )
 
 // HistoryRepository keeps executed and refused commands. It joins the transaction carried

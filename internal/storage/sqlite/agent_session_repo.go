@@ -7,7 +7,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // AgentSessionRepo implements task.SessionStore on the agent_sessions table.

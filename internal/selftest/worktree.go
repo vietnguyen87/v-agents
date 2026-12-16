@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"personal-ai-workspace/internal/api"
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/api"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // worktreeResult is the archive / worktree-remove response: the task plus what happened

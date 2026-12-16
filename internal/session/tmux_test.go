@@ -7,10 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"personal-ai-workspace/internal/terminal"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vietnguyen87/v-agents/internal/terminal"
 )
 
 // newTestTmux starts an isolated tmux server (own -L socket) with one session

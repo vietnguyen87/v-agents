@@ -12,7 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"personal-ai-workspace/internal/notification/webpush"
+	"github.com/vietnguyen87/v-agents/internal/notification/webpush"
 )
 
 // maxEndpointLen bounds a push endpoint; real ones are a few hundred bytes.

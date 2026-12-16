@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/workspace"
+	"github.com/vietnguyen87/v-agents/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/workspace"
 
-	"personal-ai-workspace/internal/gitexec"
+	"github.com/vietnguyen87/v-agents/internal/gitexec"
 )
 
 // includeRepo returns a repository whose ignore rules (a core.excludesFile, as with a

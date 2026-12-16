@@ -7,7 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 
-	"personal-ai-workspace/internal/config"
+	"github.com/vietnguyen87/v-agents/internal/config"
 )
 
 // Session stream protocol (JSON text frames), GET /api/v1/sessions/{id}/stream:

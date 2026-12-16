@@ -16,7 +16,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
-	"personal-ai-workspace/migrations"
+	"github.com/vietnguyen87/v-agents/migrations"
 )
 
 // Open creates the parent directory (0700), opens the database with WAL journaling,

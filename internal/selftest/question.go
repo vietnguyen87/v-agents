@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"personal-ai-workspace/internal/api"
-	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/api"
+	"github.com/vietnguyen87/v-agents/internal/approval"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // stepQuestion: an agent question (Claude's AskUserQuestion) is answered from the API, not

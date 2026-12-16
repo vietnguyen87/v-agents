@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 func gitT(t *testing.T, dir string, args ...string) string {

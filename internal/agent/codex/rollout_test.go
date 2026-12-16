@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/agent"
 )
 
 // TestHookArgvGolden pins the exact hook argv: Codex asks "Hooks need review" again

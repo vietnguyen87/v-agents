@@ -3,7 +3,7 @@ package sqlite
 import (
 	"time"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // Rows map onto the tables the migrations create. Each row has the same fields, in the

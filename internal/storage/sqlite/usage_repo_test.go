@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/usage"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/usage"
 )
 
 var _ usage.Repository = (*UsageRepo)(nil)

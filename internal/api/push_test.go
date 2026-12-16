@@ -18,10 +18,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/notification/webpush"
-	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/storage/sqlite"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/notification/webpush"
+	"github.com/vietnguyen87/v-agents/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/storage/sqlite"
 )
 
 // pushRouter serves the push routes; the caller's token id comes from X-Test-Token

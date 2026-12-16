@@ -18,10 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/apps/mobile"
-	"personal-ai-workspace/internal/api"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/selftest"
+	"github.com/vietnguyen87/v-agents/apps/mobile"
+	"github.com/vietnguyen87/v-agents/internal/api"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/selftest"
 )
 
 func TestRealCodexHooksAndApproval(t *testing.T) {

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/approval"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // hookedRepo is the approval repository with a hook that runs once before the next

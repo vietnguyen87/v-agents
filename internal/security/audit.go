@@ -4,7 +4,7 @@ import (
 	"context"
 	"log/slog"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // Auditor records security-relevant actions (auth, task transitions, tool execution,

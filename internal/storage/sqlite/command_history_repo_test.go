@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/command"
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/command"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 var _ command.HistoryRepository = (*CommandHistoryRepo)(nil)

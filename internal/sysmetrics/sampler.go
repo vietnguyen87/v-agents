@@ -11,7 +11,7 @@ import (
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
 
-	"personal-ai-workspace/internal/resource"
+	"github.com/vietnguyen87/v-agents/internal/resource"
 )
 
 // Sampler implements resource.Sampler on the running host.

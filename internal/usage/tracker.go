@@ -6,8 +6,8 @@ import (
 	"context"
 	"time"
 
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 type Tracker struct {

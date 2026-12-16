@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"personal-ai-workspace/internal/notification"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/vietnguyen87/v-agents/internal/notification"
 )
 
 // receiver records webhook bodies and answers with the queued status codes (then 200).
