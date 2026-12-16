@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/resource"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/resource"
 )
 
 var _ resource.MetricRepository = (*MetricRepo)(nil)

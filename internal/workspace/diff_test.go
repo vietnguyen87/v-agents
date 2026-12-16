@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"personal-ai-workspace/internal/workspace"
+	"github.com/vietnguyen87/v-agents/internal/workspace"
 )
 
 func run(t *testing.T, dir string, args ...string) string {

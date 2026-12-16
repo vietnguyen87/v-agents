@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"personal-ai-workspace/internal/agent/mock"
-	"personal-ai-workspace/internal/api"
-	"personal-ai-workspace/internal/command"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/snapshot"
+	"github.com/vietnguyen87/v-agents/internal/agent/mock"
+	"github.com/vietnguyen87/v-agents/internal/api"
+	"github.com/vietnguyen87/v-agents/internal/command"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/snapshot"
 )
 
 // Step is one checked behaviour.

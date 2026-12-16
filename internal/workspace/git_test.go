@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/security"
 )
 
 // gitCall is one git command as the workspace asked the runner for it.

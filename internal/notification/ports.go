@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
 )
 
 // Repository keeps Inbox entries. It joins the transaction carried in ctx.

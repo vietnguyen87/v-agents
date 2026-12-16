@@ -7,8 +7,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
 )
 
 // EventStore implements event.Store on the events table.

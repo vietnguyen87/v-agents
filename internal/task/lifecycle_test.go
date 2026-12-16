@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/terminal"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/approval"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/terminal"
 )
 
 // createTask stores a new interactive claude task working in a fresh folder.

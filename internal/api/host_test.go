@@ -14,10 +14,10 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"personal-ai-workspace/internal/config"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/storage/sqlite"
+	"github.com/vietnguyen87/v-agents/internal/config"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/storage/sqlite"
 )
 
 // authRouter serves the real router with token auth, audit and the event stream.

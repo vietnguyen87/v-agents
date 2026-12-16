@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // askInput is an AskUserQuestion input as Claude sends it: one single-select and one

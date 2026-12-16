@@ -1,9 +1,9 @@
 package workspace_test
 
 import (
-	"personal-ai-workspace/internal/gitexec"
-	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/workspace"
+	"github.com/vietnguyen87/v-agents/internal/gitexec"
+	"github.com/vietnguyen87/v-agents/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/workspace"
 )
 
 // wsGit runs the workspace's git operations through the real git adapter; they need no

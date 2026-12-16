@@ -17,9 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/security"
 )
 
 // Param is one typed parameter of a command.

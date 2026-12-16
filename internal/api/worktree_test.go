@@ -15,13 +15,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/gitexec"
-	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/storage/sqlite"
-	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/workspace"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/gitexec"
+	"github.com/vietnguyen87/v-agents/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/storage/sqlite"
+	"github.com/vietnguyen87/v-agents/internal/task"
+	"github.com/vietnguyen87/v-agents/internal/workspace"
 )
 
 func gitCmd(t *testing.T, dir string, args ...string) string {

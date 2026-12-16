@@ -13,16 +13,16 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/agent/hookclient"
-	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/command"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/notification"
-	"personal-ai-workspace/internal/power"
-	"personal-ai-workspace/internal/resource"
-	"personal-ai-workspace/internal/task"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/agent/hookclient"
+	"github.com/vietnguyen87/v-agents/internal/approval"
+	"github.com/vietnguyen87/v-agents/internal/command"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/notification"
+	"github.com/vietnguyen87/v-agents/internal/power"
+	"github.com/vietnguyen87/v-agents/internal/resource"
+	"github.com/vietnguyen87/v-agents/internal/task"
 )
 
 func (s *Server) health(c *gin.Context) {

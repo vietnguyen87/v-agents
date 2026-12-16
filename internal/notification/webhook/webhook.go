@@ -11,8 +11,8 @@ import (
 	"net/url"
 	"time"
 
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/notification"
+	"github.com/vietnguyen87/v-agents/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/notification"
 )
 
 // body renders p as JSON. The flat fields suit a hand-built flow; the adaptive-card

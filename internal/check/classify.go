@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"personal-ai-workspace/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/security"
 )
 
 // Kinds of check.

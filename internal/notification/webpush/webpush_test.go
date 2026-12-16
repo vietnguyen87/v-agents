@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/notification"
+	"github.com/vietnguyen87/v-agents/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/notification"
 )
 
 // fakeStore records what the sender did to each subscription.

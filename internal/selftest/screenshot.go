@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/notification"
-	"personal-ai-workspace/internal/snapshot"
-	"personal-ai-workspace/internal/task"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/notification"
+	"github.com/vietnguyen87/v-agents/internal/snapshot"
+	"github.com/vietnguyen87/v-agents/internal/task"
 )
 
 // Screenshot runs a sandbox with a few real mock-agent tasks in different states

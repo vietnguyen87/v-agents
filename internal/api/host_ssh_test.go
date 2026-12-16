@@ -8,7 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"personal-ai-workspace/internal/config"
+	"github.com/vietnguyen87/v-agents/internal/config"
 )
 
 type fakeHost struct{ fps []string }

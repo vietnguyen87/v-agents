@@ -12,7 +12,7 @@ import (
 	"strings"
 	"syscall"
 
-	"personal-ai-workspace/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/security"
 )
 
 // Limits for a task diff, sized for a phone on mobile data.

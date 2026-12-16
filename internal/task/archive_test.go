@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/workspace"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/workspace"
 )
 
 // finishedWorktreeTask stores a COMPLETED task whose worktree exists, as after a run.

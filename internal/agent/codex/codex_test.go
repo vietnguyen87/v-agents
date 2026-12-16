@@ -8,8 +8,8 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/terminal"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/terminal"
 )
 
 type hookGroup struct {

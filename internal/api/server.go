@@ -19,14 +19,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/command"
-	"personal-ai-workspace/internal/config"
-	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/session"
-	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/workspace"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/approval"
+	"github.com/vietnguyen87/v-agents/internal/command"
+	"github.com/vietnguyen87/v-agents/internal/config"
+	"github.com/vietnguyen87/v-agents/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/session"
+	"github.com/vietnguyen87/v-agents/internal/task"
+	"github.com/vietnguyen87/v-agents/internal/workspace"
 )
 
 // Deps are the modules the API serves.

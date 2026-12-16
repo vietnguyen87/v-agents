@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/agent/hookclient"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/agent/hookclient"
 )
 
 func TestLaunchRegistersHooksAndKeepsPermissions(t *testing.T) {

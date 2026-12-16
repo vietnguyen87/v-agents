@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"time"
 
-	"personal-ai-workspace/internal/agent/mock"
-	"personal-ai-workspace/internal/api"
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/agent/mock"
+	"github.com/vietnguyen87/v-agents/internal/api"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // nextPending waits for the next pending approval of a task.

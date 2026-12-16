@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // gitFacts is a GitFacts fake: the repository has the objects listed, the branch starts

@@ -3,9 +3,9 @@ package api
 import (
 	"time"
 
-	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/notification"
+	"github.com/vietnguyen87/v-agents/internal/approval"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/notification"
 )
 
 // inboxItem is a stored notification (a snapshot of the moment it happened) plus what is true

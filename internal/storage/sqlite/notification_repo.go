@@ -6,8 +6,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/notification"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/notification"
 )
 
 // NotificationRepo implements notification.Repository on the notifications table.

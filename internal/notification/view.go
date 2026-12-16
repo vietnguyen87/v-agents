@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"strings"
 
-	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/approval"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
 )
 
 // Inbox filters the phone offers (GET /inbox?filter=).

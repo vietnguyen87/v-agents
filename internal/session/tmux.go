@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"personal-ai-workspace/internal/terminal"
+	"github.com/vietnguyen87/v-agents/internal/terminal"
 )
 
 // SocketName is the dedicated tmux server (-L) used for managed sessions, so the

@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/gitexec"
-	"personal-ai-workspace/internal/resource"
-	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
-	"personal-ai-workspace/internal/workspace"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/gitexec"
+	"github.com/vietnguyen87/v-agents/internal/resource"
+	"github.com/vietnguyen87/v-agents/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/task"
+	"github.com/vietnguyen87/v-agents/internal/usage"
+	"github.com/vietnguyen87/v-agents/internal/workspace"
 )
 
 type fakeTasks struct {

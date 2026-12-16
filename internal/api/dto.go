@@ -3,10 +3,10 @@ package api
 import (
 	"time"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/task"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/task"
 )
 
 // DTOs are the JSON contract of the REST API and the event stream. They are separate from

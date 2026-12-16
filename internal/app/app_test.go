@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/config"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/storage/sqlite"
+	"github.com/vietnguyen87/v-agents/internal/config"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/storage/sqlite"
 )
 
 // TestServeForwardsAttentionEventsToWebhook checks the wiring from configuration to a

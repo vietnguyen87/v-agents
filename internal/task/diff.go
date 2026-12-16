@@ -7,8 +7,8 @@ import (
 	"os"
 	"strings"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/workspace"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/workspace"
 )
 
 // ErrWorkdirGone means the task's working directory no longer exists (for example its

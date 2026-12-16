@@ -13,7 +13,7 @@ import (
 	"os"
 	"time"
 
-	"personal-ai-workspace/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/agent"
 )
 
 // Environment variables set by `hostd run-agent` for every managed agent process.

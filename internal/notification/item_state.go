@@ -1,10 +1,10 @@
 package notification
 
 import (
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/approval"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
 )
 
 // ItemState is what is true now about a stored Inbox entry, which is a snapshot of the

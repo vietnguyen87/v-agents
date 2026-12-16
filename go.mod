@@ -1,4 +1,4 @@
-module personal-ai-workspace
+module github.com/vietnguyen87/v-agents
 
 go 1.25.10
 

@@ -5,7 +5,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // CommandHistoryRepo implements command.HistoryRepository on the command_history table.

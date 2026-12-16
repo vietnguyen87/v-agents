@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"personal-ai-workspace/internal/selftest"
+	"github.com/vietnguyen87/v-agents/internal/selftest"
 )
 
 // buildHostd builds the real binary for the tests here. They take about a minute together,

@@ -5,7 +5,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // AuditRepo implements security.AuditRepository on the audit_logs table.

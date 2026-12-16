@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
 )
 
 // memRepo is an in-memory Repository for the Inbox rules. The SQL-backed behaviour

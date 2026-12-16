@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/approval"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
 )
 
 func actionsJSON(t *testing.T, typ string) string {

@@ -14,8 +14,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/security"
 )
 
 type Manager struct {

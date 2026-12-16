@@ -17,7 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // TokenPrefix marks client tokens so they are easy to recognise and redact.

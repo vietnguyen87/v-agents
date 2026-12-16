@@ -1,6 +1,6 @@
 package task
 
-import "personal-ai-workspace/internal/domain"
+import "github.com/vietnguyen87/v-agents/internal/domain"
 
 // Actions are the buttons a task sheet offers for t, in display order. worktreeLive: the
 // task has a worktree hostd has not removed. Resume and Restart both call POST /resume:

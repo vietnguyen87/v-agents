@@ -7,11 +7,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/workspace"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/workspace"
 
-	"personal-ai-workspace/internal/gitexec"
+	"github.com/vietnguyen87/v-agents/internal/gitexec"
 )
 
 // memStore is an in-memory workspace.RepositoryStore that refuses a taken name or path.

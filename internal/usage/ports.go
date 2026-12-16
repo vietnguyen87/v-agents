@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // Repository keeps usage rows, one per task session. It joins the transaction carried in

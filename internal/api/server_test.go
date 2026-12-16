@@ -15,17 +15,17 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"personal-ai-workspace/apps/mobile"
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/approval"
-	"personal-ai-workspace/internal/domain"
-	"personal-ai-workspace/internal/event"
-	"personal-ai-workspace/internal/notification"
-	"personal-ai-workspace/internal/security"
-	"personal-ai-workspace/internal/session"
-	"personal-ai-workspace/internal/storage/sqlite"
-	"personal-ai-workspace/internal/task"
-	"personal-ai-workspace/internal/usage"
+	"github.com/vietnguyen87/v-agents/apps/mobile"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/approval"
+	"github.com/vietnguyen87/v-agents/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/event"
+	"github.com/vietnguyen87/v-agents/internal/notification"
+	"github.com/vietnguyen87/v-agents/internal/security"
+	"github.com/vietnguyen87/v-agents/internal/session"
+	"github.com/vietnguyen87/v-agents/internal/storage/sqlite"
+	"github.com/vietnguyen87/v-agents/internal/task"
+	"github.com/vietnguyen87/v-agents/internal/usage"
 )
 
 func TestLoopbackOnlyRejectsRemoteAndProxiedRequests(t *testing.T) {

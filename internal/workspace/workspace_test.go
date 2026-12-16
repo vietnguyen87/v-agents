@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"personal-ai-workspace/internal/domain"
+	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
 // TestBuildPromptEndsWithHandoff checks every category ends with the hand-off

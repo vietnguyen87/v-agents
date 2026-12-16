@@ -14,8 +14,8 @@ import (
 	"fmt"
 	"strings"
 
-	"personal-ai-workspace/internal/agent"
-	"personal-ai-workspace/internal/agent/clibin"
+	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/agent/clibin"
 )
 
 type Provider struct {
