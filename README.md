@@ -1,3 +1,5 @@
+<img src="apps/mobile/web/icon.svg" alt="V-Agents icon" width="96">
+
 # V-Agents
 
 Run Claude Code and Codex CLI on your own computer and supervise them from your phone: see what
