@@ -10,6 +10,8 @@ Everything runs on your computer in one Go program, `hostd`. Agents live in tmux
 keep running when you close the app. History is kept in SQLite. The phone app is a web page served
 by hostd, so there is nothing to install from an app store. No cloud service, no account.
 
+<img src="docs/assets/screenshot-work.png" alt="The Work tab on a phone: one task running, two waiting for approval" width="300">
+
 ## What you need
 
 | | |
@@ -192,3 +194,12 @@ rm -rf ~/.personal-ai-workspace                    # config, database, tokens, w
 
 Back up first (`./bin/hostd backup --out FILE`) if you may want the history again. Worktrees under
 `~/.personal-ai-workspace/worktrees` are deleted with the folder, including uncommitted work.
+
+## Contributing
+
+Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report security
+problems privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)
