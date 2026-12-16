@@ -5,7 +5,7 @@ change, open an issue first so we can agree on the shape before you spend time o
 
 ## Set up
 
-You need Go 1.26 or newer, git and tmux 3.0 or newer. The browser suite also needs Node.js (CI uses
+You need Go 1.26.12 or newer, git and tmux 3.0 or newer. The browser suite also needs Node.js (CI uses
 24); Playwright installs WebKit on its first run.
 
 ```bash
