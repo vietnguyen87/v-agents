@@ -50,6 +50,22 @@ adapter.
 [docs/architecture.md](docs/architecture.md) explains the layers, the task lifecycle and how
 approvals flow; [docs/api.md](docs/api.md) is the REST and WebSocket contract the phone app uses.
 
+## Adding an agent
+
+Each agent is an adapter in its own package under `internal/agent/` that implements
+`agent.Provider` (`internal/agent/provider.go`): detect the installed executable, launch it in a
+tmux session, and report usage. Agent state (approvals, questions, finished commands) comes from
+the agent's own hook or event interface, not from scraping its screen. Use these as references:
+
+- `internal/agent/claude` and `internal/agent/codex`: the two real adapters.
+- `internal/agent/mock`: the deterministic test agent every automated test uses.
+
+A provider declares what it supports in `agent.Capabilities` (structured events, approval from
+the phone, usage). An agent without structured events still runs and can be driven from the
+Terminal tab, but the phone shows less of what it is doing. Providers are registered in
+`internal/app/app.go`. Open an issue first to agree on how the agent reports approvals and
+questions.
+
 ## Pull requests
 
 - Branch from `main` and open the PR against `main`. Keep one change per PR.

@@ -2,9 +2,11 @@
 
 # V-Agents
 
-Run Claude Code and Codex CLI on your own computer and supervise them from your phone: see what
-each agent is doing, approve or reject its requests, answer it when it waits for you, and open its
-terminal.
+Run AI coding agents on your own computer and supervise them from your phone: see what each agent
+is doing, approve or reject its requests, answer it when it waits for you, and open its terminal.
+
+Claude Code and Codex CLI are supported today. Other agents plug in through one adapter
+interface; see [Adding an agent](CONTRIBUTING.md#adding-an-agent).
 
 Everything runs on your computer in one Go program, `hostd`. Agents live in tmux sessions, so they
 keep running when you close the app. History is kept in SQLite. The phone app is a web page served
