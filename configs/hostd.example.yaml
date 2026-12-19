@@ -28,9 +28,10 @@ workspace:
   default_base_ref: origin/master  # where a new worktree starts; fetched first. "" = the main checkout's HEAD
   default_isolation: worktree  # auto | worktree | none, for tasks that do not choose
   auto_archive_after_days: 7   # archive a finished task idle this many days; its worktree goes only if nothing is lost. 0 = off
-  # repositories:              # per registered repository name, overrides default_isolation
+  # repositories:              # per registered repository name, overrides default_isolation / default_base_ref
   #   <registered-name>:
   #     isolation: auto        # example: the first task runs in the main checkout, as before
+  #     base_ref: origin/main  # example: new worktrees of this repository start from origin/main
 
 agents:
   default_provider: claude

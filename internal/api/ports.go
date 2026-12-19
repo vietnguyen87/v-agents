@@ -44,7 +44,7 @@ type Tasks interface {
 	WorktreePreview(ctx context.Context, id string) (workspace.Preview, error)
 	RemoveWorktree(ctx context.Context, id, actor, lossHash string) (task.TaskResult, error)
 	HandleHook(ctx context.Context, provider, hookEvent, taskID, token string, body []byte) (agent.HookDecision, error)
-	DefaultBaseRef() string
+	DefaultBaseRef(repoName string) string
 	DefaultIsolation(repoName string) string
 	MaxConcurrent() int
 }

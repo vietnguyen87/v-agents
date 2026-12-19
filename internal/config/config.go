@@ -94,6 +94,9 @@ type WorkspaceConfig struct {
 type RepositorySettings struct {
 	// Isolation replaces default_isolation for this repository (empty: no override).
 	Isolation string `yaml:"isolation"`
+	// BaseRef replaces default_base_ref for this repository's new worktrees when the task
+	// names no start point (empty: no override). Same rules and fallbacks as default_base_ref.
+	BaseRef string `yaml:"base_ref"`
 }
 
 // ValidIsolation reports whether v is an isolation mode tasks accept.
@@ -255,6 +258,10 @@ func (c *Config) fill() {
 	c.Server.TLS.KeyFile = expandHome(c.Server.TLS.KeyFile)
 	c.Logging.File = expandHome(c.Logging.File)
 	c.Workspace.DefaultBaseRef = strings.TrimSpace(c.Workspace.DefaultBaseRef)
+	for name, r := range c.Workspace.Repositories {
+		r.BaseRef = strings.TrimSpace(r.BaseRef)
+		c.Workspace.Repositories[name] = r
+	}
 	c.Notifications.AppURL = strings.TrimRight(strings.TrimSpace(c.Notifications.AppURL), "/")
 	c.Notifications.WebPush.Subject = strings.TrimSpace(c.Notifications.WebPush.Subject)
 	if c.Notifications.WebPush.Subject == "" {
@@ -330,11 +337,8 @@ func (c Config) Validate() error {
 		return errors.New("tmux.session_prefix must be non-empty and contain no ':', '.' or spaces")
 	}
 	if ref := c.Workspace.DefaultBaseRef; ref != "" {
-		if err := domain.ValidateRef(ref); err != nil {
-			return fmt.Errorf("workspace.default_base_ref: %w", err)
-		}
-		if strings.HasSuffix(ref, "/HEAD") {
-			return fmt.Errorf("workspace.default_base_ref %q may point to a stale branch: name the branch (e.g. origin/master)", ref)
+		if err := validateBaseRef("workspace.default_base_ref", ref); err != nil {
+			return err
 		}
 	}
 	if !ValidIsolation(c.Workspace.DefaultIsolation) {
@@ -343,6 +347,11 @@ func (c Config) Validate() error {
 	for name, r := range c.Workspace.Repositories {
 		if r.Isolation != "" && !ValidIsolation(r.Isolation) {
 			return fmt.Errorf("workspace.repositories.%s.isolation %q must be auto, worktree or none", name, r.Isolation)
+		}
+		if r.BaseRef != "" {
+			if err := validateBaseRef("workspace.repositories."+name+".base_ref", r.BaseRef); err != nil {
+				return err
+			}
 		}
 	}
 	if raw := c.Notifications.WebhookURL; raw != "" {
@@ -381,6 +390,19 @@ func (c Config) Validate() error {
 	// let it give up first, which the daemon reads as the agent having stopped waiting.
 	if c.Approvals.TimeoutSeconds > 7000 {
 		return errors.New("approvals.timeout_seconds must be at most 7000")
+	}
+	return nil
+}
+
+// validateBaseRef applies the start point rules to the setting named key: a plain revision
+// (domain.ValidateRef), and not <remote>/HEAD, which can keep pointing at a branch the
+// remote no longer uses as its default.
+func validateBaseRef(key, ref string) error {
+	if err := domain.ValidateRef(ref); err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	if strings.HasSuffix(ref, "/HEAD") {
+		return fmt.Errorf("%s %q may point to a stale branch: name the branch (e.g. origin/master)", key, ref)
 	}
 	return nil
 }

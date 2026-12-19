@@ -128,3 +128,31 @@ func TestAllowedHosts(t *testing.T) {
 		t.Fatalf("AllowedHosts = %s, want %s", got, want)
 	}
 }
+
+func TestRepositoryBaseRef(t *testing.T) {
+	load := func(yaml string) (Config, error) {
+		p := filepath.Join(t.TempDir(), "c.yaml")
+		os.WriteFile(p, []byte(yaml), 0o600)
+		return Load(p)
+	}
+	cfg, err := load("workspace: {repositories: {be-tix: {base_ref: ' origin/main ', isolation: worktree}, other: {isolation: none}}}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Workspace.Repositories["be-tix"]; got.BaseRef != "origin/main" || got.Isolation != "worktree" {
+		t.Fatalf("be-tix = %+v, want base_ref origin/main (trimmed) next to isolation", got)
+	}
+	if got := cfg.Workspace.Repositories["other"].BaseRef; got != "" {
+		t.Fatalf("no base_ref must stay empty (no override), got %q", got)
+	}
+	if cfg.Workspace.DefaultBaseRef != "origin/master" {
+		t.Fatalf("a repository's base_ref must not change the default: %q", cfg.Workspace.DefaultBaseRef)
+	}
+	// Refused with the rules of default_base_ref, and the error names the repository.
+	for _, bad := range []string{"'--upload-pack=x'", "'a b'", "origin/HEAD", "'" + strings.Repeat("a", 201) + "'"} {
+		_, err := load("workspace: {repositories: {be-tix: {base_ref: " + bad + "}}}")
+		if err == nil || !strings.Contains(err.Error(), "workspace.repositories.be-tix.base_ref") {
+			t.Errorf("base_ref %s: error = %v, want one naming workspace.repositories.be-tix.base_ref", bad, err)
+		}
+	}
+}
