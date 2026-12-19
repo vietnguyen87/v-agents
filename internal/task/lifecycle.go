@@ -43,7 +43,8 @@ type CreateRequest struct {
 	Mode         string `json:"mode"`
 	Isolation    string `json:"isolation"` // auto | worktree | none; "" = the repository's or the configured default
 	// BranchFrom is where the task's worktree starts: a branch, remote-tracking ref or
-	// commit ("" = workspace.default_base_ref). Needs worktree isolation.
+	// commit ("" = the repository's base_ref, else workspace.default_base_ref). Needs worktree
+	// isolation.
 	BranchFrom string `json:"branch_from"`
 	Start      bool   `json:"start"`
 }
@@ -178,8 +179,28 @@ func (lc *Lifecycle) DefaultIsolation(repoName string) string {
 	return "auto"
 }
 
-// DefaultBaseRef is where a new worktree starts when the task names no start point.
-func (lc *Lifecycle) DefaultBaseRef() string { return lc.opt.DefaultBaseRef }
+// DefaultBaseRef is where a new worktree of a task in the named repository starts when the
+// task names no start point: the repository's configured base_ref, else the configured
+// default ("": the main checkout's HEAD).
+func (lc *Lifecycle) DefaultBaseRef(repoName string) string {
+	if v := lc.opt.RepoBaseRef[repoName]; v != "" {
+		return v
+	}
+	return lc.opt.DefaultBaseRef
+}
+
+// repoNameOf is the registered name of the task's repository, or "" when the task did not
+// choose one or it is no longer registered (then workspace defaults apply).
+func (lc *Lifecycle) repoNameOf(ctx context.Context, t domain.Task) string {
+	if t.RepositoryID == "" || len(lc.opt.RepoBaseRef) == 0 {
+		return ""
+	}
+	repo, err := lc.d.Workspace.FindRepository(ctx, t.RepositoryID)
+	if err != nil {
+		return ""
+	}
+	return repo.Name
+}
 
 // ByIDs returns the listed tasks, archived ones included, keyed by id. Unknown ids are absent.
 func (lc *Lifecycle) ByIDs(ctx context.Context, ids []string) (map[string]domain.Task, error) {

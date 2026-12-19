@@ -117,6 +117,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		config.Seconds(max(cfg.Resources.SampleIntervalSeconds, 2)), config.Seconds(cfg.Resources.AlertCooldownSeconds),
 		time.Duration(max(cfg.Resources.MetricRetentionHours, 1))*time.Hour)
 
+	repoIso, repoBase := repoSettings(cfg, a.Workspace, log)
 	a.Tasks = task.NewManager(task.Deps{
 		Tasks: sqlite.NewTaskRepo(db), Sessions: sqlite.NewAgentSessionRepo(db), Checks: sqlite.NewCheckRunRepo(db),
 		Tx: a.Tx, Now: a.Clock, Runner: a.Tmux, Workspace: a.Workspace, Providers: a.Providers, Approvals: a.Approvals,
@@ -125,7 +126,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		MaxConcurrent: cfg.Agents.MaxConcurrentTasks, TasksDir: cfg.TasksDir(), SessionPrefix: cfg.Tmux.SessionPrefix,
 		HostdPath: opt.HostdPath, HookURL: a.HookURL(), DefaultProvider: cfg.Agents.DefaultProvider,
 		DefaultBaseRef: cfg.Workspace.DefaultBaseRef, DefaultIsolation: cfg.Workspace.DefaultIsolation,
-		RepoIsolation:    repoIsolation(cfg, a.Workspace, log),
+		RepoIsolation: repoIso, RepoBaseRef: repoBase,
 		AutoArchiveAfter: time.Duration(cfg.Workspace.AutoArchiveAfterDays) * 24 * time.Hour,
 	})
 	a.Monitor.SetCounter(a.Tasks)
@@ -333,18 +334,21 @@ func (a *App) Close() {
 	}
 }
 
-// repoIsolation maps repository names to their configured isolation. Names that are not
-// registered yet are logged (likely a typo) but kept, so registering the repository later
-// picks the setting up without a restart.
-func repoIsolation(cfg config.Config, ws *workspace.Manager, log *slog.Logger) map[string]string {
-	out := map[string]string{}
+// repoSettings maps repository names to their configured isolation and start point. Names
+// that are not registered yet are logged (likely a typo) but kept, so registering the
+// repository later picks the settings up without a restart.
+func repoSettings(cfg config.Config, ws *workspace.Manager, log *slog.Logger) (isolation, baseRef map[string]string) {
+	isolation, baseRef = map[string]string{}, map[string]string{}
 	for name, r := range cfg.Workspace.Repositories {
 		if r.Isolation != "" {
-			out[name] = r.Isolation
+			isolation[name] = r.Isolation
+		}
+		if r.BaseRef != "" {
+			baseRef[name] = r.BaseRef
 		}
 		if _, err := ws.FindRepository(context.Background(), name); err != nil {
 			log.Warn("workspace.repositories: no registered repository has this name; the setting applies once one does", "name", name)
 		}
 	}
-	return out
+	return isolation, baseRef
 }

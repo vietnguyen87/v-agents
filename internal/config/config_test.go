@@ -55,10 +55,10 @@ func TestRemoteExposureRules(t *testing.T) {
 		{"base ref remote HEAD", "workspace: {default_base_ref: origin/HEAD}", "default_base_ref"},
 		{"isolation none", "workspace: {default_isolation: none}", ""},
 		{"isolation unknown", "workspace: {default_isolation: always}", "default_isolation"},
-		{"repo isolation", "workspace: {repositories: {be-tix: {isolation: auto}}}", ""},
+		{"repo isolation", "workspace: {repositories: {my-app: {isolation: auto}}}", ""},
 		{"auto-archive off", "workspace: {auto_archive_after_days: 0}", ""},
 		{"auto-archive negative", "workspace: {auto_archive_after_days: -1}", "auto_archive_after_days"},
-		{"repo isolation unknown", "workspace: {repositories: {be-tix: {isolation: sometimes}}}", "repositories.be-tix.isolation"},
+		{"repo isolation unknown", "workspace: {repositories: {my-app: {isolation: sometimes}}}", "repositories.my-app.isolation"},
 		{"approval window within the hook wait", "approvals: {timeout_seconds: 7000}", ""},
 		{"approval window longer than the hook wait", "approvals: {timeout_seconds: 7201}", "at most 7000"},
 	}
@@ -126,5 +126,33 @@ func TestAllowedHosts(t *testing.T) {
 	want := "localhost,127.0.0.1,::1,100.101.102.103,v-agents.tail1.ts.net,dev.example"
 	if got != want {
 		t.Fatalf("AllowedHosts = %s, want %s", got, want)
+	}
+}
+
+func TestRepositoryBaseRef(t *testing.T) {
+	load := func(yaml string) (Config, error) {
+		p := filepath.Join(t.TempDir(), "c.yaml")
+		os.WriteFile(p, []byte(yaml), 0o600)
+		return Load(p)
+	}
+	cfg, err := load("workspace: {repositories: {my-app: {base_ref: ' origin/main ', isolation: worktree}, other: {isolation: none}}}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Workspace.Repositories["my-app"]; got.BaseRef != "origin/main" || got.Isolation != "worktree" {
+		t.Fatalf("my-app = %+v, want base_ref origin/main (trimmed) next to isolation", got)
+	}
+	if got := cfg.Workspace.Repositories["other"].BaseRef; got != "" {
+		t.Fatalf("no base_ref must stay empty (no override), got %q", got)
+	}
+	if cfg.Workspace.DefaultBaseRef != "origin/master" {
+		t.Fatalf("a repository's base_ref must not change the default: %q", cfg.Workspace.DefaultBaseRef)
+	}
+	// Refused with the rules of default_base_ref, and the error names the repository.
+	for _, bad := range []string{"'--upload-pack=x'", "'a b'", "origin/HEAD", "'" + strings.Repeat("a", 201) + "'"} {
+		_, err := load("workspace: {repositories: {my-app: {base_ref: " + bad + "}}}")
+		if err == nil || !strings.Contains(err.Error(), "workspace.repositories.my-app.base_ref") {
+			t.Errorf("base_ref %s: error = %v, want one naming workspace.repositories.my-app.base_ref", bad, err)
+		}
 	}
 }

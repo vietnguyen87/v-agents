@@ -44,8 +44,10 @@ type Options struct {
 	HookURL         string // loopback base URL hooks post to
 	DefaultProvider string
 	PollInterval    time.Duration
-	// DefaultBaseRef is where a new worktree starts when the task names none ("": HEAD).
+	// DefaultBaseRef is where a new worktree starts when the task names none ("": HEAD);
+	// RepoBaseRef overrides it per registered repository name.
 	DefaultBaseRef string
+	RepoBaseRef    map[string]string
 	// DefaultIsolation applies when a task does not choose ("": auto); RepoIsolation
 	// overrides it per registered repository name.
 	DefaultIsolation string

@@ -48,16 +48,17 @@ func (lc *Lifecycle) prepareWorktree(ctx context.Context, t domain.Task) {
 		Payload: map[string]any{"kind": "include_copy", "detail": warningDetail(lines)}})
 }
 
-// startPoint picks the commit a new worktree starts at: the task's base_ref, else the
-// configured default. A remote-tracking ref is fetched first; a failed fetch falls back to
-// the local ref with a "base_fetch" warning. A missing default ref falls back to HEAD ("")
-// with a "base_ref_missing" warning; a missing ref the user chose fails the launch.
+// startPoint picks the commit a new worktree starts at: the task's base_ref, else its
+// repository's configured base_ref, else the configured default. A remote-tracking ref is
+// fetched first; a failed fetch falls back to the local ref with a "base_fetch" warning. A
+// missing configured ref falls back to HEAD ("") with a "base_ref_missing" warning; a
+// missing ref the user chose fails the launch.
 // Callers hold lc.mu: the fetch is bounded by workspace's fetch timeout.
 func (lc *Lifecycle) startPoint(ctx context.Context, t domain.Task) (commit string, warning *event.Draft, err error) {
 	ws := lc.d.Workspace
 	ref, chosen := t.BaseRef, t.BaseRef != ""
 	if !chosen {
-		ref = lc.opt.DefaultBaseRef
+		ref = lc.DefaultBaseRef(lc.repoNameOf(ctx, t))
 	}
 	if ref == "" {
 		return "", nil, nil
