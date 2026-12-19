@@ -153,7 +153,7 @@ Side effect: the test build's hook trust is stored in `~/.codex/config.toml`, so
 task started by your own hostd asks for "Hooks need review" once more.
 
 ## Not verified here
-- Worktree lifecycle on a real repository (a real Claude task on `be-paylater` with that repository's
+- Worktree lifecycle on a real repository (a real Claude task on `repo-a` with that repository's
   own `.worktreeinclude`): pending, it needs the user's file. The self-test and unit tests use
   sandbox repositories only. See the [roadmap](project-roadmap.md).
 - FortiClient VPN, LAN-from-phone and Tailscale connectivity: configuration paths are

@@ -54,4 +54,4 @@ The "nothing the agent configures runs as hostd" invariant had been checked agai
 - Phone check: a long or multi-line Bash command shows in full and offers only Review/Reject in the Inbox; a short one keeps quick Approve.
 - Run `tests/real_codex_test.go` once to see whether Codex sends `tool_input.command` as an array. If so, the target falls back to JSON and newlines are not flagged.
 - Open low items: runs of blank lines can push a tail out of view (the line count and risk high are shown), and the `failures` map is never pruned.
-- Next security round: S6–S9 and govulncheck. S2 stays with the user (be-tix settings).
+- Next security round: S6–S9 and govulncheck. S2 stays with the user (repo-b settings).
