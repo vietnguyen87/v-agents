@@ -221,7 +221,7 @@ of the agent's latest response); D, E and I are built and tested together.
  [install](install.md#local-files-in-worktrees).
   - Checked: `go test ./...`; `hostd --self-test` 12/12, including `worktree_lifecycle`; unit
   tests on temp git repositories for the copy rules and caps.
-  - Real check 2026-12-03 on `be-paylater` (Claude task): its `.worktreeinclude` (CLAUDE.md,
+  - Real check 2026-12-03 on `repo-a` (Claude task): its `.worktreeinclude` (CLAUDE.md,
   AGENTS.md, `.env.local.debug`, `.claude/settings.local.json`) copied 4 files and the agent
   followed the repository's CLAUDE.md. `.worktreeinclude` is in `~/.gitignore_global` so it
   is never committed to a team repository; hostd reads it either way.
@@ -235,7 +235,7 @@ of the agent's latest response); D, E and I are built and tested together.
   - Checked: `go test ./...`; `hostd --self-test` 12/12; unit tests on temp git repositories
   (blockers, losses, reflog, branch rules, restore); web app at 390 px (preview sheet,
   "Remove worktree", "(worktree removed)" in the Branch row).
-  - Real check 2026-12-03 on `be-paylater`: the agent wrote an ignored `plans/` report; Archive
+  - Real check 2026-12-03 on `repo-a`: the agent wrote an ignored `plans/` report; Archive
   kept the worktree with an Inbox note listing `plans/ — 1 files`; "Remove worktree" after
   confirming removed the folder and the empty `agent/<id>` branch; the main checkout was
   untouched. Resume of that task afterwards recreated the worktree on a new `agent/<id>`
@@ -245,7 +245,7 @@ of the agent's latest response); D, E and I are built and tested together.
   `agent/<id>` branch the database does not know; a re-launch then fails with "branch already
   exists" until that branch is deleted by hand.
   - **Lock note (accepted 2026-12-03):** worktree creation, restore and the include copy run
-  while the task manager's lock is held. Measure on `be-paylater`; revisit if status updates
+  while the task manager's lock is held. Measure on `repo-a`; revisit if status updates
   stall.
 - ~~**#X Auto-archive Done tasks after N days (added 2026-12-06, proposed by the user).**~~ **Done 2026-12-09:** `workspace.auto_archive_after_days` (default 7, 0 = off), checked hourly by the monitor; on the live database (2026-12-09) the first round would archive 4 tasks, none with a worktree. Mark
  done keeps the worktree on purpose: the Changes view reads it and Resume continues in it.
@@ -329,11 +329,11 @@ of the agent's latest response); D, E and I are built and tested together.
   often they follow it for 1–2 weeks; only then consider reading `State:` for an Inbox badge,
   as a separate item.
   - Real check 2026-12-05 (phase 1 deployed to launchd, three interactive tasks): **partly**.
-  Claude coding (be-paylater): full hand-off with `Checks` commands, one check skipped with a
+  Claude coding (repo-a): full hand-off with `Checks` commands, one check skipped with a
   reason, `Next` with an owner, about 12 lines in Vietnamese, but a summary paragraph comes
-  before `State:`. Codex coding (be-train): starts with `State: done | Confidence: HIGH`,
+  before `State:`. Codex coding (repo-d): starts with `State: done | Confidence: HIGH`,
   `Checks` shows blocked then passed on retry, no `Unclear`, `Risk` or `Next`. Claude research
-  (be-bus): a 7,492-character analysis with diagrams, then the hand-off (`Confidence: MED`,
+  (repo-c): a 7,492-character analysis with diagrams, then the hand-off (`Confidence: MED`,
   `Checks` none run, `Next` offers to write a file). The Inbox keeps the first 4,000
   characters, so the hand-off never reached the phone. Quick follow-ups got one or two lines
   from both providers. Open: the instruction says "end your reply with" a hand-off while the
@@ -341,7 +341,7 @@ of the agent's latest response); D, E and I are built and tested together.
   the reply instead of leaving it out. Fixed the same day (plan D6): the hand-off now opens
   the final reply, and tasks told not to modify files offer a file instead of pasting long
   material.
-  - Re-check 2026-12-05 (Claude research, be-bus): **passed**. The reply opens with `State: done
+  - Re-check 2026-12-05 (Claude research, repo-c): **passed**. The reply opens with `State: done
   (…). Confidence: MED`, `Checks` says nothing was run (static reading), `Unclear` raises a
   likely bug (a status-3 order cannot be paid again), `Next` names the owner and offers a file
   in `plans/reports/`; all of it shows in the Inbox. Still open, moved to the follow-up: the
@@ -352,7 +352,7 @@ of the agent's latest response); D, E and I are built and tested together.
   waiting-for-input notifications with `State:`, per provider; Codex `Next`; long material
   pasted into replies; how often the diff or terminal was still opened just to see the state.
 - ~~**#R Choose the starting point of a task (added 2026-12-05).**~~ **Done 2026-12-05;
- checked on the iPhone with be-tix 2026-12-06** (main checkout on a feature branch: the default
+ checked on the iPhone with repo-b 2026-12-06** (main checkout on a feature branch: the default
  task started from fetched `origin/master` without its 3 commits; "Branch from" the feature branch
  started at its head; VPN off gave the `base_fetch` warning and the task ran). A new worktree starts from `origin/master`
  (`workspace.default_base_ref`), fetched first; if the fetch fails it uses the local ref and the
@@ -458,7 +458,7 @@ of the agent's latest response); D, E and I are built and tested together.
  `lockout` self-test steps. Phone check 2026-12-06 through the ts.net URL: the app connects (no
  421, no lockout) and a high-risk `rm -rf …` approval showed whole and was rejected from the
  phone. Not seen on the device: Review in place of quick Approve for a long command (self-test
- only). Next round: S6–S9 and govulncheck; S2 is the user's be-tix settings.
+ only). Next round: S6–S9 and govulncheck; S2 is the user's repo-b settings.
 - **#F Protect the token without a native app.** Per-device tokens with expiry or sliding
  expiry, plus "sign out other devices". Covers most of the reason for item 8.
 - **Setup diagnostics (conditional).** Add `hostd doctor` and guided connection checks

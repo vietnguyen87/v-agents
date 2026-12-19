@@ -55,10 +55,10 @@ func TestRemoteExposureRules(t *testing.T) {
 		{"base ref remote HEAD", "workspace: {default_base_ref: origin/HEAD}", "default_base_ref"},
 		{"isolation none", "workspace: {default_isolation: none}", ""},
 		{"isolation unknown", "workspace: {default_isolation: always}", "default_isolation"},
-		{"repo isolation", "workspace: {repositories: {be-tix: {isolation: auto}}}", ""},
+		{"repo isolation", "workspace: {repositories: {repo-b: {isolation: auto}}}", ""},
 		{"auto-archive off", "workspace: {auto_archive_after_days: 0}", ""},
 		{"auto-archive negative", "workspace: {auto_archive_after_days: -1}", "auto_archive_after_days"},
-		{"repo isolation unknown", "workspace: {repositories: {be-tix: {isolation: sometimes}}}", "repositories.be-tix.isolation"},
+		{"repo isolation unknown", "workspace: {repositories: {repo-b: {isolation: sometimes}}}", "repositories.repo-b.isolation"},
 		{"approval window within the hook wait", "approvals: {timeout_seconds: 7000}", ""},
 		{"approval window longer than the hook wait", "approvals: {timeout_seconds: 7201}", "at most 7000"},
 	}
