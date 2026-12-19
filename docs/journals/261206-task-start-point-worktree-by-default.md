@@ -3,7 +3,7 @@
 **Date**: 2026-12-05 22:30 – 2026-12-06 10:20
 **Severity**: High (security finding, fixed before deploy)
 **Component**: `workspace` (start point, fetch), task launch and create, config, `/api/v1/repositories`, new-task form
-**Status**: Implemented and tested; deploy to launchd and the phone check on be-tix pending
+**Status**: Implemented and tested; deploy to launchd and the phone check on repo-b pending
 
 ## What Happened
 
@@ -19,7 +19,7 @@ The feature took an evening; the fetch hardening took two review rounds. I treat
 - Silent staleness: with a narrow `remote.origin.fetch`, `git fetch origin master` succeeded without moving `origin/master`. Explicit refspec `+refs/heads/B:refs/remotes/R/B`, resolve by full name (a local branch called `origin/master` can no longer shadow it), `<remote>/HEAD` refused.
 - Default `worktree` broke two self-test steps that silently relied on `auto`; the sandbox helper now asks for `auto` explicitly and the sandbox repo got a bare origin. The concurrency step kept passing while no longer testing `auto` — caught by reading, not by a failure.
 - Web form preselected `worktree` for a plain directory, and the server refuses an explicit worktree outside git: a regression only the reviewer saw.
-- Step 0 fetch from be-paylater with the launchd environment: connect timeout after 10 s (VPN off), so the fallback path is proven on the real host; SSH auth is not.
+- Step 0 fetch from repo-a with the launchd environment: connect timeout after 10 s (VPN off), so the fallback path is proven on the real host; SSH auth is not.
 
 ## What We Tried
 
@@ -39,4 +39,4 @@ The codebase's invariant ("nothing the agent configures may run as hostd") was w
 ## Next Steps
 
 - Deploy to launchd when no task is running (asks the user first).
-- Phone check on be-tix (main checkout on `feat/make-payment-outcome-metric`): default task diff shows only its own work; one "Branch from" task; one with VPN off showing the warning. Check SSH auth from launchd with VPN on.
+- Phone check on repo-b (main checkout on `feat/some-feature`): default task diff shows only its own work; one "Branch from" task; one with VPN off showing the warning. Check SSH auth from launchd with VPN on.
