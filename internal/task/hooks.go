@@ -302,5 +302,10 @@ func (h *HookHandler) onStatusLine(ctx context.Context, provider string, body []
 		limits = append(limits, agent.Limit{Window: w.name, UsedPercent: *x.Used, WindowMinutes: w.minutes,
 			ResetsAt: time.Unix(x.Resets, 0).UTC(), ObservedAt: now})
 	}
-	return h.d.Usage.RecordLimits(ctx, provider, limits)
+	// The line refreshes every few seconds: a failed write is logged quietly, not answered
+	// with an error that the API would log as a warning each time.
+	if err := h.d.Usage.RecordLimits(ctx, provider, limits); err != nil {
+		h.d.Log.Debug("storing status line limits failed", "provider", provider, "err", err)
+	}
+	return nil
 }

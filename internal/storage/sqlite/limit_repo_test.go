@@ -78,3 +78,46 @@ func TestLimitRepoSkipsBrokenValue(t *testing.T) {
 		t.Fatalf("latest = %+v", got)
 	}
 }
+
+// Within one window (same reset time) usage only rises, so a newer reading with a lower
+// percentage is an older reading reported late (an idle Claude session redrawing its status
+// line) and is not kept; nor is a reading of an earlier window. A reading of the next window
+// replaces the stored one even when its percentage is lower.
+func TestLimitRepoKeepsTheHighestReadingOfAWindow(t *testing.T) {
+	db, _ := openTx(t)
+	ctx := context.Background()
+	repo := NewLimitRepo(db)
+	t0 := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	reset := t0.Add(3 * time.Hour)
+	save := func(used float64, resets, seen time.Time) {
+		t.Helper()
+		if err := repo.Save(ctx, "claude", []domain.PlanLimit{{Window: "five_hour", UsedPercent: used, WindowMinutes: 300, ResetsAt: resets, ObservedAt: seen}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	latest := func() domain.PlanLimit {
+		t.Helper()
+		got, err := repo.Latest(ctx)
+		if err != nil || len(got["claude"]) != 1 {
+			t.Fatalf("latest %v %v", got, err)
+		}
+		return got["claude"][0]
+	}
+	save(40, reset, t0)
+	save(9, reset, t0.Add(time.Minute)) // idle session, same window
+	if l := latest(); l.UsedPercent != 40 {
+		t.Fatalf("kept %v%%, want 40 (a late lower reading of the same window)", l.UsedPercent)
+	}
+	save(45, reset, t0.Add(2*time.Minute))
+	if l := latest(); l.UsedPercent != 45 || !l.ObservedAt.Equal(t0.Add(2*time.Minute)) {
+		t.Fatalf("latest %+v, want 45 observed at +2m", l)
+	}
+	save(60, reset.Add(-5*time.Hour), t0.Add(3*time.Minute)) // an earlier window
+	if l := latest(); l.UsedPercent != 45 {
+		t.Fatalf("kept %v%%, want 45 (an earlier window's reading)", l.UsedPercent)
+	}
+	save(2, reset.Add(5*time.Hour), t0.Add(4*time.Hour)) // the next window
+	if l := latest(); l.UsedPercent != 2 || !l.ResetsAt.Equal(reset.Add(5*time.Hour)) {
+		t.Fatalf("latest %+v, want the next window at 2%%", l)
+	}
+}

@@ -347,8 +347,6 @@ func restore(args []string) int {
 	return 0
 }
 
-// hook forwards one provider hook event (stdin JSON) to the daemon. It never blocks
-// the agent on failure: with no answer, the provider continues with its own flow.
 // statusline is the status line command of hostd's Claude tasks (their settings name it): it
 // sends the plan limits Claude Code passes on stdin to the daemon and prints the owner's own
 // status line (--run, through /bin/sh) from the same input. It never prints a hostd error.
@@ -365,6 +363,8 @@ func statusline(args []string) int {
 	return 0
 }
 
+// hook forwards one provider hook event (stdin JSON) to the daemon. It never blocks
+// the agent on failure: with no answer, the provider continues with its own flow.
 func hook(args []string) int {
 	fs := flag.NewFlagSet("hook", flag.ExitOnError)
 	provider := fs.String("provider", "claude", "provider id")
