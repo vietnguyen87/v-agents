@@ -63,6 +63,9 @@ type taskRow struct {
 	StartedAt         *time.Time
 	FinishedAt        *time.Time
 	LastActivityAt    time.Time
+
+	// Stored as a JSON array; "" (tasks recorded before it existed, or none) reads as nil.
+	AcceptanceCriteria []string `gorm:"serializer:json;not null"`
 }
 
 func (taskRow) TableName() string { return "tasks" }

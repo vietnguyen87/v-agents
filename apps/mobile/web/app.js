@@ -283,6 +283,8 @@ async function openTask(id) {
   // RUNNING there, so a second Send is refused).
   const canReply = !!d.can_reply;
   const techOpen = sheetShows(key) && !!$('#sheetContent details.tech[open]');
+  const criteriaOpen = sheetShows(key) && !!$('#sheetContent details.criteria[open]');
+  const criteria = t.acceptance_criteria || [];
   openSheet(t.title, `
     ${statusPill(t.status)}
     ${t.status_reason ? `<div class="meta">${esc(t.status_reason)}</div>` : ''}
@@ -294,6 +296,8 @@ async function openTask(id) {
     ${t.working_dir ? `<h3>Checks</h3><div id="checks" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>
     <h3>Changes</h3><div id="changes" data-task="${esc(t.id)}" data-ref="${esc(t.base_ref || '')}"><div class="meta">Loading…</div></div>` : ''}
     ${t.description ? `<h3>Description</h3><div class="card">${esc(t.description)}</div>` : ''}
+    ${criteria.length ? `<details class="adv criteria"${criteriaOpen ? ' open' : ''}><summary>Acceptance criteria (${criteria.length})</summary>
+      <ol class="card">${criteria.map((c) => `<li>${esc(c)}</li>`).join('')}</ol></details>` : ''}
     <details class="adv tech"${techOpen ? ' open' : ''}><summary>Technical details</summary>
     <dl class="kv card">
       <dt>Task ID</dt><dd class="mono">${esc(t.id)}</dd>
@@ -679,6 +683,7 @@ async function newTaskForm() {
   openSheet('New task', `
     <form id="taskForm">
       <div class="field"><label>Instructions</label><textarea name="description" required placeholder="What should the agent do?"></textarea></div>
+      <div class="field"><label>Acceptance criteria (optional, one per line)</label><textarea name="acceptance_criteria" rows="3" placeholder="What must be true when the task is done?"></textarea></div>
       <div class="field"><label>Repository</label><select name="repository_id">${S.repos.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}<option value="">— use a directory —</option></select></div>
       <details class="adv"><summary>Advanced options</summary>
         <div class="field"><label>Title (optional)</label><input name="title" maxlength="200" placeholder="First line of the instructions"></div>
@@ -781,6 +786,9 @@ async function submitTask(form) {
   body.start = f.get('start') === 'on';
   if (!String(body.title || '').trim()) body.title = titleFrom(body.description);
   if (!body.title) { toast('Write what the agent should do first', 'error'); form.elements.description.focus(); return; }
+  // One criterion per non-empty line; hostd checks the count and length.
+  const criteria = String(body.acceptance_criteria || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (criteria.length) body.acceptance_criteria = criteria; else delete body.acceptance_criteria;
   // One request at a time: a second tap while the first is still fetching makes a duplicate task.
   const btn = form.querySelector('button.primary');
   const label = btn.textContent;

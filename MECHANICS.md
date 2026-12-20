@@ -34,6 +34,7 @@ number). There was no reference video to measure against.
 | Worktree isolation | default worktree (`workspace.default_isolation`, per-repo override); auto: new worktree when another active task uses the same repo | spec §7.1, user 2026-12-05 |
 | Worktree start point | `origin/master`, fetched first (30 s cap, 10 s connect timeout); local ref + Inbox warning if the fetch fails | user 2026-12-05 |
 | Task title / description limits | 200 / 20 000 characters | estimated |
+| Acceptance criteria per task | at most 10, each 1–300 characters after trimming (control characters become spaces); fixed at creation | user 2026-12-20 |
 | Categories | coding, code review, testing, debugging, research, design, documentation, operations | spec §7.1 |
 
 ## Approvals

@@ -157,6 +157,10 @@ session and nothing important is under Unclear; MED when checks are partial or r
 assumptions; LOW when key checks were skipped or blocked, or the root cause is not proven.
 Never say a check passed unless you ran it in this session.`
 
+// criteriaHandoff is the hand-off instruction's extra line for a task with acceptance
+// criteria. Like the rest of the hand-off, the app does not parse the answer.
+const criteriaHandoff = `Acceptance criteria: answer each number above: met, not met or not checked, with the check that shows it.`
+
 // handoffFocus adds one category-specific line after the hand-off instruction.
 // Categories without an entry get no extra line.
 var handoffFocus = map[string]string{
@@ -185,11 +189,21 @@ func BuildPrompt(t domain.Task) string {
 		b.WriteString("\n\n")
 		b.WriteString(d)
 	}
+	if len(t.AcceptanceCriteria) > 0 {
+		b.WriteString("\n\nAcceptance criteria:")
+		for i, c := range t.AcceptanceCriteria {
+			fmt.Fprintf(&b, "\n%d. %s", i+1, c)
+		}
+	}
 	if t.WorktreePath != "" {
 		b.WriteString("\n\nYou are working in an isolated git worktree on branch " + t.Branch + ".")
 	}
 	b.WriteString("\n\n")
 	b.WriteString(handoffInstruction)
+	if len(t.AcceptanceCriteria) > 0 {
+		b.WriteString("\n\n")
+		b.WriteString(criteriaHandoff)
+	}
 	if f := handoffFocus[t.Category]; f != "" {
 		b.WriteString("\n\nFor this task: ")
 		b.WriteString(f)

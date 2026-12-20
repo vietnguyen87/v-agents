@@ -100,6 +100,7 @@
       "working_dir": "/golden/gone/task-done"
     },
     "task": {
+      "acceptance_criteria": [],
       "archived": false,
       "base_commit": "",
       "base_ref": "",

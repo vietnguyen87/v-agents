@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 // The sandbox the webServer started (see playwright.config.ts).
 export type Sandbox = { url: string; token: string; repo: string };
 
-export type Task = { id: string; title: string; status: string; mode: string; session_id?: string; repo_name?: string; worktree_live?: boolean };
+export type Task = { id: string; title: string; status: string; mode: string; session_id?: string; repo_name?: string; worktree_live?: boolean;
+  acceptance_criteria?: string[] };
 type Note = { id: string; type: string; read_at?: string | null };
 export type TaskDetail = { task: Task; notifications: Note[]; approvals: { id: string; status: string }[];
   actions?: { id: string; label: string }[]; can_reply?: boolean };

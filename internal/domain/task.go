@@ -85,6 +85,10 @@ type Task struct {
 	StartedAt         *time.Time
 	FinishedAt        *time.Time
 	LastActivityAt    time.Time
+
+	// AcceptanceCriteria are what "done" means, fixed at creation and sent in the prompt
+	// of every new session. Each is one line of at most 300 characters; nil = none.
+	AcceptanceCriteria []string
 }
 
 // Transition is a validated status change of a task, ready to be stored.
