@@ -106,6 +106,9 @@ func TestTranscriptUsageByModel(t *testing.T) {
 	if u.InputTokens != 6 || u.OutputTokens != 18 || u.CacheReadTokens != 150 || u.CacheCreationTokens != 20 || u.CostUSD != nil {
 		t.Errorf("totals = %+v, want the sums of the split and no cost", u)
 	}
+	if u.SourceFile != "sess-1.jsonl" {
+		t.Errorf("source file = %q, want the transcript's name (its counts are cumulative)", u.SourceFile)
+	}
 }
 
 // A session's transcript is found by its id under ~/.claude/projects; an id that could

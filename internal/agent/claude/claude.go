@@ -222,7 +222,7 @@ func transcriptUsage(path string) (*agent.Usage, error) {
 		m.CacheReadTokens += agent.Num(mu.usage, "cache_read_input_tokens")
 		m.CacheCreationTokens += agent.Num(mu.usage, "cache_creation_input_tokens")
 	}
-	res := &agent.Usage{Source: "claude transcript"}
+	res := &agent.Usage{Source: "claude transcript", SourceFile: filepath.Base(path)} // a resume appends to the same file
 	for _, name := range slices.Sorted(maps.Keys(byModel)) {
 		m := *byModel[name]
 		res.ByModel = append(res.ByModel, m)

@@ -74,6 +74,10 @@ type Usage struct {
 	CacheCreationTokens int64
 	CostUSD             *float64
 	Source              string
+	// SourceFile names the transcript or rollout file the counters were read from, when they
+	// are cumulative for that file (a resumed session reads the same file again); "" when
+	// they cover one run only.
+	SourceFile string
 	// ByModel splits the counters above by the model the agent named in its transcript;
 	// empty when the source names none. When set, the counters are its sums.
 	ByModel []ModelUsage

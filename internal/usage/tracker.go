@@ -46,7 +46,7 @@ func (t *Tracker) Record(ctx context.Context, taskID, provider, sessionID string
 // by model, so a session with a cost keeps one row.
 func sessionRows(taskID, provider, sessionID string, u *agent.Usage, created, updated time.Time) []domain.AgentUsage {
 	base := domain.AgentUsage{TaskID: taskID, Provider: provider, SessionID: sessionID, Source: u.Source,
-		CreatedAt: created, UpdatedAt: updated}
+		SourceFile: u.SourceFile, CreatedAt: created, UpdatedAt: updated}
 	if len(u.ByModel) == 0 || u.CostUSD != nil {
 		r := base
 		r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheCreationTokens =

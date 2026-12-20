@@ -56,6 +56,9 @@ func TestRolloutUsageLastEventWins(t *testing.T) {
 	if u.CostUSD != nil || u.Source != "codex rollout" {
 		t.Errorf("cost %v source %q: Codex reports no cost", u.CostUSD, u.Source)
 	}
+	if u.SourceFile != "rollout-2026-12-07T10-40-48-abc.jsonl" {
+		t.Errorf("source file = %q, want the rollout's name (its counts are cumulative)", u.SourceFile)
+	}
 	want := agent.ModelUsage{Model: "gpt-6.3-astra", InputTokens: 5000, OutputTokens: 300, CacheReadTokens: 15000}
 	if len(u.ByModel) != 1 || u.ByModel[0] != want {
 		t.Errorf("by model = %+v, want the last turn_context model with every token", u.ByModel)
@@ -116,7 +119,8 @@ func TestHeadlessUsageUncachedInput(t *testing.T) {
 {"type":"turn.completed","usage":{"input_tokens":30,"cached_input_tokens":40,"output_tokens":2}}
 `), 0o600)
 	u, err := (&Provider{}).Usage(agent.UsageSource{LogPath: log})
-	if err != nil || u == nil || u.InputTokens != 40 || u.CacheReadTokens != 100 || u.OutputTokens != 7 || u.Source != "codex exec --json" {
+	if err != nil || u == nil || u.InputTokens != 40 || u.CacheReadTokens != 100 || u.OutputTokens != 7 || u.Source != "codex exec --json" ||
+		u.SourceFile != "" { // one run's own counts, not cumulative over resumes
 		t.Fatalf("usage = %+v, %v; want input 40 (100-60, 30-40 floored), cache 100, output 7", u, err)
 	}
 }

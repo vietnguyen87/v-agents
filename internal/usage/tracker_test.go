@@ -135,13 +135,14 @@ func TestRecordOneRowPerModel(t *testing.T) {
 	ctx := context.Background()
 	repo := &memRepo{}
 	tr := NewTracker(repo, nil, fixed)
-	u := &agent.Usage{InputTokens: 4, OutputTokens: 30, Source: "claude transcript", ByModel: []agent.ModelUsage{
+	u := &agent.Usage{InputTokens: 4, OutputTokens: 30, Source: "claude transcript", SourceFile: "a.jsonl", ByModel: []agent.ModelUsage{
 		{Model: "opus", InputTokens: 3, OutputTokens: 20}, {Model: "sonnet", InputTokens: 1, OutputTokens: 10}}}
 	if err := tr.Record(ctx, "t1", "claude", "s1", u); err != nil {
 		t.Fatal(err)
 	}
 	if len(repo.rows) != 2 || repo.rows[0].Model != "opus" || repo.rows[0].OutputTokens != 20 || repo.rows[1].Model != "sonnet" ||
-		repo.rows[1].InputTokens != 1 || repo.rows[1].Source != "claude transcript" || repo.rows[1].Provider != "claude" {
+		repo.rows[1].InputTokens != 1 || repo.rows[1].Source != "claude transcript" || repo.rows[1].Provider != "claude" ||
+		repo.rows[0].SourceFile != "a.jsonl" || repo.rows[1].SourceFile != "a.jsonl" {
 		t.Fatalf("rows = %+v, want one per model", repo.rows)
 	}
 	u = &agent.Usage{OutputTokens: 50, ByModel: []agent.ModelUsage{{Model: "opus", OutputTokens: 50}}}
