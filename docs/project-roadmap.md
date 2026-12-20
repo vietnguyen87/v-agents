@@ -103,7 +103,10 @@ of the agent's latest response); D, E and I are built and tested together.
  by default).
 - ~~**#D Quick reply from the Inbox.**~~ **Done 2026-12-03.** `POST /api/v1/tasks/{id}/reply`
  types one line + Enter only while the task is still waiting (409 otherwise); the Inbox has
- the chips "Continue", "Yes, go ahead", "Run the tests" and a free-text field.
+ the chips "Continue", "Yes, go ahead", "Run the tests" and a free-text field. **The chips were
+ removed from the app on 2026-12-20:** no audited reply had their length, and "Run the tests"
+ was easily mistaken for "Run check". The reply box is the text field and Send; the API is
+ unchanged.
 - ~~**#E Direct link in webhook alerts.**~~ **Done 2026-12-03.** With `notifications.app_url`
  set, every alert links to `<app_url>/#tab=inbox&task=<id>` (ids only); the web app opens the
  Inbox at that task's newest item. The Teams flow message must include `url` (see
