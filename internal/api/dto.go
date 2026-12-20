@@ -46,6 +46,10 @@ type TaskDTO struct {
 	LastActivityAt    time.Time         `json:"last_activity_at"`
 	// WorktreeLive: the task has a worktree hostd has not removed.
 	WorktreeLive bool `json:"worktree_live"`
+
+	// Always an array: [] when the task has none.
+	AcceptanceCriteria []string `json:"acceptance_criteria"`
+
 	// RepoName is where the task works, for people (domain.RepoName). Set on the task list
 	// and the task detail, which know the registered repositories.
 	RepoName string `json:"repo_name,omitempty"`
@@ -60,7 +64,7 @@ func toTaskDTO(t domain.Task) TaskDTO {
 		Isolation: t.Isolation, Model: t.Model, Effort: t.Effort, Status: t.Status, StatusReason: t.StatusReason, Progress: t.Progress,
 		SessionID: t.SessionID, ProviderSessionID: t.ProviderSessionID, Archived: t.Archived, ExitCode: t.ExitCode,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt,
-		LastActivityAt: t.LastActivityAt, WorktreeLive: worktreeLive(t),
+		LastActivityAt: t.LastActivityAt, WorktreeLive: worktreeLive(t), AcceptanceCriteria: nonNilStrings(t.AcceptanceCriteria),
 	}
 }
 
@@ -356,4 +360,12 @@ func mapAll[T, D any](xs []T, f func(T) D) []D {
 		out[i] = f(x)
 	}
 	return out
+}
+
+// nonNilStrings returns s, or an empty slice for nil, so the JSON is [] rather than null.
+func nonNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }

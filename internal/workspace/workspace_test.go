@@ -59,3 +59,47 @@ func TestBuildPromptKeepsExistingParts(t *testing.T) {
 		t.Error("worktree note present without WorktreePath")
 	}
 }
+
+// TestBuildPromptListsAcceptanceCriteria checks the numbered list follows the description
+// and the hand-off instruction gets one more line asking about each number.
+func TestBuildPromptListsAcceptanceCriteria(t *testing.T) {
+	task := domain.Task{
+		Category:           "debugging",
+		Title:              "Fix login",
+		Description:        "Users are logged out after a minute.",
+		AcceptanceCriteria: []string{"A session lasts 30 minutes", "The <b>login</b> test passes"},
+		WorktreePath:       "/tmp/wt/my-app-abcd1234",
+		Branch:             "agent/abcd1234",
+	}
+	want := categoryGuidance["debugging"] + "\n\nTask: Fix login\n\nUsers are logged out after a minute." +
+		"\n\nAcceptance criteria:\n1. A session lasts 30 minutes\n2. The <b>login</b> test passes" +
+		"\n\nYou are working in an isolated git worktree on branch agent/abcd1234." +
+		"\n\n" + handoffInstruction +
+		"\n\nAcceptance criteria: answer each number above: met, not met or not checked, with the check that shows it." +
+		"\n\nFor this task: " + handoffFocus["debugging"]
+	if got := BuildPrompt(task); got != want {
+		t.Errorf("prompt mismatch\n got: %q\nwant: %q", got, want)
+	}
+
+	// Without a description the list follows the title.
+	got := BuildPrompt(domain.Task{Category: "coding", Title: "Add export", AcceptanceCriteria: []string{"CSV has a header row"}})
+	if !strings.Contains(got, "Task: Add export\n\nAcceptance criteria:\n1. CSV has a header row\n\n"+handoffInstruction) {
+		t.Errorf("criteria without description misplaced:\n%s", got)
+	}
+}
+
+// TestBuildPromptWithoutCriteriaIsUnchanged pins the prompt of a task without acceptance
+// criteria, nil or empty, to the text it had before criteria existed.
+func TestBuildPromptWithoutCriteriaIsUnchanged(t *testing.T) {
+	want := categoryGuidance["coding"] + "\n\nTask: Add export\n\nExport tasks as CSV." +
+		"\n\n" + handoffInstruction
+	for _, criteria := range [][]string{nil, {}} {
+		got := BuildPrompt(domain.Task{Category: "coding", Title: "Add export", Description: "Export tasks as CSV.", AcceptanceCriteria: criteria})
+		if got != want {
+			t.Errorf("criteria %#v: prompt changed\n got: %q\nwant: %q", criteria, got, want)
+		}
+		if strings.Contains(got, "Acceptance criteria") {
+			t.Errorf("criteria %#v: prompt mentions acceptance criteria", criteria)
+		}
+	}
+}

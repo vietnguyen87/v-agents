@@ -78,3 +78,36 @@ test('new task with a model and an effort shows them in the sheet', async ({ app
   await expect(kv.locator('dt', { hasText: 'Model' }).locator('+ dd')).toHaveText('my-model');
   await expect(kv.locator('dt', { hasText: 'Effort' }).locator('+ dd')).toHaveText('high');
 });
+
+// Acceptance criteria are typed one per line, stored with the task and shown in a folded
+// block of the sheet as text: a criterion holding HTML is shown, never run.
+test('new task with acceptance criteria shows them escaped in a folded block', async ({ app, host, sandbox }) => {
+  const title = `Criteria ${randomUUID().slice(0, 8)}`;
+  const html = '<img src=x onerror="window.__criteriaXSS=1"><b>bold</b>';
+
+  await app.locator('#newTaskBtn').click();
+  const form = app.locator('#taskForm');
+  await form.locator('textarea[name="description"]').fill(`${title}\nscenario:idle`);
+  await form.locator('textarea[name="acceptance_criteria"]').fill(`  Tests pass  \n\n${html}\n`);
+  await form.locator('select[name="repository_id"]').selectOption(''); // use a directory
+  await form.locator('select[name="provider"]').selectOption('mock');
+  await form.locator('input[name="working_dir"]').fill(sandbox.repo);
+
+  await form.locator('button.primary').click();
+  await expect(app.locator('#sheet')).toBeHidden();
+  const tasks = await host.tasksTitled(title);
+  expect(tasks).toHaveLength(1);
+  host.created.push(tasks[0].id);
+  expect(tasks[0].acceptance_criteria).toEqual(['Tests pass', html]);
+  await host.waitStatus(tasks[0].id, 'WAITING_FOR_INPUT');
+
+  await app.locator('#taskList .task').filter({ hasText: title }).click();
+  const block = app.locator('#sheetContent details.criteria');
+  await expect(block).toBeVisible();
+  await expect(block).not.toHaveAttribute('open', '');
+  await expect(block.locator('summary')).toHaveText('Acceptance criteria (2)');
+  await block.locator('summary').click();
+  await expect(block.locator('li')).toHaveText(['Tests pass', html]);
+  await expect(block.locator('img, b')).toHaveCount(0);
+  expect(await app.evaluate(() => (window as any).__criteriaXSS)).toBeUndefined();
+});

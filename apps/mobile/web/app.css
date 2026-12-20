@@ -203,6 +203,8 @@ th { color: var(--muted); font-weight: 500; }
 .adv, .agentopts { margin-bottom: 10px; }
 .adv summary, .agentopts summary { cursor: pointer; color: var(--accent); font-size: 14px; padding: 12px 0; list-style-position: inside; }
 .adv[open] summary, .agentopts[open] summary { margin-bottom: 4px; }
+.criteria ol { margin: 0; padding-left: 34px; font-size: 14px; }
+.criteria li { margin: 2px 0; overflow-wrap: anywhere; }
 .diag { list-style: none; padding: 0; margin: 8px 0; }
 .diag li { padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
 .diag .ok { color: var(--green); } .diag .bad { color: var(--red); } .diag .na { color: var(--muted); }

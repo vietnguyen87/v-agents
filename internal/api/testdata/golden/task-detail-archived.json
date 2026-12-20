@@ -11,6 +11,7 @@
     "events": [],
     "notifications": [],
     "task": {
+      "acceptance_criteria": [],
       "archived": true,
       "base_commit": "",
       "base_ref": "",

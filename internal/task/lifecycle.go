@@ -51,6 +51,10 @@ type CreateRequest struct {
 	Model  string `json:"model"`
 	Effort string `json:"effort"`
 	Start  bool   `json:"start"`
+
+	// AcceptanceCriteria say what "done" means: at most 10 lines, each 1-300 characters
+	// after control characters become spaces and the ends are trimmed.
+	AcceptanceCriteria []string `json:"acceptance_criteria"`
 }
 
 // Create validates and stores a task in CREATED (and starts it when asked).
@@ -61,6 +65,10 @@ func (lc *Lifecycle) Create(ctx context.Context, req CreateRequest, actor string
 	}
 	if len(req.Description) > 20000 {
 		return domain.Task{}, errors.New("description is too long (max 20000 characters)")
+	}
+	criteria, err := cleanCriteria(req.AcceptanceCriteria)
+	if err != nil {
+		return domain.Task{}, err
 	}
 	if req.Category == "" {
 		req.Category = "coding"
@@ -157,7 +165,7 @@ func (lc *Lifecycle) Create(ctx context.Context, req CreateRequest, actor string
 	}
 	now := lc.d.Now()
 	t := domain.Task{
-		ID: uuid.NewString(), Title: req.Title, Description: req.Description,
+		ID: uuid.NewString(), Title: req.Title, Description: req.Description, AcceptanceCriteria: criteria,
 		RepositoryID: repoID, RepoPath: repoPath, WorkingDir: dir, Branch: ws.CurrentBranch(dir),
 		Provider: req.Provider, Category: req.Category, Mode: req.Mode, Isolation: req.Isolation, BaseRef: req.BranchFrom,
 		Model: req.Model, Effort: req.Effort, Status: domain.StatusCreated, CreatedAt: now, UpdatedAt: now, LastActivityAt: now,
@@ -165,14 +173,43 @@ func (lc *Lifecycle) Create(ctx context.Context, req CreateRequest, actor string
 	if err := lc.d.Tasks.Insert(ctx, t); err != nil {
 		return t, err
 	}
-	lc.d.Audit.Record(ctx, actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s isolation=%s base_ref=%s model=%s effort=%s",
-		t.Provider, t.Category, t.WorkingDir, t.Isolation, t.BaseRef, t.Model, t.Effort))
+	lc.d.Audit.Record(ctx, actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s isolation=%s base_ref=%s model=%s effort=%s criteria=%d",
+		t.Provider, t.Category, t.WorkingDir, t.Isolation, t.BaseRef, t.Model, t.Effort, len(t.AcceptanceCriteria)))
 	lc.d.Events.Publish(ctx, event.Draft{Type: event.TaskCreated, Source: "task-manager", TaskID: t.ID,
 		Message: "Task created: " + t.Title, Payload: map[string]any{"status": t.Status, "provider": t.Provider}})
 	if req.Start {
 		return lc.Start(ctx, t.ID, actor)
 	}
 	return t, nil
+}
+
+// Limits on a task's acceptance criteria: how many, and the longest one in characters.
+const (
+	maxCriteria     = 10
+	maxCriterionLen = 300
+)
+
+// cleanCriteria turns control characters (newlines and tabs included) into spaces, trims
+// each criterion and refuses an empty or too long one, or more than maxCriteria. Each
+// stays a single line, so the prompt's numbered list cannot be broken. None = nil.
+func cleanCriteria(in []string) ([]string, error) {
+	if len(in) > maxCriteria {
+		return nil, fmt.Errorf("at most %d acceptance criteria (got %d)", maxCriteria, len(in))
+	}
+	var out []string
+	for i, c := range in {
+		c = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, c))
+		if n := utf8.RuneCountInString(c); n == 0 || n > maxCriterionLen {
+			return nil, fmt.Errorf("acceptance criterion %d must be 1-%d characters", i+1, maxCriterionLen)
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // maxOptionLen is the longest model or effort value a task accepts, in characters.
