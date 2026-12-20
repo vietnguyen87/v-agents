@@ -118,7 +118,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		config.Seconds(max(cfg.Resources.SampleIntervalSeconds, 2)), config.Seconds(cfg.Resources.AlertCooldownSeconds),
 		time.Duration(max(cfg.Resources.MetricRetentionHours, 1))*time.Hour)
 
-	repoIso, repoBase, repoChecks := repoSettings(cfg, a.Workspace, log)
+	repoIso, repoBase, repoChecks, repoGuards := repoSettings(cfg, a.Workspace, log)
 	a.Tasks = task.NewManager(task.Deps{
 		Tasks: sqlite.NewTaskRepo(db), Sessions: sqlite.NewAgentSessionRepo(db), Checks: sqlite.NewCheckRunRepo(db),
 		Tx: a.Tx, Now: a.Clock, Runner: a.Tmux, Workspace: a.Workspace, Providers: a.Providers, Approvals: a.Approvals,
@@ -127,7 +127,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		MaxConcurrent: cfg.Agents.MaxConcurrentTasks, TasksDir: cfg.TasksDir(), SessionPrefix: cfg.Tmux.SessionPrefix,
 		HostdPath: opt.HostdPath, HookURL: a.HookURL(), DefaultProvider: cfg.Agents.DefaultProvider,
 		DefaultBaseRef: cfg.Workspace.DefaultBaseRef, DefaultIsolation: cfg.Workspace.DefaultIsolation,
-		RepoIsolation: repoIso, RepoBaseRef: repoBase, RepoChecks: repoChecks,
+		RepoIsolation: repoIso, RepoBaseRef: repoBase, RepoChecks: repoChecks, RepoGuardedPaths: repoGuards,
 		AutoArchiveAfter: time.Duration(cfg.Workspace.AutoArchiveAfterDays) * 24 * time.Hour,
 	})
 	a.Monitor.SetCounter(a.Tasks)
@@ -335,13 +335,17 @@ func (a *App) Close() {
 	}
 }
 
-// repoSettings maps repository names to their configured isolation, start point and checks. Names
+// repoSettings maps repository names to isolation, start point, checks and guarded paths. Names
 // that are not registered yet are logged (likely a typo) but kept, so registering the
 // repository later picks the settings up without a restart.
-func repoSettings(cfg config.Config, ws *workspace.Manager, log *slog.Logger) (isolation, baseRef map[string]string, checks map[string][]check.Rule) {
+func repoSettings(cfg config.Config, ws *workspace.Manager, log *slog.Logger) (isolation, baseRef map[string]string, checks map[string][]check.Rule, guards map[string][]string) {
+	guards = make(map[string][]string)
 	checks = make(map[string][]check.Rule)
 	isolation, baseRef = map[string]string{}, map[string]string{}
 	for name, r := range cfg.Workspace.Repositories {
+		if len(r.GuardedPaths) > 0 {
+			guards[name] = r.GuardedPaths
+		}
 		if len(r.Checks) > 0 {
 			checks[name] = r.Checks
 		}
@@ -355,5 +359,5 @@ func repoSettings(cfg config.Config, ws *workspace.Manager, log *slog.Logger) (i
 			log.Warn("workspace.repositories: no registered repository has this name; the setting applies once one does", "name", name)
 		}
 	}
-	return isolation, baseRef, checks
+	return isolation, baseRef, checks, guards
 }
