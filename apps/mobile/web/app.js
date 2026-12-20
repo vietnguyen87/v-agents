@@ -709,7 +709,7 @@ async function newTaskForm() {
   const iso = form.elements.isolation;
   syncIsolation();
   form.elements.repository_id.addEventListener('change', (e) => {
-    if (!iso.dataset.touched) syncIsolation();
+    if (!iso.dataset.touched) syncIsolation(); else syncBranchFrom();
     if (!e.target.value) { $('.adv', form).open = true; form.elements.working_dir.focus(); }
   });
   iso.addEventListener('change', () => { iso.dataset.touched = '1'; syncBranchFrom(); });
@@ -723,9 +723,14 @@ function syncIsolation() {
   $('#taskForm [name=isolation]').value = repo ? (repo.isolation || S.defaultIsolation) : 'auto';
   syncBranchFrom();
 }
-// "Branch from" only applies to a new worktree; a disabled field is not sent.
+// "Branch from" only applies to a new worktree; a disabled field is not sent. Its
+// placeholder is where the worktree starts when left empty: the chosen repository's start
+// point (its config override or the default).
 function syncBranchFrom() {
-  $('#taskForm [name=branch_from]').disabled = $('#taskForm [name=isolation]').value !== 'worktree';
+  const field = $('#taskForm [name=branch_from]');
+  const repo = S.repos.find((x) => x.id === $('#taskForm [name=repository_id]').value);
+  field.placeholder = (repo ? repo.base_ref : S.defaultBaseRef) || 'main checkout HEAD';
+  field.disabled = $('#taskForm [name=isolation]').value !== 'worktree';
 }
 
 // Starting a task can wait for its worktree's start point to be fetched (up to 30 s when

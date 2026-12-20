@@ -130,9 +130,17 @@ be reachable: on a corporate network (for example a company GitLab) turn the VPN
   the agent makes every fetch fail, and each task then starts from the local copy with a warning.
 - A repository without `origin/master` starts from the main checkout's HEAD, with a
   `base_ref_missing` warning.
+- A repository whose default branch is not `master` can have its own start point:
+  `workspace.repositories.<registered-name>.base_ref` (for example `origin/main`). It replaces
+  `default_base_ref` for tasks created in that repository, follows the same rules (fetched first,
+  local copy with a warning when the fetch fails, HEAD with a `base_ref_missing` warning when the ref
+  does not exist) and is checked at start: an invalid value, or `<remote>/HEAD`, stops hostd with an
+  error naming the repository.
 - In the new-task form, **Branch from** (under *Advanced options*, worktree only) starts a task
-  elsewhere: a local branch, an `origin/…` branch or a commit. The form shows title, instructions
-  and repository up front and remembers the previous task's agent, category, mode and repository.
+  elsewhere: a local branch, an `origin/…` branch or a commit. Left empty, its placeholder shows where
+  the chosen repository starts. The order is **Branch from**, then the repository's `base_ref`, then
+  `default_base_ref`. The form shows title, instructions and repository up front and remembers the
+  previous task's agent, category, mode and repository.
 
 ```yaml
 workspace:
@@ -142,6 +150,7 @@ workspace:
   repositories:
     <registered-name>:
       isolation: auto           # this repository keeps the first task in the main checkout
+      base_ref: origin/main     # this repository's new worktrees start from origin/main
 ```
 
 Once an hour hostd archives finished tasks (completed, failed or cancelled) that have had no

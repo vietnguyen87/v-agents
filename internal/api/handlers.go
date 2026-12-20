@@ -121,18 +121,20 @@ func (s *Server) listRepos(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	// Each repository carries the isolation a task gets when it does not choose, so the
-	// new-task form can preselect it.
+	// Each repository carries the isolation a task gets when it does not choose, and where
+	// its new worktree starts when the task names no start point ("": the main checkout's
+	// HEAD), so the new-task form can show them.
 	type repoView struct {
 		repositoryDTO
 		Isolation string `json:"isolation"`
+		BaseRef   string `json:"base_ref"`
 	}
 	out := make([]repoView, len(repos))
 	for i, r := range repos {
-		out[i] = repoView{toRepositoryDTO(r), s.d.Tasks.DefaultIsolation(r.Name)}
+		out[i] = repoView{toRepositoryDTO(r), s.d.Tasks.DefaultIsolation(r.Name), s.d.Tasks.DefaultBaseRef(r.Name)}
 	}
 	c.JSON(http.StatusOK, gin.H{"repositories": out, "allowed_roots": s.d.Workspace.Guard().Roots(),
-		"default_isolation": s.d.Tasks.DefaultIsolation(""), "default_base_ref": s.d.Tasks.DefaultBaseRef()})
+		"default_isolation": s.d.Tasks.DefaultIsolation(""), "default_base_ref": s.d.Tasks.DefaultBaseRef("")})
 }
 
 func (s *Server) addRepo(c *gin.Context) {
