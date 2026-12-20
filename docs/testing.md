@@ -125,14 +125,33 @@ GOTOOLCHAIN=local go test -tags realagent -run RealClaude -v ./tests/
 Starts Claude Code in a sandbox with `claude_permission_mode: manual`, accepts the
 workspace-trust prompt through the terminal API (↓, Enter), waits for the structured
 approval of `touch hook-check-<n>.txt` (a new name each run), approves it via the API and checks the file appears; then
-checks the Stop hook moves the task to WAITING_FOR_INPUT; then runs a headless task and checks
-provider-reported usage and cost are stored.
+checks the Stop hook moves the task to WAITING_FOR_INPUT; then asks Claude to put one
+single-choice question ("Red" or "Blue") through `AskUserQuestion`, checks it arrives as a question
+request, that a plain approve is refused (409), answers "Blue" through
+`POST /api/v1/approvals/{id}/answer` as the phone's question card does, and checks Claude's next
+reply (the Inbox item's detail) carries "Blue" and the request ends `answered`; then runs a
+headless task and checks provider-reported usage and cost are stored.
 
-Last run on the build host 2026-12-09 (Claude Code 2.1.334, after the phase 7 refactor): **passed**
-in 21 s — approval `Bash "touch hook-check-<n>.txt"` (risk medium) delivered and executed; task
-reached WAITING_FOR_INPUT with a provider session id; headless usage recorded with cost from the
-stream-json result (2 in / 331 out tokens, $0.28 reported by Claude: most of it is the cache write
-of the session's context).
+Last run on the build host 2026-12-20 (Claude Code 2.1.334): **passed** in 74 s — approval
+`Bash "touch hook-check-<n>.txt"` (risk medium) delivered and executed; task reached
+WAITING_FOR_INPUT with a provider session id; question "Which colour should the check use?"
+answered "Blue" over the API and Claude replied `CHOSEN: Blue`; headless usage recorded with cost
+from the stream-json result (2 in / 439 out tokens, $0.30 reported by Claude: most of it is the
+cache write of the session's context).
+
+## When a phone check is still needed
+The phone's flows (connect, approve, answer a question, quick reply, new task) are covered by the
+browser suite against the mock agent, and the same hook contract with the real agent by
+`RealClaude` and `RealCodex`. A change therefore needs no phone check unless it touches what only
+an iPhone can show:
+
+- Web Push or the service worker (`internal/notification` push code, `apps/mobile/web/sw.js`);
+- Home Screen install and standalone mode (`apps/mobile/web/manifest.json`, the `apple-*` tags in `index.html`, icons);
+- how the phone reaches the host (Tailscale, TLS, `bind_address`, `app_url`).
+
+For those, use the [Web Push checks](#web-push-checks) and the iPhone checklist. After
+`deploy/launchd-agent.sh install`, the script itself confirms the deployed hostd was built from
+the checkout's commit and answers `/health` ([install](install.md#keep-it-running)).
 
 ## Real Codex CLI (opt-in, uses your Codex login)
 ```bash

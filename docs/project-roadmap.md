@@ -1,6 +1,6 @@
 # Project roadmap
 
-Last updated: 2026-12-13. Status of what exists and a prioritised backlog to pick up later.
+Last updated: 2026-12-20. Status of what exists and a prioritised backlog to pick up later.
 Acceptance status against the spec lives in [product-requirements.md](product-requirements.md);
 this file is the working backlog.
 
@@ -155,7 +155,9 @@ of the agent's latest response); D, E and I are built and tested together.
  Existing items were not backfilled. Checked on the iPhone: opening a Codex task from Work
  took the count from 6 to 4 (its two items read together).
 
-- **#V Agent questions as buttons (added 2026-12-06).** **Done: built 2026-12-06, deployed 2026-12-09 (`26a8686`); the phone check was waived by the user (covered by the browser suite and the `RealClaude` test).** When Claude asks the user to choose
+- **#V Agent questions as buttons (added 2026-12-06).** **Done: built 2026-12-06, deployed 2026-12-09 (`26a8686`); the phone check was waived by the user (covered by the browser suite and the `RealClaude` test).** `RealClaude` has
+ real Claude Code ask through `AskUserQuestion` and receive the answer sent to
+ `/approvals/{id}/answer` ([testing](testing.md#real-claude-code-opt-in-uses-your-claude-account)). When Claude asks the user to choose
  (`AskUserQuestion`), the interactive session shows a menu that today can only be answered
  with the arrow keys and Enter in the Terminal tab, the same kind of screen where a wrong
  Enter caused item H. Send the question and its options to the Inbox (and the alert) and
@@ -189,7 +191,7 @@ of the agent's latest response); D, E and I are built and tested together.
   the agent's terminal prompt now closes as `answered` right away (`PostToolUse`, or the hook
   going away after No/Esc) instead of staying open until the timeout. Checked with the self-test
   step `question` and with real Claude Code 2.1.334 against a mock API in a sandbox hostd.
-  - Still to do: deploy to launchd and answer one real question on the phone.
+  - Closed without a phone check: see the Done note above (2026-12-09).
 - **#W "Always allow" for the rest of a task (added 2026-12-06; parked until usage shows the
  need, user decision 2026-12-06).** Each
  approval today is one decision, so a task that runs `npm test` ten times asks ten times.

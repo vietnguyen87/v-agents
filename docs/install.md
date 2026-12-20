@@ -196,6 +196,12 @@ read `~/Documents`, `~/Desktop` or `~/Downloads`), stops a hostd started by hand
 listening daemon, never the agents), and writes `~/Library/LaunchAgents/com.personal-ai-workspace.hostd.plist`
 with `RunAtLoad` and `KeepAlive`. Output goes to `~/.personal-ai-workspace/hostd.log`.
 
+`install` refuses a `bin/hostd` built from another commit than the checkout's `HEAD` (rebuild
+with `go build -o bin/hostd ./cmd/hostd`), and warns when the build includes uncommitted
+changes. After starting it waits up to 20 s for the new hostd to answer `/health`; if it does
+not, it prints the last log lines and exits 1, since launchd would otherwise keep restarting a
+binary that fails on start.
+
 Agents get the PATH of the terminal where you ran `install`, so they find the same commands you do
 (tmux, git, claude, codex, and the go, npm, cargo, … their builds and tests need). Only absolute paths to
 existing directories are kept. It is a snapshot: after installing a tool or switching versions (`gvm

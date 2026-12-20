@@ -51,9 +51,58 @@ stop_agent() {
   return 1
 }
 
+# Refuses a binary built from another commit than the checkout's HEAD, so a forgotten rebuild
+# never ships old code. Go records the commit in the binary (vcs.revision); uncommitted
+# changes (vcs.modified=true) are allowed with a warning, for trying a local fix.
+check_build() {
+  local repo info rev head
+  repo="$(dirname "$SRC")/.."
+  command -v go >/dev/null || { echo "warning: go not on PATH, build commit not checked" >&2; return 0; }
+  info=$(go version -m "$SRC" 2>/dev/null || true)
+  rev=$(awk '$2 ~ /^vcs.revision=/ { sub(/^vcs.revision=/, "", $2); print $2 }' <<<"$info")
+  head=$(git -C "$repo" rev-parse HEAD 2>/dev/null || true)
+  if [ -z "$rev" ] || [ -z "$head" ]; then
+    echo "warning: build commit unknown (binary or checkout has no git info), not checked" >&2
+    return 0
+  fi
+  if [ "$rev" != "$head" ]; then
+    echo "bin/hostd was built from ${rev:0:7}, the checkout is at ${head:0:7}; rebuild: go build -o bin/hostd ./cmd/hostd" >&2
+    exit 1
+  fi
+  if grep -q 'vcs.modified=true' <<<"$info"; then
+    echo "warning: bin/hostd includes uncommitted changes on top of ${head:0:7}" >&2
+  fi
+  BUILD_REV=${head:0:7}
+}
+
+# Waits until the restarted hostd answers /health on one of its listening addresses. A binary
+# that exits on start (bad config, failed migration) would otherwise be restarted by launchd
+# every 10 s while `install` reported success.
+check_health() {
+  local i pid addr scheme
+  for i in $(seq 1 40); do
+    pid=$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null | awk '$1 == "pid" { print $3; exit }' || true)
+    if [ -n "$pid" ]; then
+      for addr in $(lsof -nP -a -p "$pid" -iTCP -sTCP:LISTEN -Fn 2>/dev/null | sed -n 's/^n//p' | sed 's/^\*:/127.0.0.1:/'); do
+        for scheme in http https; do
+          if curl -fsSg -k -m 2 "$scheme://$addr/health" >/dev/null 2>&1; then
+            echo "hostd ${BUILD_REV:-} is up (pid $pid, $scheme://$addr/health)"
+            return 0
+          fi
+        done
+      done
+    fi
+    sleep 0.5
+  done
+  echo "hostd did not answer /health within 20 s; last log lines:" >&2
+  tail -n 20 "$LOG" >&2 || true
+  return 1
+}
+
 install() {
   [ -x "$SRC" ] || { echo "build first: go build -o bin/hostd ./cmd/hostd" >&2; exit 1; }
   command -v tmux >/dev/null || { echo "tmux not found on PATH" >&2; exit 1; }
+  check_build
   mkdir -p "$WS/bin" "$(dirname "$PLIST")"
   stop_agent
   # Also stop a daemon started by hand, so the agent can take the port. Only the listening
@@ -84,6 +133,7 @@ EOF
   plutil -lint "$PLIST" >/dev/null
   launchctl bootstrap "$DOMAIN" "$PLIST"
   echo "installed $LABEL ($BIN); log: $LOG"
+  check_health
 }
 
 case "${1:-}" in
