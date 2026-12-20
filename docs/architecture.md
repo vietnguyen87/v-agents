@@ -148,7 +148,8 @@ Fakes for the ports make the module testable without SQLite, tmux or git.
    values (no leading `-`, spaces or control characters); whether the model exists is up to
    the agent.
 4. The monitor loop (2 s) checks each active session: dead pane → COMPLETED/FAILED by exit
-   code; missing session → FAILED (lost) + `session.disconnected`.
+   code; missing session → FAILED (lost) + `session.disconnected`; a running interactive task
+   quiet for `agents.stall_alert_minutes` → `agent.stalled` alert, state unchanged.
 
 A quick reply (`POST /tasks/{id}/reply`) moves a waiting task to RUNNING under the transition
 lock before typing it, so a second reply from any phone is refused and every Inbox closes the
@@ -492,7 +493,13 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
   2 minutes after launch (or while one is announced). The task moves to WAITING_FOR_APPROVAL
   with an `agent.permission_requested` event (payload `terminal_prompt`, no approval id, so the
   Inbox offers Open terminal), and back to RUNNING when the screen clears or a hook arrives.
-  This is the only screen reading; task state otherwise comes from hooks.
+  It is the only screen reading that changes task state; task state otherwise comes from hooks.
+- Quiet task alert (`agents.stall_alert_minutes`, `internal/task/stall.go`): an interactive
+  RUNNING task with no hook for that long (counted from hostd's start at the earliest) has its
+  visible pane captured on each poll and compared, as a SHA-256 hash kept in memory, with the
+  previous capture. The same screen twice publishes one `agent.stalled` (Inbox item with Open
+  terminal, alerted like waiting for input) and leaves the state alone. A new hook (it moves
+  `last_activity_at`) or a changed screen that then stays for the quiet time arms it again.
 - Interactive Codex sessions report no token usage or cost; headless `codex exec` reports
   tokens only.
 - Task diffs: tasks without a worktree work in the repository itself, so their diff includes

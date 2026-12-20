@@ -392,6 +392,21 @@ of the agent's latest response); D, E and I are built and tested together.
   alert, and hold QUEUED tasks until it passes instead of starting them into the limit.
   Sending "continue" to the limited task at the reset time stays manual (a hint, not a fact).
   Lowest priority inside A: no limit was hit up to 2026-12-06 (see the evidence under L).
+  - **Done 2026-12-20: the quiet task alert, without matching screens.** An interactive
+  RUNNING task with no hook for `agents.stall_alert_minutes` (default 5, 0 = off; counted from
+  hostd's start at the earliest, so a restart gives the whole time again) and the same visible
+  screen at two captures one poll apart gets one Inbox item "No activity for N min" (Open
+  terminal) and the alert a waiting-for-input task gets (`agent.stalled`). The task's state does
+  not change. Not repeated while the task stays quiet; a new hook, or a changed screen that then
+  stays for N minutes, arms it again. Only a hash of the screen is kept in memory; no screen
+  text is stored or sent. Not for tasks waiting for input or approval, nor headless tasks.
+  Checked: unit tests with a fake clock and a fake session (one alert, changing screen, re-arm
+  by hook and by screen, skipped tasks, restart) and `scripts/gate.sh full`. No self-test step:
+  no mock scenario stays RUNNING with no hook and an unchanged screen, and the setting is in
+  whole minutes. Not checked with a real Claude or Codex session stopped by a limit or a login.
+  - **Still open in A:** matching known screens (429 / rate limit, expired login, provider
+  errors) to say why the task stopped, the reset time in the alert, holding QUEUED tasks until
+  it passes, closing item 6, and the PRD note for those screens.
 - **#L Plan limits and reset times (added 2026-12-03).** On a Claude Max or ChatGPT plan the
  limit, not the cost, is what stops work. Show % used and time to reset (5-hour and weekly
  windows) for Claude and Codex in the Resources tab, and the reset time in item A's

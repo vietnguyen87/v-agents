@@ -11,7 +11,7 @@ import (
 )
 
 // Monitor watches agent sessions: it records agents that exited or vanished, announces
-// startup prompts no hook can report, starts queued tasks when slots free up and
+// startup prompts no hook can report, alerts about running tasks that went quiet, starts queued tasks when slots free up and
 // reconciles tasks after a daemon restart.
 type Monitor struct {
 	*shared
@@ -53,6 +53,7 @@ func (mon *Monitor) Poll(ctx context.Context) {
 		}
 		if mon.checkSession(ctx, t.ID, false) == "alive" {
 			mon.watchStartupPrompt(ctx, t.ID)
+			mon.watchStall(ctx, t.ID)
 		}
 	}
 	mon.schedule(ctx)

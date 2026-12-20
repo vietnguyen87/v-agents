@@ -1227,7 +1227,7 @@ async function readCard(card) {
 // Inbox items say what happened in words, never as an event type.
 const NOTE_LABEL = { 'agent.waiting_for_input': 'Needs reply', 'agent.permission_requested': 'Needs approval',
   'agent.approval_requested': 'Needs approval', 'approval.decided': 'Approval answered', 'agent.failed': 'Failed',
-  'agent.completed': 'Done', 'worktree.warning': 'Worktree warning', 'host.threshold_exceeded': 'Host alert' };
+  'agent.completed': 'Done', 'agent.stalled': 'No activity', 'worktree.warning': 'Worktree warning', 'host.threshold_exceeded': 'Host alert' };
 const noteLabel = (type) => NOTE_LABEL[type] || type.replace(/[._]/g, ' ');
 // How an item that needed the user ended (`outcome` from the server); such items get a grey bar.
 const OUTCOME_LABEL = { approved: 'Approved', rejected: 'Rejected', expired: 'Expired', cancelled: 'Cancelled',

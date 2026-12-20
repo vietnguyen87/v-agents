@@ -215,6 +215,11 @@ the task's work tree, so the stored result is what hostd observed, not what the 
   hash, and asks again when `approvals.timeout_seconds` or the hostd path changes. Until trusted,
   hooks do not run; hostd alerts you from the visible screen text (a fixed label, never the
   screen content itself) and never answers the prompt for you.
+- Quiet task alert (`agents.stall_alert_minutes`): for a running interactive task with no hook
+  for that long, hostd captures the visible screen once per poll and compares it with the last
+  capture. Only a SHA-256 hash of the screen is kept, in memory; the screen text is not stored,
+  logged or put in the Inbox item or alert, which say "No activity for N min". The alert
+  changes no task state: hooks still decide state.
 
 ## Logging and audit
 - Logs pass through a redacting handler (tokens, bearer headers, API keys, private keys,

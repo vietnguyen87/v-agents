@@ -23,6 +23,9 @@ Branding and names from the reference (X Workspace, Xnotify, Thufir) are not use
    (output, typing, special keys, resize) through the authenticated API; full SSH is done with
    any native SSH app using the shown attach command and host fingerprints.
 3. **Agent state:** Claude Code and Codex CLI hooks (official interfaces) instead of screen scraping.
+   Narrow exceptions, which only raise alerts: startup screens before the first hook, and the
+   quiet task alert, which compares the visible screen between two polls (never its text) and
+   leaves the task's state to hooks.
 4. **Approvals:** Claude's PermissionRequest hook (Codex's too, interactive sessions only); fallback is the agent's own terminal prompt.
 5. **Chat:** deterministic keyword/regex intent recognition for EN/VI (accent-insensitive)
    mapped to a registered command set; no LLM, no shell.

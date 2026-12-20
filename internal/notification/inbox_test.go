@@ -202,3 +202,11 @@ func TestLastRepliesMasksBeforeCutting(t *testing.T) {
 		t.Fatalf("got %q, %v", got["a"], err)
 	}
 }
+
+// A quiet task's item offers the terminal only: there is nothing to approve or reply to.
+func TestInboxStalledTaskAction(t *testing.T) {
+	n, _ := projected(t, event.AgentStalled, "task-1", `{"quiet_minutes":5}`)
+	if got := actionIDs(t, n); !slices.Equal(got, []string{"open_terminal"}) || n.ReadAt != nil || n.Detail != "" {
+		t.Errorf("actions %v, read %v, detail %q", got, n.ReadAt, n.Detail)
+	}
+}

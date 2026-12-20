@@ -318,13 +318,19 @@ that frame carries its saved output and is the last one. `alive: false` means th
 exited. Typing and resizing stay on `POST /sessions/{id}/input` and `/resize`.
 
 Event types: `task.created`, `task.status_changed`, `agent.started`, `agent.completed`,
-`agent.failed`, `agent.waiting_for_input`, `agent.permission_requested`,
+`agent.failed`, `agent.waiting_for_input`, `agent.permission_requested`, `agent.stalled`,
 `approval.decided`, `session.disconnected`, `host.threshold_exceeded`, `tool.completed`,
 `usage.updated`, `check.recorded` (`merge_request.updated` is reserved for the optional GitLab integration).
 
 `agent.waiting_for_input` payload: `last_message` is the agent's last reply (redacted, at most
 4,000 characters; `last_message_truncated: true` when cut). The key is absent when the agent
 sent no text.
+
+`agent.stalled` (warning) means an interactive RUNNING task has had no hook for
+`agents.stall_alert_minutes` and its visible screen was the same at two captures one poll apart.
+Payload: `quiet_minutes`. It creates an Inbox item "No activity for N min" with Open terminal and
+is alerted like `agent.waiting_for_input`; it does not change the task's state. It is published
+once per quiet spell: a new hook or a changed screen arms it again. No screen text is carried.
 
 `check.recorded` (info) is published once for each stored check run. Payload: `kind`, `check`, `result`,
 `session_id`, `source` (`agent` or `hostd`). It creates no Inbox item and no alert.

@@ -60,6 +60,9 @@ type Options struct {
 	RepoIsolation    map[string]string
 	// AutoArchiveAfter archives finished tasks idle this long (0: off); see Monitor.autoArchive.
 	AutoArchiveAfter time.Duration
+	// StallAfter alerts once about a running interactive task quiet this long (0: off); see
+	// Monitor.watchStall.
+	StallAfter time.Duration
 }
 
 // Deps are the manager's collaborators, all behind ports.
@@ -95,6 +98,8 @@ type shared struct {
 	transcripts sync.Map // task ID -> provider transcript path reported by hooks
 	hooked      sync.Map // session ID -> true once any hook arrived from that session
 	prompts     sync.Map // session ID -> kind of the startup prompt currently announced
+	stalls      sync.Map // session ID -> stallWatch of a session quiet past Options.StallAfter
+	startedAt   time.Time
 
 	verify verifyRuns // verify commands hostd is running
 }
@@ -116,7 +121,7 @@ func NewManager(d Deps, opt Options) *Manager {
 	if d.Now == nil {
 		d.Now = domain.SystemClock
 	}
-	sh := &shared{d: d, opt: opt}
+	sh := &shared{d: d, opt: opt, startedAt: d.Now()}
 	sh.verify.ctx, sh.verify.stop = context.WithCancel(context.Background())
 	lc := &Lifecycle{shared: sh}
 	mon := &Monitor{shared: sh, lc: lc}
@@ -223,6 +228,7 @@ func (sh *shared) transitionLocked(ctx context.Context, t *domain.Task, to domai
 	if moves && tr.Finished != nil {
 		sh.hooked.Delete(t.SessionID)
 		sh.prompts.Delete(t.SessionID)
+		sh.stalls.Delete(t.SessionID)
 	}
 	*t = stored
 	return nil
