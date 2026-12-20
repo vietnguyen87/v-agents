@@ -140,7 +140,12 @@ be reachable: on a corporate network (for example a company GitLab) turn the VPN
   elsewhere: a local branch, an `origin/…` branch or a commit. Left empty, its placeholder shows where
   the chosen repository starts. The order is **Branch from**, then the repository's `base_ref`, then
   `default_base_ref`. The form shows title, instructions and repository up front and remembers the
-  previous task's agent, category, mode and repository.
+  previous task's agent, category, mode and repository. With no repository registered, the form
+  says so and points to **Register repository…**.
+- The new-task form's *Working directory* field, its "— use a directory —" choice and the
+  *Start immediately* checkbox were removed from the app on 2026-12-20: every task was created
+  with a registered repository and started at once. The form always starts the task. The API
+  still accepts `working_dir` and `start` (see [api.md](api.md)).
 
 ```yaml
 workspace:

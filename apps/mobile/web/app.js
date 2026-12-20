@@ -716,14 +716,16 @@ async function newTaskForm() {
   const cats = ['coding', 'code_review', 'testing', 'debugging', 'research', 'design', 'documentation', 'operations'];
   // Instructions and repository up front; the title defaults to the first line of the
   // instructions (titleFrom). The rest sits under "Advanced options", preset from the
-  // previous task. Without a repository a directory is needed, so the
-  // advanced part opens whenever "use a directory" is selected.
+  // previous task. A task is created with a registered repository; with none registered the
+  // form says so and offers "Register repository…".
   const last = store.get('taskDefaults', {});
   openSheet('New task', `
     <form id="taskForm">
       <div class="field"><label>Instructions</label><textarea name="description" required placeholder="What should the agent do?"></textarea></div>
       <div class="field"><label>Acceptance criteria (optional, one per line)</label><textarea name="acceptance_criteria" rows="3" placeholder="What must be true when the task is done?"></textarea></div>
-      <div class="field"><label>Repository</label><select name="repository_id">${S.repos.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}<option value="">— use a directory —</option></select></div>
+      ${S.repos.length
+        ? `<div class="field"><label>Repository</label><select name="repository_id">${S.repos.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></div>`
+        : '<div class="field"><input type="hidden" name="repository_id" value=""><div class="meta norepo">No repository is registered yet. Tap “Register repository…” below, then create the task.</div></div>'}
       <details class="adv"><summary>Advanced options</summary>
         <div class="field"><label>Title (optional)</label><input name="title" maxlength="200" placeholder="First line of the instructions"></div>
         <div class="row">
@@ -731,7 +733,6 @@ async function newTaskForm() {
           <div class="field"><label>Category</label><select name="category">${cats.map((c) => `<option value="${c}">${c.replace('_', ' ')}</option>`).join('')}</select></div>
         </div>
         <div class="field"><label>Mode</label><select name="mode"><option value="interactive">interactive (terminal)</option><option value="headless">headless (structured)</option></select></div>
-        <div class="field"><label>Working directory (when no repository is chosen)</label><input name="working_dir" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(S.roots[0] || '/path/to/repo')}"></div>
         <div class="field"><label>Isolation</label><select name="isolation"><option value="auto">auto — git worktree when the repo is busy</option><option value="worktree">always a new git worktree</option><option value="none">none</option></select></div>
         <div class="field"><label>Branch from (new worktree only)</label><input name="branch_from" maxlength="200" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(S.defaultBaseRef || 'main checkout HEAD')}"></div>
         <div class="meta">Allowed roots: ${S.roots.length ? S.roots.map(esc).join(', ') : 'none configured (set workspace.allowed_repository_paths)'}</div>
@@ -742,8 +743,7 @@ async function newTaskForm() {
           <div class="field"><label>Effort</label><select name="effort"></select></div>
         </div>
       </details>
-      <label class="check"><input type="checkbox" name="start" checked> Start immediately</label>
-      <div class="actions"><button class="btn primary">Create task</button><button type="button" class="btn" data-act="addrepo">Register repository…</button></div>
+      <div class="actions"><button class="btn primary"${S.repos.length ? '' : ' disabled'}>Create task</button><button type="button" class="btn" data-act="addrepo">Register repository…</button></div>
     </form>`);
   const form = $('#taskForm');
   // Restore a remembered choice only while it is still offered (and, for agents, installed).
@@ -757,14 +757,12 @@ async function newTaskForm() {
     if (first) form.elements.provider.value = first.provider;
   }
   pick('category', last.category); pick('mode', last.mode); pick('repository_id', last.repository_id);
-  if (!form.elements.repository_id.value) $('.adv', form).open = true;
   syncAgentOpts();
   form.elements.provider.addEventListener('change', syncAgentOpts);
   const iso = form.elements.isolation;
   syncIsolation();
   form.elements.repository_id.addEventListener('change', (e) => {
     if (!iso.dataset.touched) syncIsolation(); else syncBranchFrom();
-    if (!e.target.value) { $('.adv', form).open = true; form.elements.working_dir.focus(); }
   });
   iso.addEventListener('change', () => { iso.dataset.touched = '1'; syncBranchFrom(); });
 }
@@ -785,8 +783,7 @@ function syncAgentOpts() {
 }
 
 // Preselect the chosen repository's isolation (its config override or the default) until
-// the user picks one. With a plain directory, auto: it may not be a git repository, and
-// the server refuses an explicit worktree there.
+// the user picks one; auto when there is no repository.
 function syncIsolation() {
   const repo = S.repos.find((x) => x.id === $('#taskForm [name=repository_id]').value);
   $('#taskForm [name=isolation]').value = repo ? (repo.isolation || S.defaultIsolation) : 'auto';
@@ -822,7 +819,7 @@ function titleFrom(text) {
 async function submitTask(form) {
   const f = new FormData(form);
   const body = Object.fromEntries(f.entries());
-  body.start = f.get('start') === 'on';
+  body.start = true;
   if (!String(body.title || '').trim()) body.title = titleFrom(body.description);
   if (!body.title) { toast('Write what the agent should do first', 'error'); form.elements.description.focus(); return; }
   // One criterion per non-empty line; hostd checks the count and length.
@@ -1254,12 +1251,10 @@ function lastMessageHTML(text, lines = 6) {
   const long = text.split('\n').length > lines || text.length > lines * 60;
   return `<div class="lastmsg${long ? ' clamp' : ''}">${esc(text)}</div>${long ? '<button type="button" class="linkbtn" data-more>Show all</button>' : ''}`;
 }
-const REPLY_CHIPS = ['Continue', 'Yes, go ahead', 'Run the tests'];
 // Asked before "Mark done" on the task screen and in the Inbox: it closes the agent session.
 const CONFIRM_COMPLETE = 'Mark this task done and close its agent session?';
 function replyFormHTML(taskId) {
   return `<form class="reply" data-reply="${esc(taskId)}">
-    <div class="chips">${REPLY_CHIPS.map((c) => `<button type="button" class="btn small" data-chip="${esc(c)}">${esc(c)}</button>`).join('')}</div>
     <div class="termform"><input name="text" maxlength="2000" placeholder="Reply to the agent" autocomplete="off" enterkeyhint="send">
     <button class="btn primary small" type="submit">Send</button></div></form>`;
 }
@@ -1747,8 +1742,6 @@ document.addEventListener('click', async (e) => {
   const opt = e.target.closest('form[data-question] [data-opt]'); if (opt) { pickOption(opt); return; }
   const qrej = e.target.closest('form[data-question] [data-qreject]');
   if (qrej) { const f = qrej.closest('form'); await decide(f.dataset.question, f.dataset.task, false); delete S.qdrafts[f.dataset.question]; afterQuestion(f); return; }
-  const chip = e.target.closest('[data-chip]');
-  if (chip) { const f = chip.closest('form'); f.elements.text.value = chip.dataset.chip; S.drafts[f.dataset.reply] = chip.dataset.chip; f.elements.text.focus(); return; }
   const more = e.target.closest('[data-more]');
   if (more) { const clamped = more.previousElementSibling.classList.toggle('clamp'); more.textContent = clamped ? 'Show all' : 'Show less'; return; }
   const earlier = e.target.closest('[data-earlier]');

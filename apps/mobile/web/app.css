@@ -164,7 +164,6 @@ th { color: var(--muted); font-weight: 500; }
 .note .earlier .lastmsg.clamp { -webkit-line-clamp: 3; }
 .linkbtn { border: 0; background: none; color: var(--accent); padding: 4px 0; font-size: 13px; cursor: pointer; }
 .note .reply, .lastreply .reply { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
-.note .reply .chips, .lastreply .reply .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 /* Inbox actions are the ones used most, often one-handed: full touch-size targets. */
 /* Agent question: options as full-width buttons, the picked ones highlighted. */
 .question fieldset { border: 0; padding: 0; margin: 10px 0 14px; min-width: 0; }
