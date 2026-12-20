@@ -72,6 +72,9 @@ test('agent cards: empty period, no limits, low windows', async ({ app }) => {
         limits: [
           { window: 'primary', window_minutes: 300, used_percent: 94, resets_at: iso(3600_000), observed_at: iso(-60_000), stale: false },
           { window: 'secondary', window_minutes: 10080, used_percent: 73, resets_at: iso(3 * 86400_000), observed_at: iso(-60_000), stale: false },
+          // Not stale when the host answered, but its reset has passed by the time it is drawn
+          // (a phone left asleep); no window length reported.
+          { window: 'extra', window_minutes: 0, used_percent: 50, resets_at: iso(-60_000), observed_at: iso(-120_000), stale: false },
         ],
         totals: { ...zero, tasks: 1, input_tokens: 900, output_tokens: 1250000, cache_read_tokens: 9100, cache_hit_percent: 91 },
         by_model: [{ model: 'gpt-6.3-astra', output_tokens: 1250000, tasks: 1 }],
@@ -93,6 +96,9 @@ test('agent cards: empty period, no limits, low windows', async ({ app }) => {
   await expect(codex.locator('.limit-row').nth(0).locator('.bar > i')).toHaveClass(/hot/);
   await expect(codex.locator('.limit-row').nth(1)).toContainText('27% left');
   await expect(codex.locator('.limit-row').nth(1).locator('.bar > i')).toHaveClass(/warn/);
+  await expect(codex.locator('.limit-row').nth(2)).toContainText('extra');
+  await expect(codex.locator('.limit-row').nth(2)).toContainText('no reading since reset');
+  await expect(codex.locator('.limit-row').nth(2)).not.toContainText('% left');
   await expect(codex.locator('.tile .num')).toHaveText(['1.3M', '900', '91%']);
   await codex.locator('button.details-toggle').click();
   await expect(codex.locator('button[data-open-task]')).toContainText('<b>not markup</b>');

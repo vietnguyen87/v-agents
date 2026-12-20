@@ -1036,38 +1036,40 @@ function loadResources() { loadAgentCards(); loadHost(); }
 const PERIOD_NEXT = { today: '7d', '7d': 'all' };
 const PERIOD_WORDS = { today: ['today', 'today'], '7d': ['in 7 days', '7 days'], all: ['yet', 'all'] };
 let agentPeriod = store.get('agentPeriod', 'today');
-if (!PERIOD_WORDS[agentPeriod]) agentPeriod = 'today';
+const isPeriod = (p) => Object.hasOwn(PERIOD_WORDS, p);
+if (!isPeriod(agentPeriod)) agentPeriod = 'today';
 let agentCards = null; let agentCardsReq = 0; let usageReload = 0;
 const agentOpen = new Set();
 const fmtCount = (n) => {
   if (n < 1000) return String(n);
-  const [d, u] = n < 1e6 ? [1e3, 'K'] : [1e6, 'M']; const v = n / d;
+  const [d, u] = n < 999_500 ? [1e3, 'K'] : [1e6, 'M']; const v = n / d; // 999,999 is "1M", not "1000K"
   return `${v < 100 ? +v.toFixed(1) : Math.round(v)}${u}`;
 };
 const pad2 = (n) => String(n).padStart(2, '0');
 const hhmm = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-// whenText: host-local clock time, with the day when it is not today ("Sun 27/12 07:58").
+// whenText: clock time in this device's zone, with the day when it is not today ("Sun 27/12 07:58").
 const whenText = (d, now) => (d.toDateString() === now.toDateString() ? hhmm(d) : `${DOW[d.getDay()]} ${pad2(d.getDate())}/${pad2(d.getMonth() + 1)} ${hhmm(d)}`);
 // spanText: a duration as "2h 14m", "3d 4h" or "31m".
 const spanText = (ms) => {
   const m = Math.max(0, Math.round(ms / 60000)); const d = Math.floor(m / 1440); const h = Math.floor(m % 1440 / 60);
   return d ? `${d}d ${h}h` : h ? `${h}h ${m % 60}m` : `${m}m`;
 };
-const windowText = (min) => (min === 10080 ? 'Week' : min % 1440 === 0 ? `${min / 1440}d` : min % 60 === 0 ? `${min / 60}h` : `${min}m`);
+const windowText = (min, name) => (!min ? name : min === 10080 ? 'Week' : min % 1440 === 0 ? `${min / 1440}d` : min % 60 === 0 ? `${min / 60}h` : `${min}m`);
 // modelText drops the agent's own name from a model ("claude-opus-5-5" → "opus-5-5") when a name is left.
 const modelText = (model, provider) => { const rest = model.startsWith(`${provider}-`) ? model.slice(provider.length + 1) : ''; return /[a-z]/i.test(rest) ? rest : model; };
 
 function limitRowHtml(l, now, name) {
-  const win = windowText(l.window_minutes); const reset = new Date(l.resets_at);
-  if (l.stale) {
+  const win = esc(windowText(l.window_minutes, l.window)); const reset = new Date(l.resets_at);
+  // Stale also when the reset passed after the cards were loaded (the phone was asleep).
+  if (l.stale || reset <= now) {
     return `<div class="limit-row"><div class="lbl muted"><span>${win}</span><span>no reading since reset</span></div>
-      <div class="bar stale" role="meter" aria-label="${esc(name)} ${win} window: reset at ${whenText(reset, now)}, no reading since"></div>
+      <div class="bar stale" role="img" aria-label="${esc(name)} ${win} window: reset at ${whenText(reset, now)}, no reading since"></div>
       <div class="meta">Reset at ${whenText(reset, now)}${reset.toDateString() === now.toDateString() ? ' today' : ''} · next reading with the next ${esc(name)} task</div></div>`;
   }
   const left = Math.max(0, Math.min(100, Math.round(100 - l.used_percent)));
   return `<div class="limit-row"><div class="lbl"><span>${win}</span><b>${left}% left</b></div>
-    <div class="bar" role="meter" aria-label="${esc(name)} ${win} window, ${left} percent left" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${left}"><i class="${left <= 10 ? 'hot' : left <= 30 ? 'warn' : ''}" data-w="${left}"></i></div>
+    <div class="bar" role="meter" aria-label="${esc(name)} ${win} window, ${left} percent left" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${left}" aria-valuetext="${left}% left"><i class="${left <= 10 ? 'hot' : left <= 30 ? 'warn' : ''}" data-w="${left}"></i></div>
     <div class="meta">Resets ${whenText(reset, now)} · in ${spanText(reset - now)}</div></div>`;
 }
 
@@ -1119,7 +1121,7 @@ async function loadAgentCards() {
 }
 
 function setAgentPeriod(p) {
-  if (!PERIOD_WORDS[p]) return;
+  if (!isPeriod(p)) return;
   agentPeriod = p;
   try { store.set('agentPeriod', p); } catch { /* storage off: the choice lasts this visit */ }
   loadAgentCards();
@@ -1471,7 +1473,7 @@ function onEvent(ev, ws, p) {
   if (live && (ev.severity !== 'info' || ['agent.completed', 'agent.waiting_for_input'].includes(ev.type))) toast(ev.message, ev.severity);
   if (ev.task_id && SHEET_REFRESH.has(ev.type) && sheetShows(`task:${ev.task_id}`)) S.sheetStale = ev.task_id;
   // New usage redraws the agent cards while Resources is open: one load per 2 s, no polling.
-  if (ev.type === 'usage.updated' && S.tab === 'resources') { clearTimeout(usageReload); usageReload = setTimeout(loadAgentCards, 2000); }
+  if (ev.type === 'usage.updated' && S.tab === 'resources') { clearTimeout(usageReload); usageReload = setTimeout(() => { if (S.tab === 'resources') loadAgentCards(); }, 2000); }
   // A recorded check reloads only the checks block, never the whole sheet or the file list;
   // a hostd run's result also ends its run, so the sheet's Run check button comes back.
   if (ev.type === 'check.recorded' && ev.task_id && sheetShows(`task:${ev.task_id}`)) {
@@ -2058,6 +2060,8 @@ document.addEventListener('touchcancel', () => { if (swipe && swipe.locked) swip
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && (!S.ws || S.ws.readyState > 1)) { S.wsBackoff = 1000; connectEvents(); }
   if (!document.hidden && S.tab === 'terminal' && S.session) startTerm();
+  // Countdowns and stale windows are worked out from the clock: redraw, no request.
+  if (!document.hidden && S.tab === 'resources') drawAgentCards();
 });
 
 // routeFromHash reads the URL fragment once and removes it: a one-time #token= link (e.g.
