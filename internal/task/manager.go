@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/check"
 	"github.com/vietnguyen87/v-agents/internal/domain"
 	"github.com/vietnguyen87/v-agents/internal/event"
 )
@@ -48,6 +49,7 @@ type Options struct {
 	// RepoBaseRef overrides it per registered repository name.
 	DefaultBaseRef string
 	RepoBaseRef    map[string]string
+	RepoChecks     map[string][]check.Rule
 	// DefaultIsolation applies when a task does not choose ("": auto); RepoIsolation
 	// overrides it per registered repository name.
 	DefaultIsolation string

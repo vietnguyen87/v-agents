@@ -128,6 +128,8 @@ account can do anything you can. Treat tokens like SSH keys.
 - Copy problems are shown in the Inbox redacted, and the webhook alert carries no paths.
 
 ### Observed check results
+- Repository `checks` only classify commands the agent already ran. hostd never executes a
+  command from this list.
 - **Recorded, not verified.** The agent holds its task's hook token (in the launch environment), so it can
   post hook events itself. A `pass` on the phone is what the agent reported, and a forged one looks the same.
   Treat it as evidence, not as proof that the code passes.

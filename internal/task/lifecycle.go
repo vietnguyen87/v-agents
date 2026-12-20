@@ -191,11 +191,11 @@ func (lc *Lifecycle) DefaultBaseRef(repoName string) string {
 
 // repoNameOf is the registered name of the task's repository, or "" when the task did not
 // choose one or it is no longer registered (then workspace defaults apply).
-func (lc *Lifecycle) repoNameOf(ctx context.Context, t domain.Task) string {
-	if t.RepositoryID == "" || len(lc.opt.RepoBaseRef) == 0 {
+func (s *shared) repoNameOf(ctx context.Context, t domain.Task) string {
+	if t.RepositoryID == "" {
 		return ""
 	}
-	repo, err := lc.d.Workspace.FindRepository(ctx, t.RepositoryID)
+	repo, err := s.d.Workspace.FindRepository(ctx, t.RepositoryID)
 	if err != nil {
 		return ""
 	}

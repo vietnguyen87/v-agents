@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/vietnguyen87/v-agents/internal/check"
 	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
@@ -87,7 +89,26 @@ type WorkspaceConfig struct {
 	// many days, removing its worktree only when that deletes nothing. 0 turns it off.
 	AutoArchiveAfterDays int `yaml:"auto_archive_after_days"`
 	// Repositories holds per-repository settings, keyed by registered repository name.
-	Repositories map[string]RepositorySettings `yaml:"repositories"`
+	Repositories RepositorySettingsByName `yaml:"repositories"`
+}
+
+// RepositorySettingsByName keeps decoding errors tied to the registered name.
+type RepositorySettingsByName map[string]RepositorySettings
+
+func (settings *RepositorySettingsByName) UnmarshalYAML(node *yaml.Node) error {
+	var entries map[string]yaml.Node
+	if err := node.Decode(&entries); err != nil {
+		return err
+	}
+	*settings = make(RepositorySettingsByName, len(entries))
+	for name, entry := range entries {
+		var r RepositorySettings
+		if err := entry.Decode(&r); err != nil {
+			return fmt.Errorf("workspace.repositories.%s: %w", name, err)
+		}
+		(*settings)[name] = r
+	}
+	return nil
 }
 
 // RepositorySettings overrides workspace defaults for one registered repository.
@@ -96,7 +117,28 @@ type RepositorySettings struct {
 	Isolation string `yaml:"isolation"`
 	// BaseRef replaces default_base_ref for this repository's new worktrees when the task
 	// names no start point (empty: no override). Same rules and fallbacks as default_base_ref.
-	BaseRef string `yaml:"base_ref"`
+	BaseRef string           `yaml:"base_ref"`
+	Checks  RepositoryChecks `yaml:"checks"`
+}
+
+// RepositoryChecks decodes each entry separately so YAML cannot silently skip nulls.
+type RepositoryChecks []check.Rule
+
+func (rules *RepositoryChecks) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.SequenceNode {
+		return errors.New("checks must be a list")
+	}
+	*rules = make(RepositoryChecks, len(node.Content))
+	for i, entry := range node.Content {
+		var fields map[string]any
+		if err := entry.Decode(&fields); err != nil {
+			return fmt.Errorf("checks[%d]: %w", i, err)
+		}
+		command, _ := fields["command"].(string)
+		kind, _ := fields["kind"].(string)
+		(*rules)[i] = check.Rule{Command: command, Kind: kind}
+	}
+	return nil
 }
 
 // ValidIsolation reports whether v is an isolation mode tasks accept.
@@ -345,6 +387,19 @@ func (c Config) Validate() error {
 		return fmt.Errorf("workspace.default_isolation %q must be auto, worktree or none", c.Workspace.DefaultIsolation)
 	}
 	for name, r := range c.Workspace.Repositories {
+		if len(r.Checks) > 10 {
+			return fmt.Errorf("workspace.repositories.%s.checks allows at most 10 entries", name)
+		}
+		for i, rule := range r.Checks {
+			if strings.TrimSpace(strings.TrimPrefix(rule.Command, "./")) == "" || utf8.RuneCountInString(rule.Command) > 200 {
+				return fmt.Errorf("workspace.repositories.%s.checks[%d].command must be nonempty and at most 200 characters", name, i)
+			}
+			switch rule.Kind {
+			case check.KindTest, check.KindBuild, check.KindLint:
+			default:
+				return fmt.Errorf("workspace.repositories.%s.checks[%d].kind must be test, build or lint", name, i)
+			}
+		}
 		if r.Isolation != "" && !ValidIsolation(r.Isolation) {
 			return fmt.Errorf("workspace.repositories.%s.isolation %q must be auto, worktree or none", name, r.Isolation)
 		}

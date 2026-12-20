@@ -29,9 +29,12 @@ workspace:
   default_isolation: worktree  # auto | worktree | none, for tasks that do not choose
   auto_archive_after_days: 7   # archive a finished task idle this many days; its worktree goes only if nothing is lost. 0 = off
   # repositories:              # per registered repository name, overrides default_isolation / default_base_ref
-  #   <registered-name>:
+  #   my-app:
   #     isolation: auto        # example: the first task runs in the main checkout, as before
   #     base_ref: origin/main  # example: new worktrees of this repository start from origin/main
+  #     checks:                # classify agent runs only, up to 10 commands of at most 200 characters
+  #       - command: scripts/gate.sh
+  #         kind: test         # test, build or lint
 
 agents:
   default_provider: claude

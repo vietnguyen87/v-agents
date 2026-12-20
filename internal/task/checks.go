@@ -72,7 +72,7 @@ func (h *HookHandler) readTranscriptRuns(taskID, path string, tr agent.Transcrip
 	return runs
 }
 
-// recordCommandRuns stores the runs that are built-in checks, once per provider item, and
+// recordCommandRuns stores the recognised checks, once per provider item, and
 // announces each new row with a check.recorded event.
 func (h *HookHandler) recordCommandRuns(ctx context.Context, t domain.Task, runs []agent.CommandRun) {
 	if len(runs) == 0 {
@@ -89,8 +89,14 @@ func (h *HookHandler) recordCommandRuns(ctx context.Context, t domain.Task, runs
 		}
 		return dir
 	}
+	var rules []check.Rule
+	if len(h.opt.RepoChecks) > 0 {
+		if name := h.repoNameOf(ctx, t); name != "" {
+			rules = h.opt.RepoChecks[name]
+		}
+	}
 	for _, r := range runs {
-		mt, ok := check.Classify(r.Raw)
+		mt, ok := check.ClassifyWithRules(r.Raw, rules)
 		if !ok {
 			continue
 		}

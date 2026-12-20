@@ -41,14 +41,25 @@ type statement struct {
 	bg     bool     // ended by a lone &
 }
 
+// Rule adds a command to the checks recognised for one repository.
+type Rule struct {
+	Command string
+	Kind    string
+}
+
 // Classify finds the last built-in check in raw. It returns false when there is none.
 func Classify(raw string) (Match, bool) {
+	return ClassifyWithRules(raw, nil)
+}
+
+// ClassifyWithRules also considers repository rules after built-in checks.
+func ClassifyWithRules(raw string, rules []Rule) (Match, bool) {
 	stmts := split(raw, 1)
 	last := -1
 	var kind string
 	var words []string
 	for i, s := range stmts {
-		if k, w := match(s.words); k != "" {
+		if k, w := match(s.words, rules); k != "" {
 			last, kind, words = i, k, w
 		}
 	}
@@ -107,7 +118,7 @@ func allAssignments(w []string) bool {
 var assignRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // match returns the check kind of one statement and its words without prefixes, or "".
-func match(words []string) (string, []string) {
+func match(words []string, rules []Rule) (string, []string) {
 	w := stripPrefixes(words)
 	if len(w) == 0 {
 		return "", nil
@@ -162,6 +173,15 @@ func match(words []string) (string, []string) {
 		kind = KindBuild
 	case "golangci-lint":
 		kind = KindLint
+	}
+	if kind == "" && len(rules) > 0 {
+		command := strings.TrimPrefix(strings.Join(w, " "), "./")
+		for _, rule := range rules {
+			prefix := strings.TrimPrefix(rule.Command, "./")
+			if command == prefix || strings.HasPrefix(command, prefix+" ") {
+				return rule.Kind, w
+			}
+		}
 	}
 	if kind == "" {
 		return "", nil

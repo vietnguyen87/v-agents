@@ -58,7 +58,10 @@ func (lc *Lifecycle) startPoint(ctx context.Context, t domain.Task) (commit stri
 	ws := lc.d.Workspace
 	ref, chosen := t.BaseRef, t.BaseRef != ""
 	if !chosen {
-		ref = lc.DefaultBaseRef(lc.repoNameOf(ctx, t))
+		ref = lc.opt.DefaultBaseRef
+		if len(lc.opt.RepoBaseRef) > 0 {
+			ref = lc.DefaultBaseRef(lc.repoNameOf(ctx, t))
+		}
 	}
 	if ref == "" {
 		return "", nil, nil
