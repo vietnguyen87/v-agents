@@ -200,3 +200,28 @@ func TestLaunchPassesModelAndEffort(t *testing.T) {
 		t.Fatalf("without a choice the agent keeps its defaults: %q", d.Argv)
 	}
 }
+
+// A hostd task's settings run hostd's status line command, which reports plan limits and
+// passes the owner's own line through; without one the settings name no status line.
+func TestLaunchSetsTheStatusLine(t *testing.T) {
+	read := func(cmd string) map[string]any {
+		l, err := (&Provider{Path: "claude"}).Launch(agent.LaunchRequest{TaskID: "t", Mode: agent.ModeInteractive, TaskDir: "/tmp/x",
+			HookCommand: func(ev string) string { return "hostd hook --event " + ev }, StatusLineCommand: cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s map[string]any
+		if err := json.Unmarshal(l.Files["claude-settings.json"], &s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	want := `'/opt/hostd' statusline --run 'node ~/.claude/statusline.cjs'`
+	sl, _ := read(want)["statusLine"].(map[string]any)
+	if sl["type"] != "command" || sl["command"] != want {
+		t.Fatalf("statusLine = %v", sl)
+	}
+	if _, ok := read("")["statusLine"]; ok {
+		t.Fatal("a status line without a command")
+	}
+}

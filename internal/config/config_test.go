@@ -203,3 +203,29 @@ func TestRepositoryChecks(t *testing.T) {
 		}
 	}
 }
+
+// agents.claude_statusline_command is empty by default and must be one line of at most 500
+// characters: it is written into each Claude task's settings as a shell command.
+func TestClaudeStatuslineCommand(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil || cfg.Agents.ClaudeStatuslineCommand != "" {
+		t.Fatalf("default %q %v, want empty", cfg.Agents.ClaudeStatuslineCommand, err)
+	}
+	dir := t.TempDir()
+	for _, c := range []struct {
+		yaml string
+		want string
+		ok   bool
+	}{
+		{`agents: {claude_statusline_command: "node ~/.claude/statusline.cjs"}`, "node ~/.claude/statusline.cjs", true},
+		{`agents: {claude_statusline_command: "a\nb"}`, "", false},
+		{`agents: {claude_statusline_command: "` + strings.Repeat("x", 501) + `"}`, "", false},
+	} {
+		p := filepath.Join(dir, "c.yaml")
+		os.WriteFile(p, []byte(c.yaml), 0o600)
+		cfg, err := Load(p)
+		if (err == nil) != c.ok || (c.ok && cfg.Agents.ClaudeStatuslineCommand != c.want) {
+			t.Fatalf("%s: %q %v", c.yaml, cfg.Agents.ClaudeStatuslineCommand, err)
+		}
+	}
+}

@@ -92,6 +92,8 @@ func run(args []string) int {
 		return session.RunSpec(*spec)
 	case "hook":
 		return hook(args)
+	case "statusline":
+		return statusline(args)
 	case "mock-agent":
 		fs := flag.NewFlagSet("mock-agent", flag.ExitOnError)
 		scenario := fs.String("scenario", "approve", "scenario")
@@ -342,6 +344,22 @@ func restore(args []string) int {
 		return 1
 	}
 	fmt.Println("database restored from", from, "- the previous database was kept next to it")
+	return 0
+}
+
+// statusline is the status line command of hostd's Claude tasks (their settings name it): it
+// sends the plan limits Claude Code passes on stdin to the daemon and prints the owner's own
+// status line (--run, through /bin/sh) from the same input. It never prints a hostd error.
+func statusline(args []string) int {
+	fs := flag.NewFlagSet("statusline", flag.ExitOnError)
+	run := fs.String("run", "", "the owner's own status line command")
+	fs.Parse(args)
+	in, _ := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+	c, err := hookclient.FromEnv()
+	if err != nil {
+		c = nil // not in a hostd task: only the owner's line
+	}
+	hookclient.StatusLine(in, c, *run, os.Stdout, hookclient.DefaultStatusLineTimes)
 	return 0
 }
 

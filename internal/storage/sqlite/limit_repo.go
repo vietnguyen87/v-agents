@@ -30,8 +30,8 @@ type planLimitJSON struct {
 	ObservedAt    time.Time `json:"observed_at"`
 }
 
-// Save merges limits into the stored windows: a window is replaced only by a newer
-// reading. Nothing is written when no window changed.
+// Save merges limits into the stored windows: a window is replaced only by a newer reading
+// (newerReading). Nothing is written when no window changed.
 func (r *LimitRepo) Save(ctx context.Context, provider string, limits []domain.PlanLimit) error {
 	return conn(ctx, r.db).Transaction(func(tx *gorm.DB) error {
 		var row settingRow
@@ -46,7 +46,7 @@ func (r *LimitRepo) Save(ctx context.Context, provider string, limits []domain.P
 			switch {
 			case i < 0:
 				stored = append(stored, l)
-			case l.ObservedAt.After(stored[i].ObservedAt):
+			case newerReading(l, stored[i]):
 				stored[i] = l
 			default:
 				continue
@@ -103,4 +103,18 @@ func sortLimits(ls []domain.PlanLimit) {
 	slices.SortFunc(ls, func(a, b domain.PlanLimit) int {
 		return cmp.Or(cmp.Compare(a.WindowMinutes, b.WindowMinutes), cmp.Compare(a.Window, b.Window))
 	})
+}
+
+// newerReading reports whether l should replace the stored reading s of the same window. It
+// must be observed later, and not belong to an earlier window (an earlier reset time). Within
+// one window usage only rises, so a lower percentage observed later is an old reading reported
+// late, such as an idle Claude session redrawing its status line, and is not kept.
+func newerReading(l, s domain.PlanLimit) bool {
+	switch {
+	case !l.ObservedAt.After(s.ObservedAt), l.ResetsAt.Before(s.ResetsAt):
+		return false
+	case l.ResetsAt.Equal(s.ResetsAt):
+		return l.UsedPercent >= s.UsedPercent
+	}
+	return true // the next window
 }

@@ -37,6 +37,11 @@ func (h *HookHandler) HandleHook(ctx context.Context, provider, hookEvent, taskI
 	if t.HookTokenHash == "" || !security.EqualHash(t.HookTokenHash, security.HashSecret(token)) || t.Provider != provider {
 		return agent.HookDecision{}, ErrHookUnauthorized
 	}
+	// The status line refreshes every few seconds and only reports plan limits: it is not
+	// task activity (no touch, no hooked flag, no event), or it would hide the quiet alert.
+	if hookEvent == "StatusLine" {
+		return agent.HookDecision{}, h.onStatusLine(wctx, provider, body)
+	}
 	var p map[string]any
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &p); err != nil {
@@ -268,4 +273,39 @@ func (h *HookHandler) hookGone(ctx context.Context, t domain.Task, rec domain.Ap
 	if t.Provider == "claude" && t.Mode == agent.ModeInteractive && !h.d.Approvals.PendingForTask(ctx, t.ID) {
 		h.setStatusIf(ctx, t.ID, domain.StatusWaitingForInput, "prompt answered or interrupted in the terminal", domain.StatusWaitingForApproval)
 	}
+}
+
+// statusLineWindows are the plan-limit windows of Claude's status line (Claude Code 2.1.334)
+// and their lengths in minutes.
+var statusLineWindows = []struct {
+	name    string
+	minutes int
+}{{"five_hour", 300}, {"seven_day", 10080}}
+
+// onStatusLine stores the plan limits `hostd statusline` sent: {"five_hour": {"used_percentage",
+// "resets_at"}, "seven_day": {…}}. A window missing or without both numbers is no reading.
+func (h *HookHandler) onStatusLine(ctx context.Context, provider string, body []byte) error {
+	var in map[string]*struct {
+		Used   *float64 `json:"used_percentage"`
+		Resets int64    `json:"resets_at"`
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
+		return fmt.Errorf("status line payload is not JSON: %w", err)
+	}
+	now := h.d.Now()
+	var limits []agent.Limit
+	for _, w := range statusLineWindows {
+		x := in[w.name]
+		if x == nil || x.Used == nil || x.Resets <= 0 {
+			continue
+		}
+		limits = append(limits, agent.Limit{Window: w.name, UsedPercent: *x.Used, WindowMinutes: w.minutes,
+			ResetsAt: time.Unix(x.Resets, 0).UTC(), ObservedAt: now})
+	}
+	// The line refreshes every few seconds: a failed write is logged quietly, not answered
+	// with an error that the API would log as a warning each time.
+	if err := h.d.Usage.RecordLimits(ctx, provider, limits); err != nil {
+		h.d.Log.Debug("storing status line limits failed", "provider", provider, "err", err)
+	}
+	return nil
 }

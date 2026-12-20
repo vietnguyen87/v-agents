@@ -4,7 +4,9 @@ package usage
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/vietnguyen87/v-agents/internal/agent"
@@ -15,10 +17,22 @@ type Tracker struct {
 	repo   Repository
 	limits LimitStore // nil: plan limits are not kept
 	now    domain.Clock
+
+	mu        sync.Mutex
+	lastLimit map[string]limitWrite // provider -> last reading RecordLimits wrote
 }
 
+// limitWrite is a reading RecordLimits wrote: its numbers and when.
+type limitWrite struct {
+	key string
+	at  time.Time
+}
+
+// limitRewrite is how long RecordLimits skips a reading equal to the last one it wrote.
+const limitRewrite = time.Minute
+
 func NewTracker(repo Repository, limits LimitStore, now domain.Clock) *Tracker {
-	return &Tracker{repo: repo, limits: limits, now: now}
+	return &Tracker{repo: repo, limits: limits, now: now, lastLimit: map[string]limitWrite{}}
 }
 
 // Record stores the latest cumulative usage for one task session, replacing older numbers,
@@ -31,11 +45,44 @@ func (t *Tracker) Record(ctx context.Context, taskID, provider, sessionID string
 	if err := t.repo.ReplaceSession(ctx, taskID, sessionID, sessionRows(taskID, provider, sessionID, u, now, now)); err != nil {
 		return err
 	}
-	if len(u.Limits) == 0 || t.limits == nil {
+	return t.saveLimits(ctx, provider, u.Limits)
+}
+
+// RecordLimits keeps plan limits an agent reported on their own, without usage (Claude's
+// status line, which refreshes every few seconds): a reading with the same numbers as the
+// last one written for the provider less than a minute ago is not written again.
+func (t *Tracker) RecordLimits(ctx context.Context, provider string, limits []agent.Limit) error {
+	if len(limits) == 0 || t.limits == nil {
 		return nil
 	}
-	limits := make([]domain.PlanLimit, len(u.Limits))
-	for i, l := range u.Limits {
+	key := ""
+	for _, l := range limits {
+		key += fmt.Sprintf("%s %g %d %d;", l.Window, l.UsedPercent, l.WindowMinutes, l.ResetsAt.Unix())
+	}
+	now := t.now()
+	t.mu.Lock()
+	last, ok := t.lastLimit[provider]
+	if ok && last.key == key && now.Sub(last.at) < limitRewrite {
+		t.mu.Unlock()
+		return nil
+	}
+	t.lastLimit[provider] = limitWrite{key: key, at: now}
+	t.mu.Unlock()
+	if err := t.saveLimits(ctx, provider, limits); err != nil {
+		t.mu.Lock()
+		delete(t.lastLimit, provider) // not written: try again on the next reading
+		t.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+func (t *Tracker) saveLimits(ctx context.Context, provider string, ls []agent.Limit) error {
+	if len(ls) == 0 || t.limits == nil {
+		return nil
+	}
+	limits := make([]domain.PlanLimit, len(ls))
+	for i, l := range ls {
 		limits[i] = domain.PlanLimit(l)
 	}
 	return t.limits.Save(ctx, provider, limits)

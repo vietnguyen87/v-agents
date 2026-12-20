@@ -326,3 +326,47 @@ func TestForTask(t *testing.T) {
 		t.Fatalf("ForTask(a) = %+v, %v", got, err)
 	}
 }
+
+// countingLimits is a LimitStore that counts its writes.
+type countingLimits struct {
+	memLimits
+	saves int
+}
+
+func (c *countingLimits) Save(ctx context.Context, provider string, l []domain.PlanLimit) error {
+	c.saves++
+	return c.memLimits.Save(ctx, provider, l)
+}
+
+// Limits reported on their own (Claude's status line refreshes every few seconds) are written
+// when the numbers change or the last write of the same numbers is a minute old.
+func TestRecordLimitsSkipsAnUnchangedReadingWithinAMinute(t *testing.T) {
+	ctx := context.Background()
+	now := at
+	lim := &countingLimits{}
+	tr := NewTracker(&memRepo{}, lim, func() time.Time { return now })
+	reading := func(used float64) []agent.Limit {
+		return []agent.Limit{{Window: "five_hour", UsedPercent: used, WindowMinutes: 300, ResetsAt: at.Add(time.Hour), ObservedAt: now}}
+	}
+	for _, step := range []struct {
+		after time.Duration
+		used  float64
+		saves int
+	}{
+		{0, 9, 1}, {30 * time.Second, 9, 1}, {59 * time.Second, 9, 1}, {61 * time.Second, 9, 2}, {62 * time.Second, 10, 3},
+	} {
+		now = at.Add(step.after)
+		if err := tr.RecordLimits(ctx, "claude", reading(step.used)); err != nil {
+			t.Fatal(err)
+		}
+		if lim.saves != step.saves {
+			t.Fatalf("after %v: %d writes, want %d", step.after, lim.saves, step.saves)
+		}
+	}
+	if got := lim.saved["claude"]; len(got) != 1 || got[0].UsedPercent != 10 || !got[0].ObservedAt.Equal(at.Add(62*time.Second)) {
+		t.Fatalf("stored %+v", got)
+	}
+	if err := tr.RecordLimits(ctx, "claude", nil); err != nil || lim.saves != 3 {
+		t.Fatalf("an empty reading wrote: %d, %v", lim.saves, err)
+	}
+}

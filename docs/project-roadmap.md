@@ -410,11 +410,13 @@ of the agent's latest response); D, E and I are built and tested together.
   - **Still open in A:** matching known screens (429 / rate limit, expired login, provider
   errors) to say why the task stopped, the reset time in the alert, holding QUEUED tasks until
   it passes, closing item 6, and the PRD note for those screens.
-- **#L Plan limits and reset times (added 2026-12-03). Codex readings stored (2026-12-20):**
+- **#L Plan limits and reset times (added 2026-12-03). Done for Codex and Claude (2026-12-20):**
  the rollout's `rate_limits` (5-hour `primary`, weekly `secondary`) are kept per window, newest
  wins, and served by `GET /usage/agents`. The Resources tab shows one card per installed agent
  (limits with reset time and countdown, a stale window hatched, today / 7 days / all tokens,
- output by model, top tasks). Claude's readings (through its status line) are next.
+ output by model, top tasks). Claude's 5-hour and weekly readings come from Claude Code's status
+ line in hostd's tasks (`hostd statusline`, which then prints the owner's own line); Claude's
+ per-model weekly window is not in the status line, and sessions opened outside hostd report none.
  On a Claude Max or ChatGPT plan the
  limit, not the cost, is what stops work. Show % used and time to reset (5-hour and weekly
  windows) for Claude and Codex in the Resources tab, and the reset time in item A's
