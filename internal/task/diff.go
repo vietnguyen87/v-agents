@@ -25,13 +25,15 @@ const (
 
 // TaskDiff is what a task changed in its working tree since it started.
 type TaskDiff struct {
-	GuardedCount int                    `json:"guarded_count"`
-	Base         string                 `json:"base"`
-	BaseSource   string                 `json:"base_source"`
-	Isolated     bool                   `json:"isolated"`
-	Files        []workspace.FileChange `json:"files"`
-	Truncated    bool                   `json:"truncated"`
-	Note         string                 `json:"note,omitempty"`
+	GuardedCount int `json:"guarded_count"`
+	// GuardedRemovedCount is how many guarded files have GuardedKind "removed".
+	GuardedRemovedCount int                    `json:"guarded_removed_count"`
+	Base                string                 `json:"base"`
+	BaseSource          string                 `json:"base_source"`
+	Isolated            bool                   `json:"isolated"`
+	Files               []workspace.FileChange `json:"files"`
+	Truncated           bool                   `json:"truncated"`
+	Note                string                 `json:"note,omitempty"`
 }
 
 // FileDiff is the patch of one changed file.
@@ -64,6 +66,11 @@ func (lc *Lifecycle) Diff(ctx context.Context, id string) (TaskDiff, error) {
 	if len(lc.opt.RepoGuardedPaths) > 0 {
 		if name := lc.repoNameOf(ctx, t); name != "" {
 			d.GuardedCount = markGuarded(d.Files, lc.opt.RepoGuardedPaths[name])
+			for _, f := range d.Files {
+				if f.GuardedKind == GuardedRemoved {
+					d.GuardedRemovedCount++
+				}
+			}
 		}
 	}
 	var notes []string
@@ -75,6 +82,21 @@ func (lc *Lifecycle) Diff(ctx context.Context, id string) (TaskDiff, error) {
 	}
 	d.Note = strings.Join(notes, " ")
 	return d, nil
+}
+
+// Kinds of change to a guarded file. Removed or changed lines usually weaken a test;
+// added lines can too, so additions-only files stay marked.
+const (
+	GuardedRemoved   = "removed"
+	GuardedAddedOnly = "added_only"
+)
+
+func guardedKind(f workspace.FileChange) string {
+	switch {
+	case f.Deletions > 0, f.Binary, f.Status == "deleted", f.Status == "renamed", f.Status == "type_changed":
+		return GuardedRemoved
+	}
+	return GuardedAddedOnly
 }
 
 func markGuarded(files []workspace.FileChange, patterns []string) int {
@@ -89,6 +111,7 @@ func markGuarded(files []workspace.FileChange, patterns []string) int {
 		for _, pattern := range patterns {
 			if matchGuard(pattern, f.Path) || (f.Status == "renamed" && f.OldPath != "" && matchGuard(pattern, f.OldPath)) {
 				f.Guarded = true
+				f.GuardedKind = guardedKind(*f)
 				count++
 				break
 			}

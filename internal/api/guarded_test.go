@@ -69,3 +69,61 @@ func TestGuardedDiffEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardedDiffEndpointKinds(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repo, _ := filepath.EvalSymlinks(t.TempDir())
+	gitCmd(t, repo, "init", "-q")
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("grow_test.go", "one\n")
+	write("shrink_test.go", "one\ntwo\n")
+	write("plain.go", "one\n")
+	gitCmd(t, repo, "add", ".")
+	gitCmd(t, repo, "commit", "-qm", "base")
+	write("grow_test.go", "one\ntwo\n")
+	write("shrink_test.go", "one\n")
+	write("plain.go", "")
+	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{repo}), gitexec.New(), t.TempDir())
+	registered, err := ws.AddRepository(t.Context(), "my-app", repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := testTasks(db, log, task.Options{RepoGuardedPaths: map[string][]string{"my-app": {"**/*_test.go"}}}, func(d *task.Deps) { d.Workspace = ws })
+	s := &Server{d: Deps{Tasks: tasks}}
+	r := gin.New()
+	r.GET("/api/v1/tasks/:id/diff", s.taskDiff)
+	now := time.Now().UTC()
+	seed(t, db, domain.Task{ID: "kinds", Title: "kinds", Provider: "claude", Category: "coding", Mode: agent.ModeInteractive, RepositoryID: registered.ID, RepoPath: repo, WorkingDir: repo, Status: domain.StatusCompleted, CreatedAt: now, UpdatedAt: now, LastActivityAt: now})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/tasks/kinds/diff", nil))
+	var resp struct {
+		Count   *int `json:"guarded_count"`
+		Removed *int `json:"guarded_removed_count"`
+		Files   []struct {
+			Path    string `json:"path"`
+			Guarded bool   `json:"guarded"`
+			Kind    string `json:"guarded_kind"`
+		} `json:"files"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.Count == nil || *resp.Count != 2 || resp.Removed == nil || *resp.Removed != 1 {
+		t.Fatalf("counts: %s", w.Body)
+	}
+	want := map[string]string{"grow_test.go": "added_only", "shrink_test.go": "removed", "plain.go": ""}
+	if len(resp.Files) != len(want) {
+		t.Fatalf("files: %s", w.Body)
+	}
+	for _, f := range resp.Files {
+		if f.Kind != want[f.Path] || f.Guarded != (f.Kind != "") {
+			t.Errorf("%s: guarded %v kind %q, want kind %q", f.Path, f.Guarded, f.Kind, want[f.Path])
+		}
+	}
+}

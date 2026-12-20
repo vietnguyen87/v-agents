@@ -219,7 +219,7 @@ th { color: var(--muted); font-weight: 500; }
 .fst { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); width: 1.1em; flex: none; }
 .fpath { flex: 1; min-width: 0; overflow-wrap: anywhere; font: 13px ui-monospace, Menlo, monospace; }
 .fnum { font-size: 12px; white-space: nowrap; flex: none; }
-.d-add { color: var(--green); } .d-del { color: var(--red); } .warn { color: var(--amber); }
+.d-add { color: var(--green); } .d-del { color: var(--red); } .warn { color: var(--amber); } .warn-soft { color: var(--amber); font-size: .85em; opacity: .85; }
 /* An open file keeps its row on top of the sheet (the scroller) while its diff scrolls by. */
 #changes .filebtn[data-act="difffile"][aria-expanded="true"] { position: sticky; top: 0; z-index: 1; background: var(--bg); }
 .filebtn.gen .fpath { font: 13px system-ui, sans-serif; color: var(--muted); }

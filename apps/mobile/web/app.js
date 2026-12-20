@@ -475,14 +475,16 @@ async function loadChanges(id) {
   if (d.error) { box.innerHTML = `<div class="meta">${esc(d.error)}</div>`; return; }
   const summary = $('#guardedSummary');
   summary.hidden = !d.guarded_count;
-  summary.textContent = d.guarded_count ? `${d.guarded_count} guarded file${d.guarded_count === 1 ? '' : 's'} changed` : '';
+  summary.textContent = d.guarded_count
+    ? `${d.guarded_count} guarded file${d.guarded_count === 1 ? '' : 's'} changed${d.guarded_removed_count ? `, ${d.guarded_removed_count} with removed lines` : ''}`
+    : '';
   const sum = (fs) => `<span class="d-add">+${fs.reduce((n, f) => n + f.additions, 0)}</span> <span class="d-del">−${fs.reduce((n, f) => n + f.deletions, 0)}</span>`;
   const count = d.files.length ? `${d.files.length} file${d.files.length === 1 ? '' : 's'} · ${sum(d.files)}` : 'No changes';
   const gen = d.files.filter((f) => isGenerated(f.path));
   const row = (f, cls = '') => `<li${cls}>
       <button class="filebtn" data-act="difffile" data-id="${esc(id)}" data-path="${esc(f.path)}" aria-expanded="false">
         <span class="fst" title="${esc(f.status)}">${FILE_STATUS[f.status] || '?'}</span>
-        <span class="fpath">${f.guarded ? '<strong class="warn">Guarded</strong> ' : ''}${esc(f.old_path ? `${f.old_path} → ${f.path}` : f.path)}</span>
+        <span class="fpath">${f.guarded ? (f.guarded_kind === 'added_only' ? '<span class="warn-soft">Guarded</span> ' : '<strong class="warn">Guarded</strong> ') : ''}${esc(f.old_path ? `${f.old_path} → ${f.path}` : f.path)}</span>
         <span class="fnum">${f.binary ? 'binary' : `<span class="d-add">+${f.truncated ? '≥' : ''}${f.additions}</span> <span class="d-del">−${f.deletions}</span>`}</span>
       </button><div class="patch hidden"></div></li>`;
   box.innerHTML = `

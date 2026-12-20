@@ -32,3 +32,30 @@ func TestGuardedDiff(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardedKind(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		f    workspace.FileChange
+		want string
+	}{
+		{"modified, only additions", workspace.FileChange{Status: "modified", Additions: 3}, GuardedAddedOnly},
+		{"modified, no line counts", workspace.FileChange{Status: "modified"}, GuardedAddedOnly},
+		{"modified with deletions", workspace.FileChange{Status: "modified", Additions: 3, Deletions: 1}, GuardedRemoved},
+		{"deleted", workspace.FileChange{Status: "deleted"}, GuardedRemoved},
+		{"renamed, no line change", workspace.FileChange{Status: "renamed", OldPath: "old_test.go"}, GuardedRemoved},
+		{"type changed", workspace.FileChange{Status: "type_changed"}, GuardedRemoved},
+		{"binary", workspace.FileChange{Status: "modified", Binary: true}, GuardedRemoved},
+	} {
+		tc.f.Path = "a_test.go"
+		files := []workspace.FileChange{tc.f}
+		if n := markGuarded(files, []string{"**/*_test.go"}); n != 1 || files[0].GuardedKind != tc.want {
+			t.Errorf("%s: count %d, kind %q, want %q", tc.name, n, files[0].GuardedKind, tc.want)
+		}
+	}
+	files := []workspace.FileChange{{Status: "modified", Path: "plain.go", Deletions: 2}}
+	markGuarded(files, []string{"**/*_test.go"})
+	if files[0].GuardedKind != "" {
+		t.Errorf("unguarded file got kind %q", files[0].GuardedKind)
+	}
+}
