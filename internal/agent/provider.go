@@ -48,8 +48,11 @@ type LaunchRequest struct {
 	ResumeSessionID string // provider session to resume, empty for a new session
 	// HookCommand returns a shell command line that forwards a provider hook event
 	// for this task to the daemon.
-	HookCommand     func(event string) string
-	ApprovalTimeout time.Duration
+	HookCommand func(event string) string
+	// StatusLineCommand is the shell command line of hostd's status line (`hostd statusline`),
+	// for agents that run a status line command; "" sets none.
+	StatusLineCommand string
+	ApprovalTimeout   time.Duration
 	// Model and Effort are the task's choices; "" keeps the agent's own default. Each is
 	// passed to the CLI as one argv element.
 	Model  string

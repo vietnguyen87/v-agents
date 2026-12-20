@@ -250,6 +250,8 @@ type Auditor interface {
 // UsageRecorder stores the token usage a provider reports.
 type UsageRecorder interface {
 	Record(ctx context.Context, taskID, provider, sessionID string, u *agent.Usage) error
+	// RecordLimits keeps plan limits reported without usage (Claude's status line).
+	RecordLimits(ctx context.Context, provider string, limits []agent.Limit) error
 }
 
 // Inbox is the part of the notification Inbox that task uses.

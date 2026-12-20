@@ -102,7 +102,13 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 		}
 		hooks[ev] = []hookMatcher{m}
 	}
-	settings, err := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
+	conf := map[string]any{"hooks": hooks}
+	if req.StatusLineCommand != "" {
+		// Replaces the owner's own status line in this session only; hostd's command runs the
+		// owner's line itself (agents.claude_statusline_command) after taking the plan limits.
+		conf["statusLine"] = map[string]any{"type": "command", "command": req.StatusLineCommand}
+	}
+	settings, err := json.MarshalIndent(conf, "", "  ")
 	if err != nil {
 		return agent.Launch{}, err
 	}

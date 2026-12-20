@@ -129,8 +129,9 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		HostdPath: opt.HostdPath, HookURL: a.HookURL(), DefaultProvider: cfg.Agents.DefaultProvider,
 		DefaultBaseRef: cfg.Workspace.DefaultBaseRef, DefaultIsolation: cfg.Workspace.DefaultIsolation,
 		RepoIsolation: repoIso, RepoBaseRef: repoBase, RepoChecks: repoChecks, RepoGuardedPaths: repoGuards, RepoVerify: repoVerify(cfg),
-		AutoArchiveAfter: time.Duration(cfg.Workspace.AutoArchiveAfterDays) * 24 * time.Hour,
-		StallAfter:       time.Duration(cfg.Agents.StallAlertMinutes) * time.Minute,
+		AutoArchiveAfter:        time.Duration(cfg.Workspace.AutoArchiveAfterDays) * 24 * time.Hour,
+		StallAfter:              time.Duration(cfg.Agents.StallAlertMinutes) * time.Minute,
+		ClaudeStatuslineCommand: cfg.Agents.ClaudeStatuslineCommand,
 	})
 	a.Monitor.SetCounter(a.Tasks)
 	a.PushSubs = notification.NewSubscriptions(sqlite.NewPushSubscriptionRepo(db), a.Tx, a.Clock)

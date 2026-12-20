@@ -339,6 +339,13 @@ PostToolUse, PostToolUseFailure, Stop, SessionEnd. Codex CLI: SessionStart, User
 PermissionRequest, Stop, SessionEnd. `PostToolUseFailure` (Claude only) reports a Bash command that exited
 non-zero or was interrupted.
 
+`StatusLine` (Claude only) is not a Claude hook: hostd's Claude tasks run `hostd statusline` as their
+status line, which posts only `{"five_hour": {"used_percentage", "resets_at"}, "seven_day": {…}}`
+(numbers, Unix seconds) from Claude Code's status line input and then prints the owner's own status
+line (`agents.claude_statusline_command`). hostd keeps the windows as Claude's plan limits (shown by
+`GET /usage/agents`), writing again only when the numbers change or a minute has passed. It is not
+task activity: no last-activity touch, no event, and the quiet-task alert is not reset.
+
 ## WebSocket
 `GET /api/v1/events/stream` (upgrade). JSON text frames:
 

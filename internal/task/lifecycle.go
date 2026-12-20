@@ -418,6 +418,7 @@ func (lc *Lifecycle) launchLocked(ctx context.Context, t *domain.Task, resumeID 
 		HookCommand: func(ev string) string {
 			return terminal.ShellQuote(lc.opt.HostdPath) + " hook --provider " + t.Provider + " --event " + ev
 		},
+		StatusLineCommand: lc.statusLineCommand(),
 	})
 	if err != nil {
 		return fail(err)
@@ -820,3 +821,13 @@ func (lc *Lifecycle) RunningTaskCount() int {
 
 // MaxConcurrent is the configured slot count.
 func (lc *Lifecycle) MaxConcurrent() int { return lc.opt.MaxConcurrent }
+
+// statusLineCommand is hostd's status line command line: it reports the agent's plan limits
+// and prints the owner's own status line, when one is configured.
+func (lc *Lifecycle) statusLineCommand() string {
+	cmd := terminal.ShellQuote(lc.opt.HostdPath) + " statusline"
+	if lc.opt.ClaudeStatuslineCommand != "" {
+		cmd += " --run " + terminal.ShellQuote(lc.opt.ClaudeStatuslineCommand)
+	}
+	return cmd
+}

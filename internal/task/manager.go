@@ -38,13 +38,16 @@ var (
 
 // Options configures the manager.
 type Options struct {
-	MaxConcurrent   int
-	TasksDir        string
-	SessionPrefix   string
-	HostdPath       string // executable used as the in-pane launcher and hook forwarder
-	HookURL         string // loopback base URL hooks post to
-	DefaultProvider string
-	PollInterval    time.Duration
+	MaxConcurrent int
+	TasksDir      string
+	SessionPrefix string
+	HostdPath     string // executable used as the in-pane launcher and hook forwarder
+	// ClaudeStatuslineCommand is the owner's own Claude status line command, run by hostd's
+	// status line in hostd's Claude tasks (agents.claude_statusline_command; "" prints none).
+	ClaudeStatuslineCommand string
+	HookURL                 string // loopback base URL hooks post to
+	DefaultProvider         string
+	PollInterval            time.Duration
 	// DefaultBaseRef is where a new worktree starts when the task names none ("": HEAD);
 	// RepoBaseRef overrides it per registered repository name.
 	DefaultBaseRef   string

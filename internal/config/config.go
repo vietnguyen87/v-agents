@@ -192,6 +192,11 @@ type AgentsConfig struct {
 	// StallAlertMinutes alerts once when an interactive RUNNING task has had no hook for
 	// this many minutes and its screen stopped changing; 0 turns the alert off.
 	StallAlertMinutes int `yaml:"stall_alert_minutes"`
+	// ClaudeStatuslineCommand is the owner's own Claude Code status line command (from their
+	// ~/.claude/settings.json, e.g. "node ~/.claude/statusline.cjs"). hostd's Claude tasks run
+	// hostd's status line, which reports the plan limits and then prints this command's line;
+	// empty shows no status line in those tasks. hostd never reads ~/.claude/settings.json.
+	ClaudeStatuslineCommand string `yaml:"claude_statusline_command"`
 }
 
 type TmuxConfig struct {
@@ -420,6 +425,9 @@ func (c Config) Validate() error {
 	}
 	if c.Agents.StallAlertMinutes < 0 || c.Agents.StallAlertMinutes > 1440 {
 		return errors.New("agents.stall_alert_minutes must be 0 (off) to 1440")
+	}
+	if cmd := c.Agents.ClaudeStatuslineCommand; len(cmd) > 500 || strings.ContainsAny(cmd, "\r\n") {
+		return errors.New("agents.claude_statusline_command must be one line of at most 500 characters")
 	}
 	if c.Workspace.AutoArchiveAfterDays < 0 {
 		return errors.New("workspace.auto_archive_after_days must be 0 (off) or more")
