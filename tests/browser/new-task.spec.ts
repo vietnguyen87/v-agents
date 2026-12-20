@@ -111,3 +111,46 @@ test('new task with acceptance criteria shows them escaped in a folded block', a
   await expect(block.locator('img, b')).toHaveCount(0);
   expect(await app.evaluate(() => (window as any).__criteriaXSS)).toBeUndefined();
 });
+
+// The description keeps its own line breaks and the leading spaces of indented lines, long
+// words wrap inside the card, and the text is still escaped.
+test('task sheet shows the description on separate lines', async ({ app, host, sandbox }) => {
+  const title = `Lines ${randomUUID().slice(0, 8)}`;
+  const long = 'x'.repeat(300);
+  const desc = `${title}\nscenario:idle\n\n1. first rule\n  - indented <b>rule</b>\n${long}`;
+
+  await app.locator('#newTaskBtn').click();
+  const form = app.locator('#taskForm');
+  await form.locator('textarea[name="description"]').fill(desc);
+  await form.locator('select[name="repository_id"]').selectOption(''); // use a directory
+  await form.locator('select[name="provider"]').selectOption('mock');
+  await form.locator('input[name="working_dir"]').fill(sandbox.repo);
+  await form.locator('button.primary').click();
+  await expect(app.locator('#sheet')).toBeHidden();
+  const tasks = await host.tasksTitled(title);
+  expect(tasks).toHaveLength(1);
+  host.created.push(tasks[0].id);
+  await host.waitStatus(tasks[0].id, 'WAITING_FOR_INPUT');
+
+  await app.locator('#taskList .task').filter({ hasText: title }).click();
+  const card = app.locator('#sheetContent .card.desc');
+  await expect(card).toBeVisible();
+  await expect(card).toHaveText(desc, { useInnerText: true });
+  await expect(card.locator('b')).toHaveCount(0);
+  const box = await card.evaluate((el) => {
+    const r = document.createRange();
+    const lines = new Set<number>();
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      for (let i = 0; i < n.textContent!.length; i++) {
+        r.setStart(n, i); r.setEnd(n, i + 1);
+        for (const q of r.getClientRects()) lines.add(Math.round(q.top));
+      }
+    }
+    const sheet = document.querySelector('#sheetContent')!;
+    return { lines: lines.size, overflow: el.scrollWidth > el.clientWidth, sheetOverflow: sheet.scrollWidth > sheet.clientWidth };
+  });
+  expect(box.lines).toBeGreaterThanOrEqual(6); // title, scenario, blank, rule, indented, long word wrapped
+  expect(box.overflow).toBe(false);
+  expect(box.sheetOverflow).toBe(false);
+});

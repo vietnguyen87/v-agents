@@ -66,6 +66,7 @@ body.swipe-settle .sheet { transition: transform .22s cubic-bezier(.2, .8, .2, 1
 .list { display: flex; flex-direction: column; gap: 10px; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin-bottom: 10px; }
 .card h3 { margin: 0 0 8px; font-size: 15px; }
+.card.desc { white-space: pre-wrap; overflow-wrap: anywhere; }
 .task { cursor: pointer; }
 .task .row1 { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
 .task .title { font-weight: 600; }

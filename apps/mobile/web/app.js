@@ -295,7 +295,7 @@ async function openTask(id) {
     <div class="actions">${(d.actions || []).map((a) => taskActionHTML(a, t)).join('')}</div>
     ${t.working_dir ? `<h3>Checks</h3><div id="checks" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>
     <div id="guardedSummary" class="meta warn" hidden></div><h3>Changes</h3><div id="changes" data-task="${esc(t.id)}" data-ref="${esc(t.base_ref || '')}"><div class="meta">Loading…</div></div>` : ''}
-    ${t.description ? `<h3>Description</h3><div class="card">${esc(t.description)}</div>` : ''}
+    ${t.description ? `<h3>Description</h3><div class="card desc">${esc(t.description)}</div>` : ''}
     ${criteria.length ? `<details class="adv criteria"${criteriaOpen ? ' open' : ''}><summary>Acceptance criteria (${criteria.length})</summary>
       <ol class="card">${criteria.map((c) => `<li>${esc(c)}</li>`).join('')}</ol></details>` : ''}
     <details class="adv tech"${techOpen ? ' open' : ''}><summary>Technical details</summary>
