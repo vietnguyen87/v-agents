@@ -374,6 +374,20 @@ of the agent's latest response); D, E and I are built and tested together.
   replies are counted in the agent transcripts, since audit keeps no reply text. On
   2026-12-13, 0 of 24 follow-up messages in hostd task transcripts named a file or line.
   The line numbers of the readable diff are the starting point when it is built.
+  - **Deferred again (user, 2026-12-20).** Measured that day: diff views have only been
+  logged since 2026-12-19 15:55, so the 14-day window is not there yet. The 24 views came
+  from 9 tasks, 18 on the Mac browser and 6 on the iPhone; on none of the 9 tasks was a reply
+  or terminal input sent after the diff was viewed (each was marked done). 2 of 13 follow-up
+  messages in 28 task transcripts named a file or line, both on one task, both sent from the
+  Mac, one of them a pasted review. Reviews happen on the Mac, where the IDE and GitHub are.
+  Revisit on 2027-01-02 with the views and replies counted **from the iPhone only** (audit
+  `actor`): at least 5 iPhone diff views per week **and** at least 2 iPhone replies naming a
+  file or line sent after that task's diff was viewed. A clickable mockup (line tap, file note,
+  notes list, "Send notes" filling the reply box) is at
+  claude.ai/artifact/JL65HAwTyZn9pLHyitNJhr; open points from it: a multi-line reply box once
+  filled, diff rows too short to tap reliably (16 px today), a note count on file rows. The
+  notes go to the agent only; posting them to the pull request is a separate idea (see #O
+  for the other direction).
 
 ### Stage 5 — stalled tasks and plan limits
 
