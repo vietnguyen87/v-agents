@@ -125,16 +125,10 @@ func (lc *Lifecycle) claimVerifyLocked(ctx context.Context, id string) (domain.T
 	if err != nil {
 		return t, VerifySettings{}, "", err
 	}
-	if t.Status != domain.StatusWaitingForInput && !t.Status.Terminal() {
-		return t, VerifySettings{}, "", fmt.Errorf("%w: verify runs only while no agent turn is running "+
-			"(WAITING_FOR_INPUT, COMPLETED, FAILED or CANCELLED); the task is %s", ErrInvalidState, t.Status)
-	}
-	v, name, err := lc.verifyFor(ctx, t)
+	v, name, err := lc.verifyAllowed(ctx, t)
 	switch {
 	case err != nil:
 		return t, v, name, err
-	case t.WorktreePath != "" && t.WorktreeRemovedAt != nil:
-		return t, v, name, fmt.Errorf("%w: the task's worktree was removed; resume the task to recreate it", ErrInvalidState)
 	case lc.wtBusy[id]:
 		return t, v, name, ErrWorktreeBusy
 	}
@@ -154,6 +148,40 @@ func (lc *Lifecycle) claimVerifyLocked(ctx context.Context, id string) (domain.T
 	lc.verify.running[id] = true
 	lc.verify.wg.Add(1)
 	return t, v, name, nil
+}
+
+// verifyAllowed applies the rules of Verify that depend on the task alone: its status, its
+// repository's verify command and a worktree hostd has not removed.
+func (sh *shared) verifyAllowed(ctx context.Context, t domain.Task) (VerifySettings, string, error) {
+	if t.Status != domain.StatusWaitingForInput && !t.Status.Terminal() {
+		return VerifySettings{}, "", fmt.Errorf("%w: verify runs only while no agent turn is running "+
+			"(WAITING_FOR_INPUT, COMPLETED, FAILED or CANCELLED); the task is %s", ErrInvalidState, t.Status)
+	}
+	v, name, err := sh.verifyFor(ctx, t)
+	if err == nil && t.WorktreePath != "" && t.WorktreeRemovedAt != nil {
+		err = fmt.Errorf("%w: the task's worktree was removed; resume the task to recreate it", ErrInvalidState)
+	}
+	return v, name, err
+}
+
+// VerifyAction is what the task sheet offers for a verify run of t: VerifyRunning while one is
+// in progress, VerifyReady when Verify would start one, else VerifyHidden. It applies Verify's
+// rules except one: a worktree being changed by an archive, removal or launch is not seen
+// here, because reading that waits for the launch lock; Verify refuses it with a 409.
+func (lc *Lifecycle) VerifyAction(ctx context.Context, t domain.Task) VerifyAction {
+	if lc.verify.isRunning(t.ID) {
+		return VerifyRunning
+	}
+	if lc.verify.ctx.Err() != nil {
+		return VerifyHidden // hostd is stopping
+	}
+	if _, _, err := lc.verifyAllowed(ctx, t); err != nil {
+		return VerifyHidden
+	}
+	if _, err := diffTarget(lc.d.Workspace, t); err != nil {
+		return VerifyHidden // no live work tree: startVerify would refuse
+	}
+	return VerifyReady
 }
 
 // verifyFor returns the verify command of the task's registered repository and its name.

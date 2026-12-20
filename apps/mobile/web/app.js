@@ -176,7 +176,21 @@ function renderSummary() {
     ? `<button type="button" class="summary needs" data-act="inbox">${esc(text)}</button>`
     : `<div class="summary">${esc(text)}</div>`;
 }
+// A redraw of the task list between a press and its release swallows the tap: the press
+// was on a card that is gone, so the click reaches neither it nor its replacement, and the
+// task sheet does not open. While a press on the list lasts, a redraw waits; it runs after
+// the release, once the tap's click has been handled.
+const listPress = { down: false, pending: false };
+$('#taskList').addEventListener('pointerdown', () => { listPress.down = true; });
+function releaseTaskList() {
+  if (!listPress.down) return;
+  listPress.down = false;
+  if (listPress.pending) { listPress.pending = false; setTimeout(renderTasks); }
+}
+document.addEventListener('pointerup', releaseTaskList);
+document.addEventListener('pointercancel', releaseTaskList);
 function renderTasks() {
+  if (listPress.down) { listPress.pending = true; return; }
   renderSummary();
   if (!S.tasks.length) {
     $('#taskList').innerHTML = `<div class="empty">No ${S.taskFilter === 'all' ? '' : S.taskFilter} tasks.<br>Create one with “+ Task”.</div>`;
@@ -201,11 +215,13 @@ function renderTasks() {
 }
 
 // Task sheet buttons by the id hostd sends: the click handler each uses and its style.
-// Resume and Restart both resume; Archive asks about a live worktree first. Unknown ids are
-// not drawn.
+// Resume and Restart both resume; Archive asks about a live worktree first; Run check asks
+// hostd to run the repository's verify command. Unknown ids are not drawn; a disabled one
+// (a check already running) is drawn greyed out.
 const TASK_ACTIONS = {
   start: { act: 'start', cls: 'primary' },
   complete: { act: 'complete', cls: 'ok' },
+  verify: { act: 'verify' },
   cancel: { act: 'cancel', cls: 'danger' },
   resume: { act: 'resume' },
   restart: { act: 'resume' },
@@ -218,7 +234,7 @@ function taskActionHTML(a, t) {
   if (!h) return '';
   const target = h.act === 'openterm' ? `data-session="${esc(t.session_id)}"` : `data-id="${esc(t.id)}"`;
   const extra = (h.act === 'archive' && t.worktree_live ? ' data-wt="1"' : '') + (h.act === 'wtsheet' ? ' data-mode="remove"' : '');
-  return `<button class="${h.cls ? `btn ${h.cls}` : 'btn'}" data-act="${h.act}" ${target}${extra}>${esc(a.label)}</button>`;
+  return `<button class="${h.cls ? `btn ${h.cls}` : 'btn'}" data-act="${h.act}" ${target}${extra}${a.disabled ? ' disabled' : ''}>${esc(a.label)}</button>`;
 }
 // Timeline of the task sheet, newest first, with a date line where the day changes.
 // usage.updated repeats the Usage row and agent.waiting_for_input always comes with the
@@ -388,9 +404,9 @@ async function worktreeAction(id, path, body, mode) {
   }
 }
 
-// Test, build and lint commands the agent ran, as its hooks or transcript reported them
-// (recorded, not verified). checksReq numbers loads so an older response never replaces
-// a newer one.
+// Test, build and lint runs in the task's work tree: those the agent ran, as its hooks or
+// transcript reported them (recorded, not verified), and the verify runs hostd ran itself.
+// Each row says which. checksReq numbers loads so an older response never replaces a newer one.
 const CHECK_ICON = { pass: '✓', fail: '✗', unknown: '•', interrupted: '⏹' };
 let checksReq = 0;
 async function loadChecks(id) {
@@ -404,8 +420,9 @@ async function loadChecks(id) {
   box.innerHTML = `<ul class="files checks">${d.checks.map((c) => checkRowHTML(c, d)).join('')}</ul>`;
 }
 
+const CHECK_SOURCE = { hostd: 'run by hostd', agent: 'reported by agent' };
 function checkRowHTML(c, d) {
-  const meta = [ago(c.observed_at)];
+  const meta = [`<span class="csrc ${esc(c.source)}">${esc(CHECK_SOURCE[c.source] || c.source)}</span>`, ago(c.observed_at)];
   if (c.result === 'fail') meta.push(`exit ${esc(c.exit_code)}`);
   if (c.result === 'unknown') meta.push('result unknown');
   if (c.result === 'interrupted') meta.push('interrupted');
@@ -416,10 +433,27 @@ function checkRowHTML(c, d) {
     <span class="cname" title="${esc(c.check)}">${esc(c.check)}</span>${expands ? '<span class="chev">▸</span>' : ''}
     <span class="cmeta">${meta.join(' · ')}</span>`;
   if (!expands) return `<li><div class="filebtn checkrow">${head}</div></li>`;
-  const term = c.session_id && c.session_id === d.session_id && d.session_live
+  // A hostd run happened in no session: there is no terminal to open.
+  const term = c.source !== 'hostd' && c.session_id && c.session_id === d.session_id && d.session_live
     ? `<button class="btn" data-act="openterm" data-session="${esc(c.session_id)}">Open Terminal</button>` : '';
   return `<li><button class="filebtn checkrow" data-act="checktail">${head}</button>
     <div class="checktail hidden"><div class="output">${esc(c.output_tail || 'No output recorded.')}</div>${term}</div></li>`;
+}
+
+// Run check: hostd runs the repository's verify command in the task's work tree. The button
+// stays disabled until the result arrives as a check.recorded event, which redraws the sheet.
+// A refusal (409: an agent turn started, a run already going, the worktree changing) shows
+// hostd's own message, and the sheet is redrawn with the buttons hostd offers now.
+async function runCheck(btn) {
+  const id = btn.dataset.id;
+  btn.disabled = true; btn.textContent = 'Check running…';
+  try {
+    const r = await api(`/api/v1/tasks/${id}/verify`, { method: 'POST' });
+    toast(`Check started: ${r.check}`);
+  } catch (err) {
+    toast(err.message, 'error');
+    if (sheetShows(`task:${id}`)) openTask(id);
+  }
 }
 
 // An open check output or file diff would close on a redraw of its block.
@@ -1332,6 +1366,11 @@ let refreshTimer = null, refreshMaxSeq = 0;
 // They come about once per agent turn; each redraw reloads the Changes list (an open file
 // diff closes). Tool events are left out, as they would redraw many times per turn.
 const SHEET_REFRESH = new Set(['task.status_changed', 'agent.waiting_for_input', 'agent.permission_requested', 'agent.approval_requested']);
+// An event's payload is a JSON string; an unreadable one reads as empty.
+function eventPayload(ev) {
+  if (ev.payload && typeof ev.payload === 'object') return ev.payload;
+  try { return JSON.parse(ev.payload || '{}') || {}; } catch { return {}; }
+}
 function onEvent(ev, ws, p) {
   const cur = store.get(cursorKey(p), 0);
   if (ev.seq <= cur || S.seen.has(ev.id)) return; // duplicate (replay overlap)
@@ -1341,8 +1380,12 @@ function onEvent(ev, ws, p) {
   const live = Date.now() - new Date(ev.created_at).getTime() < 60000;
   if (live && (ev.severity !== 'info' || ['agent.completed', 'agent.waiting_for_input'].includes(ev.type))) toast(ev.message, ev.severity);
   if (ev.task_id && SHEET_REFRESH.has(ev.type) && sheetShows(`task:${ev.task_id}`)) S.sheetStale = ev.task_id;
-  // A recorded check reloads only the checks block, never the whole sheet or the file list.
-  if (ev.type === 'check.recorded' && ev.task_id && sheetShows(`task:${ev.task_id}`)) S.checksStale = ev.task_id;
+  // A recorded check reloads only the checks block, never the whole sheet or the file list;
+  // a hostd run's result also ends its run, so the sheet's Run check button comes back.
+  if (ev.type === 'check.recorded' && ev.task_id && sheetShows(`task:${ev.task_id}`)) {
+    if (eventPayload(ev).source === 'hostd') S.sheetStale = ev.task_id;
+    else S.checksStale = ev.task_id;
+  }
   refreshMaxSeq = Math.max(refreshMaxSeq, ev.seq);
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
@@ -1734,6 +1777,7 @@ document.addEventListener('click', async (e) => {
         toast(`Task ${d.act} requested`); openTask(d.id); loadTasks();
       } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
       break;
+    case 'verify': runCheck(btn); break;
     case 'wtsheet': worktreeSheet(d.id, d.mode); break;
     case 'wtarchive': worktreeAction(d.id, 'archive', d.remove === '1' ? { remove_worktree: true, loss_hash: d.hash } : d.keep ? { keep_worktree: true } : {}, 'archive'); break;
     case 'wtremove': worktreeAction(d.id, 'worktree/remove', { loss_hash: d.hash }, 'remove'); break;

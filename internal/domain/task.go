@@ -125,6 +125,8 @@ type Repository struct {
 type Action struct {
 	ID    string `json:"id"` // open_task | open_terminal | approve | reject | complete | start | …
 	Label string `json:"label"`
+	// Disabled: shown but not usable now (a task sheet's verify button while a run is in progress).
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // RepoName is where a task works, for people: its registered repository's name, else the
