@@ -77,7 +77,10 @@ and the `hostd-sandbox-*` directory in `$TMPDIR`.
 The mock agent (`internal/agent/mock`) is a real process using the same hook protocol as
 Claude Code, but it never contacts an AI service. Its `write_files` scenario writes the files
 named in `files:a,b` (relative to its working directory, never outside it), then waits like
-`idle`. Passing these steps proves the harness, not a provider.
+`idle`. A headless mock run reports a fixed usage reading (`mock.MockUsage`: output on model
+`mock-1`, a 5h window with 88% left and a weekly window past its reset), so the Resources cards
+have something to draw; interactive mock runs report none. Passing these steps proves the
+harness, not a provider.
 
 ## Browser (Playwright)
 ```bash
@@ -98,6 +101,7 @@ a trace and screenshot are kept only for a failed spec. About 6 s once `hostd` i
 | `changes` | a task's Changes (own repository, edited after start): lock files listed last and folded; a file's diff has no git header, line numbers as `git diff` gives them over two hunks, one hunk row each; an untracked file shows "New file" and "No newline at end of file"; "Next file" closes the current file and opens the next, unfolding the generated group; the redraw guard (`checksBusy`) sees an open diff |
 | `task-sheet` | the sheet draws the buttons hostd sends, in its order (no Run check for a task without a registered repository), and a reply box only when a reply can be sent; after Mark done the ended task offers resume and archive. A tap on a task card opens its sheet even when the task list is redrawn between the press and the release |
 | `verify` | a waiting task in its own worktree of the sandbox repository (registered as `demo-service`, verify command configured): the sheet offers Run check; tapped, it reads "Check running…" and is disabled until the `check.recorded` event redraws the sheet with a ✓ row marked "run by hostd" and the button back, with no reload; a run started through the API meanwhile makes the next tap a 409 shown as hostd's own message. With a `FAIL` file in the worktree (mock `checks` scenario) the hostd row is ✗ with exit 3 and its tail is the file's text, without Open Terminal, while the agent's own failure is marked "reported by agent" and keeps Open Terminal |
+| `resources` | after a headless mock run the Mock card comes before the host card with its 5h window (88% left, reset time and countdown, `role="meter"`), the weekly window past its reset shown as "no reading since reset" without a percentage, the three tiles, and Details (output by model, a top task that opens its sheet); the period switch asks for `period=7d` and is remembered after a reload. With `/usage/agents` answered by the test: a Claude card with no limits and an empty period ("Show 7 days", no tiles), a Codex card with red (6% left) and amber (27% left) windows, `1.3M` output, and a task title holding HTML shown as text |
 | `new-task` | the form (mock agent, registered repository, worktree) makes one task on a double tap; the sheet shows the isolated worktree, Checks (pass, fail with exit code and output, unknown) and Changes; the folded "Model and effort" section offers the agent's efforts, and a task created with a model and an effort shows both in Technical details; acceptance criteria typed one per line are stored and shown in a folded block as text (a criterion holding HTML is not rendered) |
 
 Each spec was checked once against the bug it guards (2026-12-09). The fixes `a2d2016`, `cfa5915`

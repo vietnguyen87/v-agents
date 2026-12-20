@@ -91,7 +91,28 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 	}, nil
 }
 
-func (p *Provider) Usage(agent.UsageSource) (*agent.Usage, error) { return nil, nil }
+// Usage reports a fixed reading for headless runs only, so the phone app's agent cards have
+// something to draw in the sandbox: tokens on one model and two plan-limit windows, the short
+// one current and the weekly one past its reset (stale). Interactive mock tasks report none,
+// as before. These are test numbers, never shown for a real agent.
+func (p *Provider) Usage(src agent.UsageSource) (*agent.Usage, error) {
+	if src.LogPath == "" {
+		return nil, nil
+	}
+	return MockUsage(time.Now().UTC()), nil
+}
+
+// MockUsage is the reading Usage reports at now.
+func MockUsage(now time.Time) *agent.Usage {
+	return &agent.Usage{
+		InputTokens: 1200, OutputTokens: 42000, CacheReadTokens: 90000, CacheCreationTokens: 3000, Source: "mock",
+		ByModel: []agent.ModelUsage{{Model: "mock-1", InputTokens: 1200, OutputTokens: 42000, CacheReadTokens: 90000, CacheCreationTokens: 3000}},
+		Limits: []agent.Limit{
+			{Window: "primary", UsedPercent: 12, WindowMinutes: 300, ResetsAt: now.Add(2*time.Hour + 14*time.Minute), ObservedAt: now},
+			{Window: "secondary", UsedPercent: 40, WindowMinutes: 10080, ResetsAt: now.Add(-time.Hour), ObservedAt: now.Add(-2 * time.Hour)},
+		},
+	}
+}
 
 // HookCommandRun reads Bash runs from the mock's Claude-shaped hook payloads.
 func (p *Provider) HookCommandRun(hookEvent string, payload map[string]any) (agent.CommandRun, bool) {

@@ -1028,12 +1028,118 @@ function ansiToHtml(text) {
 }
 
 // ---------------------------------------------------------------- resources
-async function loadResources() {
+function loadResources() { loadAgentCards(); loadHost(); }
+
+// Agent cards: drawn from GET /usage/agents as the host sends them, one card per installed
+// agent and no provider name in this file. Sections without data are left out; nothing is
+// estimated. The period is remembered on this device, an open Details per card in memory.
+const PERIOD_NEXT = { today: '7d', '7d': 'all' };
+const PERIOD_WORDS = { today: ['today', 'today'], '7d': ['in 7 days', '7 days'], all: ['yet', 'all'] };
+let agentPeriod = store.get('agentPeriod', 'today');
+if (!PERIOD_WORDS[agentPeriod]) agentPeriod = 'today';
+let agentCards = null; let agentCardsReq = 0; let usageReload = 0;
+const agentOpen = new Set();
+const fmtCount = (n) => {
+  if (n < 1000) return String(n);
+  const [d, u] = n < 1e6 ? [1e3, 'K'] : [1e6, 'M']; const v = n / d;
+  return `${v < 100 ? +v.toFixed(1) : Math.round(v)}${u}`;
+};
+const pad2 = (n) => String(n).padStart(2, '0');
+const hhmm = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+// whenText: host-local clock time, with the day when it is not today ("Sun 27/12 07:58").
+const whenText = (d, now) => (d.toDateString() === now.toDateString() ? hhmm(d) : `${DOW[d.getDay()]} ${pad2(d.getDate())}/${pad2(d.getMonth() + 1)} ${hhmm(d)}`);
+// spanText: a duration as "2h 14m", "3d 4h" or "31m".
+const spanText = (ms) => {
+  const m = Math.max(0, Math.round(ms / 60000)); const d = Math.floor(m / 1440); const h = Math.floor(m % 1440 / 60);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m % 60}m` : `${m}m`;
+};
+const windowText = (min) => (min === 10080 ? 'Week' : min % 1440 === 0 ? `${min / 1440}d` : min % 60 === 0 ? `${min / 60}h` : `${min}m`);
+// modelText drops the agent's own name from a model ("claude-opus-5-5" → "opus-5-5") when a name is left.
+const modelText = (model, provider) => { const rest = model.startsWith(`${provider}-`) ? model.slice(provider.length + 1) : ''; return /[a-z]/i.test(rest) ? rest : model; };
+
+function limitRowHtml(l, now, name) {
+  const win = windowText(l.window_minutes); const reset = new Date(l.resets_at);
+  if (l.stale) {
+    return `<div class="limit-row"><div class="lbl muted"><span>${win}</span><span>no reading since reset</span></div>
+      <div class="bar stale" role="meter" aria-label="${esc(name)} ${win} window: reset at ${whenText(reset, now)}, no reading since"></div>
+      <div class="meta">Reset at ${whenText(reset, now)}${reset.toDateString() === now.toDateString() ? ' today' : ''} · next reading with the next ${esc(name)} task</div></div>`;
+  }
+  const left = Math.max(0, Math.min(100, Math.round(100 - l.used_percent)));
+  return `<div class="limit-row"><div class="lbl"><span>${win}</span><b>${left}% left</b></div>
+    <div class="bar" role="meter" aria-label="${esc(name)} ${win} window, ${left} percent left" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${left}"><i class="${left <= 10 ? 'hot' : left <= 30 ? 'warn' : ''}" data-w="${left}"></i></div>
+    <div class="meta">Resets ${whenText(reset, now)} · in ${spanText(reset - now)}</div></div>`;
+}
+
+function agentCardHtml(a, period, now) {
+  const name = a.provider.charAt(0).toUpperCase() + a.provider.slice(1);
+  const t = a.totals;
+  let html = `<div class="agent-head"><h2>${esc(name)}</h2>${a.version ? `<span class="pill">${esc(a.version)}</span>` : ''}
+    <span class="live-state${a.running_tasks ? ' on' : ''}">${a.running_tasks ? `${a.running_tasks} active` : 'idle'}</span></div>`;
+  if (a.limits.length) {
+    const seen = new Date(Math.max(...a.limits.map((l) => new Date(l.observed_at).getTime())));
+    html += `<div class="limits">${a.limits.map((l) => limitRowHtml(l, now, name)).join('')}
+      <div class="meta">As of ${whenText(seen, now)} (${spanText(now - seen)} ago), from the last ${esc(name)} session.</div></div>`;
+  }
+  if (!t.tasks) {
+    const next = PERIOD_NEXT[period];
+    return `${html}<div class="empty-period"><span>No ${esc(name)} sessions ${PERIOD_WORDS[period][0]}.</span>${next ? `<button class="btn small" data-period="${next}">Show ${PERIOD_WORDS[next][1]}</button>` : ''}</div>`;
+  }
+  const tile = (num, lbl) => `<div class="tile"><div class="num">${num}</div><div class="lbl">${lbl}</div></div>`;
+  html += `<div class="tiles">${tile(fmtCount(t.output_tokens), 'Output')}${tile(fmtCount(t.input_tokens), 'Input, uncached')}${tile(t.cache_hit_percent == null ? '—' : `${Math.round(t.cache_hit_percent)}%`, 'Cache hit')}</div>`;
+  const pct = (n) => (t.output_tokens ? Math.round(n / t.output_tokens * 100) : 0);
+  const models = a.by_model.map((m, i) => ({ ...m, short: modelText(m.model, a.provider), c: `c${Math.min(i, 3)}` }));
+  const tasks = `${t.tasks} task${t.tasks === 1 ? '' : 's'}`;
+  const open = agentOpen.has(a.provider);
+  if (open) {
+    html += `<div><div class="sub">Output by model · from the transcripts</div>
+      <div class="stack" role="img" aria-label="${esc(models.map((m) => `${m.short} ${pct(m.output_tokens)} percent`).join(', '))}">${models.map((m) => `<i class="${m.c}" data-w="${pct(m.output_tokens)}"></i>`).join('')}</div>
+      <div class="legend">${models.map((m) => `<span><i class="${m.c}" aria-hidden="true"></i><b>${esc(m.short)}</b> ${fmtCount(m.output_tokens)} · ${pct(m.output_tokens)}%</span>`).join('')}</div></div>
+      ${a.top_tasks.length ? `<div><div class="sub">Top tasks by output</div>${a.top_tasks.map((x) => `<button class="top-task" data-open-task="${esc(x.task_id)}"><span class="t">${esc(x.title || short(x.task_id))}</span><span class="meta">${fmtCount(x.output_tokens)}</span><span aria-hidden="true">›</span></button>`).join('')}</div>` : ''}`;
+  }
+  const sum = open ? `${tasks} ${PERIOD_WORDS[period][0]}` : [...models.slice(0, 2).map((m) => `<b>${esc(m.short)}</b> ${pct(m.output_tokens)}%`), tasks].join(' · ');
+  return `${html}<button class="details-toggle" data-agent="${esc(a.provider)}" aria-expanded="${open}"><span class="sum">${sum}</span><span class="go">${open ? 'Hide details ▴' : 'Details ▾'}</span></button>`;
+}
+
+function drawAgentCards() {
+  if (!agentCards) return;
+  const now = new Date();
+  $('#agentCards').innerHTML = agentCards.agents.map((a) => `<section class="card agent-card" data-agent="${esc(a.provider)}" aria-label="${esc(a.provider)}">${agentCardHtml(a, agentCards.period, now)}</section>`).join('');
+  applyWidths($('#agentCards'));
+}
+
+async function loadAgentCards() {
+  $$('#agentPeriod button').forEach((b) => { b.classList.toggle('on', b.dataset.p === agentPeriod); b.setAttribute('aria-pressed', String(b.dataset.p === agentPeriod)); });
+  const req = ++agentCardsReq;
+  try {
+    const d = await api(`/api/v1/usage/agents?period=${encodeURIComponent(agentPeriod)}`);
+    if (req !== agentCardsReq) return; // a newer period was asked for meanwhile
+    agentCards = d; drawAgentCards();
+  } catch (e) { if (req === agentCardsReq) renderError('#agentCards', e); }
+}
+
+function setAgentPeriod(p) {
+  if (!PERIOD_WORDS[p]) return;
+  agentPeriod = p;
+  try { store.set('agentPeriod', p); } catch { /* storage off: the choice lasts this visit */ }
+  loadAgentCards();
+}
+
+async function loadHost() {
   try {
     const [st, rs] = await Promise.all([api('/api/v1/host/status'), api('/api/v1/host/resources?hours=1')]);
     const c = rs.current;
     const hbAge = (Date.now() - new Date(st.last_heartbeat).getTime()) / 1000;
+    const g = (name, val, th, detail) => `<div class="gauge"><div class="lbl"><span>${name}</span><span>${val.toFixed(1)}% ${detail ? '· ' + detail : ''}</span></div>
+      <div class="bar"><i class="${val >= th && th > 0 ? 'hot' : val >= th * 0.8 ? 'warn' : ''}" data-w="${val}"></i>${th > 0 ? `<b data-l="${th}"></b>` : ''}</div></div>`;
+    const wasOpen = $('#hostCard details.more')?.open;
     $('#hostCard').innerHTML = `<h3>${esc(st.hostname)} <span class="pill ${hbAge < 60 ? 'live' : 'ended'}">${hbAge < 60 ? 'online' : 'stale'}</span></h3>
+      ${g('CPU', c.cpu_percent, c.thresholds.cpu_percent, `load ${c.load1.toFixed(2)}`)}
+      ${g('Memory', c.mem_percent, c.thresholds.memory_percent, `${fmtBytes(c.mem_used_bytes)} / ${fmtBytes(c.mem_total_bytes)}`)}
+      ${g('Disk', c.disk_percent, c.thresholds.disk_percent, `${fmtBytes(c.disk_used_bytes)} / ${fmtBytes(c.disk_total_bytes)}`)}
+      ${spark(rs.history || [])}
+      <div class="meta">Last hour · CPU (blue) and memory (purple)</div>
+      <details class="more"${wasOpen ? ' open' : ''}><summary>Details</summary>
       <dl class="kv"><dt>Last heartbeat</dt><dd>${ago(st.last_heartbeat)}</dd>
       <dt>Uptime</dt><dd>${Math.floor(st.uptime_seconds / 3600)}h ${Math.floor(st.uptime_seconds % 3600 / 60)}m</dd>
       <dt>Agent sessions</dt><dd>${st.active_sessions} live</dd>
@@ -1042,21 +1148,8 @@ async function loadResources() {
       <dt>Sleep</dt><dd>${!st.keep_awake?.enabled ? 'not managed' : st.keep_awake.active ? 'kept awake (tasks active)' : 'allowed (no active tasks)'}</dd>
       <dt>tmux</dt><dd>${st.tmux.available ? esc(st.tmux.version) : '<span class="bad">not installed</span>'}</dd>
       <dt>Listening</dt><dd>${esc(st.bind_address)}${st.tls ? ' · TLS' : ''}${st.loopback_only ? ' · localhost only' : ''}</dd>
-      <dt>Platform</dt><dd>${esc(c.os)}/${esc(c.arch)} · ${c.cpu_cores} cores</dd></dl>`;
-    const g = (name, val, th, detail) => `<div class="gauge"><div class="lbl"><span>${name}</span><span>${val.toFixed(1)}% ${detail ? '· ' + detail : ''}</span></div>
-      <div class="bar"><i class="${val >= th && th > 0 ? 'hot' : val >= th * 0.8 ? 'warn' : ''}" data-w="${val}"></i>${th > 0 ? `<b data-l="${th}"></b>` : ''}</div></div>`;
-    $('#gauges').innerHTML = `<h3>Host resources</h3>
-      ${g('CPU', c.cpu_percent, c.thresholds.cpu_percent, `load ${c.load1.toFixed(2)}`)}
-      ${g('Memory', c.mem_percent, c.thresholds.memory_percent, `${fmtBytes(c.mem_used_bytes)} / ${fmtBytes(c.mem_total_bytes)}`)}
-      ${g('Disk', c.disk_percent, c.thresholds.disk_percent, `${fmtBytes(c.disk_used_bytes)} / ${fmtBytes(c.disk_total_bytes)}`)}
-      ${spark(rs.history || [])}
-      <div class="meta">Last hour · CPU (blue) and memory (purple)</div>`;
-    applyWidths($('#gauges')); applyLefts($('#gauges'));
-    const u = rs.usage || [];
-    $('#usageCard').innerHTML = `<h3>Agent usage (provider-reported)</h3>${u.length ? `<table><tr><th>Agent</th><th>Tasks</th><th>Tokens in/out</th><th>Cost</th></tr>
-      ${u.map((x) => `<tr><td>${esc(x.provider)}</td><td>${x.tasks}</td><td>${x.input_tokens.toLocaleString()} / ${x.output_tokens.toLocaleString()}</td>
-      <td>${x.reported_cost_usd != null ? '$' + x.reported_cost_usd.toFixed(4) + (x.cost_complete ? '' : ' (partial)') : '<span class="meta">not reported</span>'}</td></tr>`).join('')}</table>`
-      : '<div class="meta">No usage reported yet. Costs are never estimated.</div>'}`;
+      <dt>Platform</dt><dd>${esc(c.os)}/${esc(c.arch)} · ${c.cpu_cores} cores</dd></dl></details>`;
+    applyWidths($('#hostCard')); applyLefts($('#hostCard'));
     $('#thresholdCard').innerHTML = `<h3>Alert thresholds</h3>
       <form id="thForm" class="row">
         <div class="field"><label>CPU %</label><input name="cpu_percent" type="number" min="0" max="100" value="${c.thresholds.cpu_percent}"></div>
@@ -1377,6 +1470,8 @@ function onEvent(ev, ws, p) {
   const live = Date.now() - new Date(ev.created_at).getTime() < 60000;
   if (live && (ev.severity !== 'info' || ['agent.completed', 'agent.waiting_for_input'].includes(ev.type))) toast(ev.message, ev.severity);
   if (ev.task_id && SHEET_REFRESH.has(ev.type) && sheetShows(`task:${ev.task_id}`)) S.sheetStale = ev.task_id;
+  // New usage redraws the agent cards while Resources is open: one load per 2 s, no polling.
+  if (ev.type === 'usage.updated' && S.tab === 'resources') { clearTimeout(usageReload); usageReload = setTimeout(loadAgentCards, 2000); }
   // A recorded check reloads only the checks block, never the whole sheet or the file list;
   // a hostd run's result also ends its run, so the sheet's Run check button comes back.
   if (ev.type === 'check.recorded' && ev.task_id && sheetShows(`task:${ev.task_id}`)) {
@@ -1705,6 +1800,13 @@ async function testProfile(id) {
 document.addEventListener('click', async (e) => {
   if (S.focusTask && e.target.closest('#inboxList')) S.focusTask = null; // the user took over
   const tab = e.target.closest('#tabbar button'); if (tab) { showTab(tab.dataset.tab); return; }
+  const per = e.target.closest('#agentPeriod button, #agentCards [data-period]'); if (per) { setAgentPeriod(per.dataset.p || per.dataset.period); return; }
+  const tog = e.target.closest('#agentCards .details-toggle');
+  if (tog) {
+    const p = tog.dataset.agent; if (!agentOpen.delete(p)) agentOpen.add(p);
+    drawAgentCards(); $(`#agentCards .details-toggle[data-agent="${CSS.escape(p)}"]`)?.focus(); return;
+  }
+  const topTask = e.target.closest('#agentCards [data-open-task]'); if (topTask) { openTask(topTask.dataset.openTask); return; }
   const tf = e.target.closest('#taskFilter button');
   if (tf) { S.taskFilter = tf.dataset.f; $$('#taskFilter button').forEach((b) => b.classList.toggle('on', b === tf)); loadTasks(); return; }
   const inf = e.target.closest('#inboxFilter button');
