@@ -317,6 +317,7 @@ type AgentUsageDTO struct {
 	TaskID              string    `json:"task_id"`
 	Provider            string    `json:"provider"`
 	SessionID           string    `json:"session_id"`
+	Model               string    `json:"model"` // "" when the source named none
 	InputTokens         int64     `json:"input_tokens"`
 	OutputTokens        int64     `json:"output_tokens"`
 	CacheReadTokens     int64     `json:"cache_read_tokens"`
@@ -329,7 +330,7 @@ type AgentUsageDTO struct {
 
 func toAgentUsageDTO(u domain.AgentUsage) AgentUsageDTO {
 	return AgentUsageDTO{
-		ID: u.ID, TaskID: u.TaskID, Provider: u.Provider, SessionID: u.SessionID, InputTokens: u.InputTokens,
+		ID: u.ID, TaskID: u.TaskID, Provider: u.Provider, SessionID: u.SessionID, Model: u.Model, InputTokens: u.InputTokens,
 		OutputTokens: u.OutputTokens, CacheReadTokens: u.CacheReadTokens, CacheCreationTokens: u.CacheCreationTokens,
 		CostUSD: u.CostUSD, Source: u.Source, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 	}

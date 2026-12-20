@@ -23,6 +23,7 @@ import (
 	"github.com/vietnguyen87/v-agents/internal/power"
 	"github.com/vietnguyen87/v-agents/internal/resource"
 	"github.com/vietnguyen87/v-agents/internal/task"
+	"github.com/vietnguyen87/v-agents/internal/usage"
 )
 
 func (s *Server) health(c *gin.Context) {
@@ -731,6 +732,28 @@ func (s *Server) usageSummary(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"providers": totals,
 		"note": "Only provider-reported numbers are shown. Costs are not estimated when a provider does not report them."})
+}
+
+// usageAgents serves one card per installed agent, in registry order, summing the period
+// asked for (?period=today|7d|all, default today; "today" starts at the host's midnight).
+func (s *Server) usageAgents(c *gin.Context) {
+	period, ok := usage.ParsePeriod(c.Query("period"))
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "period must be today, 7d or all"})
+		return
+	}
+	var agents []usage.AgentInfo
+	for _, p := range s.d.Providers.List() { // detection is cached by the registry
+		if p.Available {
+			agents = append(agents, usage.AgentInfo{Provider: p.Provider, Version: p.Version})
+		}
+	}
+	cards, err := s.d.Usage.Cards(c.Request.Context(), period, time.Now(), agents)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, cards)
 }
 
 func (s *Server) auditLog(c *gin.Context) {

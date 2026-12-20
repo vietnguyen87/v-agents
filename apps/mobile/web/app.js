@@ -289,7 +289,7 @@ async function openTask(id) {
   const live = d.session && d.session.alive;
   const pending = (d.approvals || []).filter((a) => a.status === 'pending');
   if (gen !== sheetGen || req !== taskReq) return; // closed, another sheet opened, or a newer load started
-  const usage = (d.usage || []).map((u) => `${u.input_tokens} in / ${u.output_tokens} out tokens${u.cost_usd != null ? ` · $${u.cost_usd.toFixed(4)}` : ''} <span class="meta">(${esc(u.source)})</span>`).join('<br>') || '<span class="meta">Not reported by the provider</span>';
+  const usage = (d.usage || []).map((u) => `${u.model ? `${esc(u.model)}: ` : ''}${u.input_tokens} in / ${u.output_tokens} out tokens${u.cost_usd != null ? ` · $${u.cost_usd.toFixed(4)}` : ''} <span class="meta">(${esc(u.source)})</span>`).join('<br>') || '<span class="meta">Not reported by the provider</span>';
   // What the user acts on comes first: pending approvals (they block the agent), then the
   // agent's last reply (notifications are newest first) with a reply box while it waits,
   // then the actions. IDs, paths, sessions, usage and the timeline sit under "Technical

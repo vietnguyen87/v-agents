@@ -175,6 +175,7 @@ type agentUsageRow struct {
 	TaskID              string
 	Provider            string
 	SessionID           string
+	Model               string
 	InputTokens         int64
 	OutputTokens        int64
 	CacheReadTokens     int64

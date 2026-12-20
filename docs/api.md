@@ -274,7 +274,56 @@ Subscribe body:
 | GET | `/api/v1/commands/history` | |
 
 ## Other
-`GET /api/v1/usage` (provider totals; costs never estimated) · `GET /api/v1/audit`.
+`GET /api/v1/usage` (provider totals; costs never estimated) · `GET /api/v1/usage/agents` (see
+[Agent cards](#agent-cards)) · `GET /api/v1/audit`.
+
+### Agent cards
+`GET /api/v1/usage/agents?period=today|7d|all` (default `today`; any other value → `400`) returns
+what the Resources tab's agent cards draw, already summed:
+
+```json
+{
+  "period": "today",
+  "since": "2026-12-19T17:00:00Z",
+  "agents": [
+    {
+      "provider": "claude", "version": "2.1.334", "running_tasks": 2, "limits": [],
+      "totals": { "tasks": 3, "input_tokens": 1200, "output_tokens": 42000,
+                  "cache_read_tokens": 900000, "cache_creation_tokens": 30000,
+                  "cache_hit_percent": 96.6, "reported_cost_usd": null, "cost_complete": false },
+      "by_model": [ { "model": "claude-opus-5-5", "output_tokens": 30000, "tasks": 2 },
+                    { "model": "unknown", "output_tokens": 12000, "tasks": 1 } ],
+      "top_tasks": [ { "task_id": "…", "title": "…", "output_tokens": 21000 } ]
+    },
+    {
+      "provider": "codex", "version": "0.177.3", "running_tasks": 0,
+      "limits": [ { "window": "primary", "window_minutes": 300, "used_percent": 12,
+                    "resets_at": "…", "observed_at": "…", "stale": false } ],
+      "totals": { "tasks": 0, "…": "…" }, "by_model": [], "top_tasks": []
+    }
+  ]
+}
+```
+
+- `agents`: one entry per provider whose CLI is installed (`GET /providers` `available`), in the
+  same order; an installed agent with no usage has zero totals and empty lists.
+- `since`: host-local midnight for `today`, now − 7 × 24 h for `7d`, absent for `all`. A session
+  counts fully in the period of its last update: rows are cumulative per session, so a session
+  running across midnight counts on the day it last reported.
+- `input_tokens` is uncached input for every agent (Codex's own figure includes cached input;
+  hostd subtracts it). `cache_hit_percent`: cache reads over all input (uncached, cache reads and
+  cache writes), one decimal; `null` without input.
+- `by_model`: output per model the agent named in its transcript, largest first; `unknown` for
+  usage stored without a model (rows from before models were kept, and sessions whose reported
+  cost covers every model). `top_tasks`: at most 3 by output, archived tasks included.
+- `limits`: the newest plan-limit reading of each window, whatever the period, shortest window
+  first. Window names are the agent's own (Codex: `primary`, `secondary`). `stale`: `resets_at`
+  has passed, so `used_percent` no longer holds. An agent that never reported limits has `[]`.
+- Numbers are only what the agents reported: nothing is estimated.
+
+`GET /api/v1/tasks/{id}` `usage` holds one row per session and model (`model`, `""` when the
+source named none); a session's rows are rewritten on each reading, so row `id`s are not stable.
+`GET /api/v1/usage` and `/host/resources` `usage` list providers in name order.
 
 ## Agent hooks (internal)
 `POST /api/v1/hooks/{provider}/{event}?task_id=` — loopback peers only, header

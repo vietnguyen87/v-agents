@@ -110,10 +110,11 @@ type Monitor interface {
 	SetThresholds(th resource.Thresholds) error
 }
 
-// Usage serves agent usage and cost.
+// Usage serves agent usage, cost and plan limits.
 type Usage interface {
 	Summary(ctx context.Context, since time.Time) ([]usage.ProviderTotal, error)
 	ForTask(ctx context.Context, taskID string) ([]domain.AgentUsage, error)
+	Cards(ctx context.Context, period usage.Period, now time.Time, agents []usage.AgentInfo) (usage.Cards, error)
 }
 
 // Commands serves the command endpoints.

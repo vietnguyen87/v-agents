@@ -11,8 +11,11 @@ package claude
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -181,7 +184,7 @@ func resultUsage(path string) *agent.Usage {
 }
 
 func transcriptUsage(path string) (*agent.Usage, error) {
-	perMessage := map[string]map[string]any{}
+	perMessage := map[string]messageUsage{}
 	err := agent.ScanJSONLines(path, func(m map[string]any) {
 		if agent.Str(m, "type") != "assistant" {
 			return
@@ -195,7 +198,11 @@ func transcriptUsage(path string) (*agent.Usage, error) {
 		if id == "" {
 			id = agent.Str(m, "uuid")
 		}
-		perMessage[id] = u // streamed chunks repeat a message id; keep the latest
+		model := agent.Str(msg, "model")
+		if model == syntheticModel {
+			return
+		}
+		perMessage[id] = messageUsage{model, u} // streamed chunks repeat a message id; keep the latest
 	})
 	if err != nil {
 		return nil, err
@@ -203,14 +210,57 @@ func transcriptUsage(path string) (*agent.Usage, error) {
 	if len(perMessage) == 0 {
 		return nil, nil
 	}
+	byModel := map[string]*agent.ModelUsage{}
+	for _, mu := range perMessage {
+		m := byModel[mu.model]
+		if m == nil {
+			m = &agent.ModelUsage{Model: mu.model}
+			byModel[mu.model] = m
+		}
+		m.InputTokens += agent.Num(mu.usage, "input_tokens")
+		m.OutputTokens += agent.Num(mu.usage, "output_tokens")
+		m.CacheReadTokens += agent.Num(mu.usage, "cache_read_input_tokens")
+		m.CacheCreationTokens += agent.Num(mu.usage, "cache_creation_input_tokens")
+	}
 	res := &agent.Usage{Source: "claude transcript"}
-	for _, u := range perMessage {
-		res.InputTokens += agent.Num(u, "input_tokens")
-		res.OutputTokens += agent.Num(u, "output_tokens")
-		res.CacheReadTokens += agent.Num(u, "cache_read_input_tokens")
-		res.CacheCreationTokens += agent.Num(u, "cache_creation_input_tokens")
+	for _, name := range slices.Sorted(maps.Keys(byModel)) {
+		m := *byModel[name]
+		res.ByModel = append(res.ByModel, m)
+		res.InputTokens += m.InputTokens
+		res.OutputTokens += m.OutputTokens
+		res.CacheReadTokens += m.CacheReadTokens
+		res.CacheCreationTokens += m.CacheCreationTokens
 	}
 	return res, nil
+}
+
+// syntheticModel marks messages Claude Code writes itself (such as an API error notice);
+// they are no model's output.
+const syntheticModel = "<synthetic>"
+
+type messageUsage struct {
+	model string
+	usage map[string]any
+}
+
+// sessionIDPattern is the shape of a Claude session id, which names its transcript file.
+var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,127}$`)
+
+// TranscriptFor finds the transcript of a session from its id:
+// ~/.claude/projects/<project>/<id>.jsonl, when exactly one project holds it.
+func (p *Provider) TranscriptFor(providerSessionID string) (string, bool) {
+	if !sessionIDPattern.MatchString(providerSessionID) {
+		return "", false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	matches, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", providerSessionID+".jsonl"))
+	if len(matches) != 1 {
+		return "", false
+	}
+	return matches[0], true
 }
 
 // validTranscript only accepts .jsonl files under ~/.claude, since the path arrives

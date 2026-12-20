@@ -410,7 +410,10 @@ of the agent's latest response); D, E and I are built and tested together.
   - **Still open in A:** matching known screens (429 / rate limit, expired login, provider
   errors) to say why the task stopped, the reset time in the alert, holding QUEUED tasks until
   it passes, closing item 6, and the PRD note for those screens.
-- **#L Plan limits and reset times (added 2026-12-03).** On a Claude Max or ChatGPT plan the
+- **#L Plan limits and reset times (added 2026-12-03). Codex readings stored (2026-12-20):**
+ the rollout's `rate_limits` (5-hour `primary`, weekly `secondary`) are kept per window, newest
+ wins, and served by `GET /usage/agents`; Claude's readings and the Resources cards are next.
+ On a Claude Max or ChatGPT plan the
  limit, not the cost, is what stops work. Show % used and time to reset (5-hour and weekly
  windows) for Claude and Codex in the Resources tab, and the reset time in item A's
  rate-limit alert. `internal/usage` only sums tokens and cost today. Orca says it "reads
@@ -478,10 +481,10 @@ of the agent's latest response); D, E and I are built and tested together.
   200; Claude and Codex were found on the agent's PATH.
   - Still open: the app should tell "host not responding" (Tailscale up, hostd down: 502)
   apart from "network error", instead of a blank page.
-- **#4 Token usage for interactive Codex.** Hooks report `transcript_path`
- (`~/.codex/sessions/…/rollout-*.jsonl`); `codex.Provider.Usage` ignores it today. Parse the
- rollout's token events and validate the path is under `~/.codex` (as Claude does for
- `~/.claude`). Mostly informational on a ChatGPT plan; matters when paying per token.
+- **#4 Token usage for interactive Codex: done (2026-12-20).** `codex.Provider.Usage` reads the
+ last `token_count` event of the rollout the hooks name (path guard under `$CODEX_HOME/sessions`),
+ with the model from `turn_context`; input counts uncached tokens only, as for Claude. Usage is
+ stored per model for both agents and served per agent by `GET /usage/agents`.
 - **Security hardening S1/S3/S5 (2026-12-06): done, deployed and checked on the iPhone.** From
  `plans/reports/security-assessment-261206-1108-hostd-security-report.md`; plan
  `plans/261206-1138-security-hardening-approval-host-smudge/`. S1: the phone shows the whole

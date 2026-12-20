@@ -47,7 +47,7 @@ func (p *Provider) Capabilities() agent.Capabilities {
 			"Structured events come from Codex hooks registered per task with -c hooks.<Event>=…; verified with codex-cli 0.172.0.",
 			"First Codex task: Codex shows \"Hooks need review\" in the Terminal tab; choose \"Trust all and continue\" once. Codex keeps one trusted entry per hook event, so it asks again after approvals.timeout_seconds or the hostd path changes, or after another hostd build (such as the realagent test) launched Codex. Until then hooks do not run; an interactive task waiting on this screen (or on \"Trust this folder?\") moves to WAITING_FOR_APPROVAL with an Inbox item and alert, while headless runs skip hooks silently.",
 			"Approvals (interactive mode; `codex exec` never asks) use the PermissionRequest hook; with no phone answer before the timeout, Codex's own prompt appears in the terminal.",
-			"Headless runs use `codex exec --json`; token usage is read from its JSON lines. Interactive runs report no usage. Codex reports no cost, so none is estimated.",
+			"Headless runs use `codex exec --json`; token usage is read from its JSON lines. Interactive runs read token usage, the model and the plan limits from the session's rollout file. Codex reports no cost, so none is estimated.",
 		},
 	}
 }
@@ -179,9 +179,15 @@ func SessionIDFromLog(path string) string {
 	return id
 }
 
+// Usage reads a headless run's JSON lines, else an interactive session's rollout (the
+// hooks' transcript_path). Both count input the same way: uncached input only, since
+// Codex's input_tokens includes cached_input_tokens.
 func (p *Provider) Usage(src agent.UsageSource) (*agent.Usage, error) {
 	if src.LogPath == "" {
-		return nil, nil
+		if src.TranscriptPath == "" {
+			return nil, nil
+		}
+		return rolloutUsage(src.TranscriptPath)
 	}
 	var res *agent.Usage
 	err := agent.ScanJSONLines(src.LogPath, func(m map[string]any) {
@@ -192,8 +198,9 @@ func (p *Provider) Usage(src agent.UsageSource) (*agent.Usage, error) {
 		if res == nil {
 			res = &agent.Usage{Source: "codex exec --json"}
 		}
-		res.InputTokens += agent.Num(u, "input_tokens")
-		res.CacheReadTokens += agent.Num(u, "cached_input_tokens")
+		cached := agent.Num(u, "cached_input_tokens")
+		res.InputTokens += max(0, agent.Num(u, "input_tokens")-cached)
+		res.CacheReadTokens += cached
 		res.OutputTokens += agent.Num(u, "output_tokens")
 	})
 	return res, err

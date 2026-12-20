@@ -141,6 +141,7 @@
         "created_at": "2026-01-02T03:09:05Z",
         "id": 2,
         "input_tokens": 800,
+        "model": "",
         "output_tokens": 90,
         "provider": "codex",
         "session_id": "sess-done",

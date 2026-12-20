@@ -1,9 +1,10 @@
-// Package usage records provider-reported token usage and cost. It never estimates
-// numbers a provider did not report.
+// Package usage records provider-reported token usage, cost and plan limits. It never
+// estimates numbers a provider did not report.
 package usage
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/vietnguyen87/v-agents/internal/agent"
@@ -11,25 +12,98 @@ import (
 )
 
 type Tracker struct {
-	repo Repository
-	now  domain.Clock
+	repo   Repository
+	limits LimitStore // nil: plan limits are not kept
+	now    domain.Clock
 }
 
-func NewTracker(repo Repository, now domain.Clock) *Tracker { return &Tracker{repo: repo, now: now} }
+func NewTracker(repo Repository, limits LimitStore, now domain.Clock) *Tracker {
+	return &Tracker{repo: repo, limits: limits, now: now}
+}
 
-// Record stores the latest cumulative usage for one task session (replacing older numbers).
+// Record stores the latest cumulative usage for one task session, replacing older numbers,
+// and keeps the plan limits reported with it.
 func (t *Tracker) Record(ctx context.Context, taskID, provider, sessionID string, u *agent.Usage) error {
 	if u == nil {
 		return nil
 	}
 	now := t.now()
-	rec := domain.AgentUsage{
-		TaskID: taskID, Provider: provider, SessionID: sessionID,
-		InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
-		CacheReadTokens: u.CacheReadTokens, CacheCreationTokens: u.CacheCreationTokens,
-		CostUSD: u.CostUSD, Source: u.Source, CreatedAt: now, UpdatedAt: now,
+	if err := t.repo.ReplaceSession(ctx, taskID, sessionID, sessionRows(taskID, provider, sessionID, u, now, now)); err != nil {
+		return err
 	}
-	return t.repo.Upsert(ctx, rec)
+	if len(u.Limits) == 0 || t.limits == nil {
+		return nil
+	}
+	limits := make([]domain.PlanLimit, len(u.Limits))
+	for i, l := range u.Limits {
+		limits[i] = domain.PlanLimit(l)
+	}
+	return t.limits.Save(ctx, provider, limits)
+}
+
+// sessionRows turns one session's usage into its rows: one per model when the source split
+// it, else one without a model. A reported cost covers the whole session and cannot be split
+// by model, so a session with a cost keeps one row.
+func sessionRows(taskID, provider, sessionID string, u *agent.Usage, created, updated time.Time) []domain.AgentUsage {
+	base := domain.AgentUsage{TaskID: taskID, Provider: provider, SessionID: sessionID, Source: u.Source,
+		CreatedAt: created, UpdatedAt: updated}
+	if len(u.ByModel) == 0 || u.CostUSD != nil {
+		r := base
+		r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheCreationTokens =
+			u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheCreationTokens
+		r.CostUSD = u.CostUSD
+		return []domain.AgentUsage{r}
+	}
+	rows := make([]domain.AgentUsage, len(u.ByModel))
+	for i, m := range u.ByModel {
+		r := base
+		r.Model = m.Model
+		r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheCreationTokens =
+			m.InputTokens, m.OutputTokens, m.CacheReadTokens, m.CacheCreationTokens
+		rows[i] = r
+	}
+	return rows
+}
+
+// BackfillModels splits rows stored before rows carried a model by the models named in the
+// session's transcript, found from its provider session id. A row is split only when the
+// transcript's totals equal its stored numbers, and it keeps its times, so no figure and no
+// period changes; every other row stays without a model and shows as "unknown". It returns
+// how many rows were split.
+func (t *Tracker) BackfillModels(ctx context.Context, provider func(id string) (agent.Provider, error)) (int, error) {
+	pending, err := t.repo.WithoutModel(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, r := range pending {
+		p, err := provider(r.Provider)
+		if err != nil {
+			continue
+		}
+		loc, ok := p.(agent.TranscriptLocator)
+		if !ok {
+			continue
+		}
+		path, ok := loc.TranscriptFor(r.ProviderSessionID)
+		if !ok {
+			continue
+		}
+		u, err := p.Usage(agent.UsageSource{TranscriptPath: path})
+		if err != nil || u == nil || !slices.ContainsFunc(u.ByModel, func(m agent.ModelUsage) bool { return m.Model != "" }) ||
+			u.CostUSD != nil || u.InputTokens != r.InputTokens ||
+			u.OutputTokens != r.OutputTokens || u.CacheReadTokens != r.CacheReadTokens || u.CacheCreationTokens != r.CacheCreationTokens {
+			continue
+		}
+		split := *u
+		split.Source = r.Source
+		if err := t.repo.ReplaceSession(ctx, r.TaskID, r.SessionID,
+			sessionRows(r.TaskID, r.Provider, r.SessionID, &split, r.CreatedAt, r.UpdatedAt)); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }
 
 // ProviderTotal sums usage for one provider.
@@ -52,6 +126,12 @@ func (t *Tracker) Summary(ctx context.Context, since time.Time) ([]ProviderTotal
 	if err != nil {
 		return nil, err
 	}
+	return totals(rows), nil
+}
+
+// totals sums rows per provider, in provider name order; a task counts once however many
+// sessions and models it has.
+func totals(rows []domain.AgentUsage) []ProviderTotal {
 	by := map[string]*ProviderTotal{}
 	var order []string
 	tasks := map[string]map[string]bool{}
@@ -78,12 +158,13 @@ func (t *Tracker) Summary(ctx context.Context, since time.Time) ([]ProviderTotal
 			pt.CostComplete = false
 		}
 	}
+	slices.Sort(order) // name order: rows are rewritten on every reading, so their order moves
 	out := make([]ProviderTotal, 0, len(order))
 	for _, p := range order {
 		by[p].Tasks = int64(len(tasks[p]))
 		out = append(out, *by[p])
 	}
-	return out, nil
+	return out
 }
 
 // ForTask returns usage rows of one task.

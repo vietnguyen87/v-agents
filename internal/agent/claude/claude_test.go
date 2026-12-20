@@ -68,6 +68,63 @@ noise line
 	}
 }
 
+// claudeHome points HOME at a temp dir and returns its ~/.claude/projects/<dir>.
+func claudeHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".claude", "projects", "-w-app")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// Transcript usage is split by message.model: a streamed message repeats its id and only
+// its latest line counts; `<synthetic>` messages are not a model and are left out; the
+// totals are the sums of the split, ordered by model name.
+func TestTranscriptUsageByModel(t *testing.T) {
+	path := filepath.Join(claudeHome(t), "sess-1.jsonl")
+	os.WriteFile(path, []byte(`{"type":"user","message":{"content":"hi"}}
+{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":5}}}
+{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":2,"output_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":20}}}
+{"type":"assistant","message":{"id":"m2","model":"claude-sonnet-5-5","usage":{"input_tokens":3,"output_tokens":7,"cache_read_input_tokens":50}}}
+{"type":"assistant","message":{"id":"m3","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":1}}}
+{"type":"assistant","message":{"id":"m4","model":"<synthetic>","usage":{"input_tokens":9,"output_tokens":9}}}
+`), 0o600)
+	u, err := (&Provider{}).Usage(agent.UsageSource{TranscriptPath: path})
+	if err != nil || u == nil {
+		t.Fatalf("usage = %+v, %v", u, err)
+	}
+	want := []agent.ModelUsage{
+		{Model: "claude-opus-5-5", InputTokens: 3, OutputTokens: 11, CacheReadTokens: 100, CacheCreationTokens: 20},
+		{Model: "claude-sonnet-5-5", InputTokens: 3, OutputTokens: 7, CacheReadTokens: 50},
+	}
+	if !slices.Equal(u.ByModel, want) {
+		t.Errorf("by model = %+v\nwant       %+v", u.ByModel, want)
+	}
+	if u.InputTokens != 6 || u.OutputTokens != 18 || u.CacheReadTokens != 150 || u.CacheCreationTokens != 20 || u.CostUSD != nil {
+		t.Errorf("totals = %+v, want the sums of the split and no cost", u)
+	}
+}
+
+// A session's transcript is found by its id under ~/.claude/projects; an id that could
+// name another path, or one with no file, finds nothing.
+func TestTranscriptFor(t *testing.T) {
+	dir := claudeHome(t)
+	want := filepath.Join(dir, "0f1e2d3c-aaaa-4bbb-8ccc-123456789abc.jsonl")
+	os.WriteFile(want, []byte("{}\n"), 0o600)
+	p := &Provider{}
+	if got, ok := p.TranscriptFor("0f1e2d3c-aaaa-4bbb-8ccc-123456789abc"); !ok || got != want {
+		t.Fatalf("TranscriptFor = %q %v, want %q", got, ok, want)
+	}
+	for _, id := range []string{"", "missing-id", "../-w-app/0f1e2d3c-aaaa-4bbb-8ccc-123456789abc", "*", "0f1e2d3c-aaaa-4bbb-8ccc-12345678*"} {
+		if got, ok := p.TranscriptFor(id); ok {
+			t.Errorf("TranscriptFor(%q) = %q, want nothing", id, got)
+		}
+	}
+}
+
 func TestTranscriptOutsideClaudeDirRejected(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "evil.jsonl")
 	os.WriteFile(f, []byte(`{}`), 0o600)

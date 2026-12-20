@@ -116,7 +116,7 @@ func testTasks(db *gorm.DB, log *slog.Logger, opt task.Options, edit ...func(*ta
 		Runner:    &session.Tmux{Path: filepath.Join(os.TempDir(), "pa-api-test-no-tmux"), Socket: "pa-api-test"},
 		Providers: agent.NewRegistry(), Approvals: testApprovals(db), Events: testBus(db, log),
 		Audit: security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log),
-		Usage: usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock), Inbox: testInbox(db, log), Log: log,
+		Usage: usage.NewTracker(sqlite.NewUsageRepo(db), sqlite.NewLimitRepo(db), domain.SystemClock), Inbox: testInbox(db, log), Log: log,
 	}
 	for _, f := range edit {
 		f(&d)
