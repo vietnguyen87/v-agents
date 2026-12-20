@@ -176,6 +176,7 @@ type agentUsageRow struct {
 	Provider            string
 	SessionID           string
 	Model               string
+	SourceFile          string
 	InputTokens         int64
 	OutputTokens        int64
 	CacheReadTokens     int64

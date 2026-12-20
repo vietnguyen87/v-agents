@@ -3,6 +3,7 @@ package codex
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"time"
 
 	"github.com/vietnguyen87/v-agents/internal/agent"
@@ -91,6 +92,7 @@ func rolloutUsage(path string) (*agent.Usage, error) {
 		CacheReadTokens:     t.Cached,
 		CacheCreationTokens: t.CacheWrite,
 		Source:              "codex rollout",
+		SourceFile:          filepath.Base(path),
 		Limits:              limits,
 	}
 	if model != "" {

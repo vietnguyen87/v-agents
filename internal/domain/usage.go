@@ -6,11 +6,14 @@ import "time"
 // Model is "" for rows whose source named no model (rows stored before models were kept,
 // and sessions whose reported cost covers every model).
 type AgentUsage struct {
-	ID                  int64
-	TaskID              string
-	Provider            string
-	SessionID           string
-	Model               string
+	ID        int64
+	TaskID    string
+	Provider  string
+	SessionID string
+	Model     string
+	// SourceFile is the transcript or rollout file name whose cumulative counts the row holds
+	// ("" for counts of one run). Sessions of a task reading the same file share one usage.
+	SourceFile          string
 	InputTokens         int64
 	OutputTokens        int64
 	CacheReadTokens     int64

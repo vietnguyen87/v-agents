@@ -15,17 +15,24 @@ type UsageRepo struct{ db *gorm.DB }
 
 func NewUsageRepo(db *gorm.DB) *UsageRepo { return &UsageRepo{db: db} }
 
-// ReplaceSession deletes the session's rows and inserts rows in one transaction (a savepoint
-// inside the transaction carried in ctx). The rows keep the created_at of the session's
-// first stored row.
+// ReplaceSession deletes the session's rows, and the task's rows read from the same source
+// file (an earlier session the new one resumed), then inserts rows, in one transaction (a
+// savepoint inside the transaction carried in ctx). The rows keep the created_at of the
+// first replaced row.
 func (r *UsageRepo) ReplaceSession(ctx context.Context, taskID, sessionID string, rows []domain.AgentUsage) error {
+	file := ""
+	if len(rows) > 0 {
+		file = rows[0].SourceFile
+	}
 	return conn(ctx, r.db).Transaction(func(tx *gorm.DB) error {
+		replaced := func() *gorm.DB {
+			return tx.Where("task_id = ? AND (session_id = ? OR (? <> '' AND source_file = ?))", taskID, sessionID, file, file)
+		}
 		var first agentUsageRow
-		if err := tx.Where("task_id = ? AND session_id = ?", taskID, sessionID).Order("created_at").Limit(1).
-			Find(&first).Error; err != nil {
+		if err := replaced().Order("created_at").Limit(1).Find(&first).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("task_id = ? AND session_id = ?", taskID, sessionID).Delete(&agentUsageRow{}).Error; err != nil {
+		if err := replaced().Delete(&agentUsageRow{}).Error; err != nil {
 			return err
 		}
 		if len(rows) == 0 {

@@ -178,7 +178,7 @@ func TestUsageModelMigrationKeepsOldRows(t *testing.T) {
 			session_id TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
 			cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL,
 			source TEXT NOT NULL, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, UNIQUE(task_id, session_id))`,
-		`DELETE FROM schema_migrations WHERE version = 12`,
+		`DELETE FROM schema_migrations WHERE version >= 12`, // later migrations run again on the rebuilt table
 	} {
 		if err := db.Exec(q).Error; err != nil {
 			t.Fatal(err)
@@ -211,5 +211,108 @@ func TestUsageModelMigrationKeepsOldRows(t *testing.T) {
 	if err := db.Exec(`INSERT INTO agent_usage (task_id, provider, session_id, model, source, created_at, updated_at)
 		VALUES ('t', 'claude', 's2', 'opus', 'x', ?, ?)`, at, at).Error; err == nil {
 		t.Fatal("a second row for the same session and model was accepted")
+	}
+}
+
+// A resumed session reads the same cumulative transcript as the session before it, so its
+// rows replace that session's rows (same task and source file). Rows of other files, of
+// headless runs (no source file) and of other tasks stay.
+func TestUsageRepoReplaceSessionSameSourceFile(t *testing.T) {
+	db, _ := openTx(t)
+	ctx := context.Background()
+	repo := NewUsageRepo(db)
+	at := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
+	row := func(task, sess, model, file string, out int64, when time.Time) domain.AgentUsage {
+		return domain.AgentUsage{TaskID: task, Provider: "claude", SessionID: sess, Model: model, SourceFile: file,
+			OutputTokens: out, Source: "x", CreatedAt: when, UpdatedAt: when}
+	}
+	for _, rs := range [][]domain.AgentUsage{
+		{row("t", "s1", "opus", "a.jsonl", 5, at), row("t", "s1", "sonnet", "a.jsonl", 1, at)},
+		{row("t", "s2", "opus", "b.jsonl", 2, at)},
+		{row("t", "s3", "", "", 3, at)},
+		{row("u", "s9", "opus", "a.jsonl", 7, at)},
+	} {
+		if err := repo.ReplaceSession(ctx, rs[0].TaskID, rs[0].SessionID, rs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := at.Add(24 * time.Hour)
+	if err := repo.ReplaceSession(ctx, "t", "s4", []domain.AgentUsage{row("t", "s4", "opus", "a.jsonl", 9, later)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ReplaceSession(ctx, "t", "s5", []domain.AgentUsage{row("t", "s5", "", "", 4, later)}); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := repo.ForTask(ctx, "t")
+	got := map[string]int64{}
+	for _, r := range rows {
+		got[r.SessionID+"/"+r.Model] = r.OutputTokens
+		if r.SessionID == "s4" && !r.CreatedAt.Equal(at) {
+			t.Errorf("s4 created %v, want the replaced session's %v", r.CreatedAt, at)
+		}
+	}
+	want := map[string]int64{"s2/opus": 2, "s3/": 3, "s4/opus": 9, "s5/": 4}
+	if len(got) != len(want) {
+		t.Fatalf("rows = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("rows = %v, want %v", got, want)
+		}
+	}
+	if other, _ := repo.ForTask(ctx, "u"); len(other) != 1 || other[0].OutputTokens != 7 {
+		t.Fatalf("other task = %+v, want untouched", other)
+	}
+}
+
+// The source-file migration names the transcript of every Claude transcript row (its
+// provider session id) and keeps only the newest session per task and transcript: a resumed
+// session's numbers already include the session before it. Headless rows keep no file.
+func TestUsageSourceFileMigrationDropsResumedDuplicates(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`ALTER TABLE agent_usage DROP COLUMN source_file`, `DELETE FROM schema_migrations WHERE version = 13`} {
+		if err := db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 12, 5, 14, 0, 0, 0, time.UTC)
+	sessions := NewAgentSessionRepo(db)
+	for id, psid := range map[string]string{"s1": "p", "s2": "p", "s3": "q", "s4": "p"} {
+		if err := sessions.Insert(ctx, domain.AgentSession{ID: id, TaskID: "t", Provider: "claude", TmuxSession: "pa-" + id,
+			ProviderSessionID: psid, State: domain.SessionEnded, CreatedAt: at, UpdatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, r := range []struct {
+		sess, model, source string
+		out                 int64
+		updated             time.Time
+	}{
+		{"s1", "opus", "claude transcript", 5, at},
+		{"s1", "sonnet", "claude transcript", 1, at},
+		{"s2", "opus", "claude transcript", 9, at.Add(17 * time.Hour)},
+		{"s3", "opus", "claude transcript", 2, at},
+		{"s4", "", "claude stream-json result", 4, at.Add(time.Hour)},
+	} {
+		if err := db.Exec(`INSERT INTO agent_usage (task_id, provider, session_id, model, output_tokens, source, created_at, updated_at)
+			VALUES ('t', 'claude', ?, ?, ?, ?, ?, ?)`, r.sess, r.model, r.out, r.source, at, r.updated).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := NewUsageRepo(db).ForTask(ctx, "t")
+	got := map[string]string{}
+	for _, r := range rows {
+		got[r.SessionID+"/"+r.Model] = r.SourceFile
+	}
+	want := map[string]string{"s2/opus": "p.jsonl", "s3/opus": "q.jsonl", "s4/": ""}
+	if len(got) != len(want) || got["s2/opus"] != want["s2/opus"] || got["s3/opus"] != want["s3/opus"] || got["s4/"] != "" {
+		t.Fatalf("rows (session/model → source file) = %v, want %v", got, want)
 	}
 }

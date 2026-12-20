@@ -11,8 +11,9 @@ import (
 // carried in ctx.
 type Repository interface {
 	// ReplaceSession stores rows as the whole usage of one task session, removing every
-	// row the session had, in one transaction. The rows keep the created_at of the
-	// session's first stored row.
+	// row the session had and the task's rows with the same non-empty SourceFile (counts
+	// are cumulative per file, so a resumed session's rows include the earlier session's),
+	// in one transaction. The rows keep the created_at of the first replaced row.
 	ReplaceSession(ctx context.Context, taskID, sessionID string, rows []domain.AgentUsage) error
 	// UpdatedSince returns rows updated at or after since (all rows for the zero time),
 	// in insertion order.

@@ -503,7 +503,10 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
 - Interactive Codex sessions report tokens, the model and the plan limits through the rollout
   file their hooks name (the last `token_count` event, read from the file's last 4 MB, verified
   with codex-cli 0.177.3); headless `codex exec` reports tokens only. Codex reports no cost.
-- Usage is stored per task session and model (`agent_usage.model`). Rows stored before models were
+- Usage is stored per task session and model (`agent_usage.model`), with the transcript or
+  rollout file the cumulative counts came from (`agent_usage.source_file`, empty for headless
+  runs): a resumed session's rows replace the rows of earlier sessions of the task that read the
+  same file, so a resume is not counted twice. Rows stored before models were
   kept are split by model once at start when the session's Claude transcript still holds exactly
   their numbers; the others stay `unknown`. Plan limits are kept per provider and window in
   `application_settings` (`usage.limits.<provider>`), newest reading wins.
