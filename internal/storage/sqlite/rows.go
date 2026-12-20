@@ -48,6 +48,8 @@ type taskRow struct {
 	Category          string
 	Mode              string
 	Isolation         string
+	Model             string // model the agent runs; "" = the agent's default
+	Effort            string // reasoning effort; "" = the agent's default
 	Status            domain.TaskStatus
 	StatusReason      string
 	Progress          *float64

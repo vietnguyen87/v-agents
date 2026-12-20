@@ -109,3 +109,34 @@ func TestDetectPromptRecognisesWorkspaceTrust(t *testing.T) {
 		t.Fatal("ordinary output detected as a prompt")
 	}
 }
+
+// A model and an effort reach Claude as --model and --effort, each value one argv element
+// (never a shell word), on a new session and on a resume.
+func TestLaunchPassesModelAndEffort(t *testing.T) {
+	p := &Provider{Path: "claude", PermissionMode: "acceptEdits"}
+	hook := func(string) string { return "x" }
+	const model = `my"model;rm` // a quote and a semicolon stay literal
+	l, err := p.Launch(agent.LaunchRequest{Prompt: "go", Mode: agent.ModeInteractive, TaskDir: "/tmp/x",
+		Model: model, Effort: "high", HookCommand: hook})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"claude", "--session-id", l.ProviderSessionID, "--settings", "/tmp/x/claude-settings.json",
+		"--permission-mode", "acceptEdits", "--model", model, "--effort", "high", "--", "go"}
+	if !slices.Equal(l.Argv, want) {
+		t.Fatalf("argv = %q\nwant   %q", l.Argv, want)
+	}
+
+	r, _ := p.Launch(agent.LaunchRequest{ResumeSessionID: "abc", Mode: agent.ModeHeadless, TaskDir: "/tmp/x",
+		Model: "opus", Effort: "max", HookCommand: hook})
+	want = []string{"claude", "-p", "--output-format", "stream-json", "--verbose", "--resume", "abc",
+		"--settings", "/tmp/x/claude-settings.json", "--permission-mode", "acceptEdits", "--model", "opus", "--effort", "max"}
+	if !slices.Equal(r.Argv, want) {
+		t.Fatalf("resume argv = %q\nwant          %q", r.Argv, want)
+	}
+
+	d, _ := p.Launch(agent.LaunchRequest{Prompt: "go", Mode: agent.ModeInteractive, TaskDir: "/tmp/x", HookCommand: hook})
+	if slices.Contains(d.Argv, "--model") || slices.Contains(d.Argv, "--effort") {
+		t.Fatalf("without a choice the agent keeps its defaults: %q", d.Argv)
+	}
+}

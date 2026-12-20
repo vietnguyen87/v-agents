@@ -21,6 +21,9 @@ import (
 	"github.com/vietnguyen87/v-agents/internal/agent/clibin"
 )
 
+// Efforts are the levels `claude --help` lists for --effort (Claude Code 2.1.334).
+var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
+
 type Provider struct {
 	Path           string
 	PermissionMode string // passed through; "default" or "" keeps Claude's defaults
@@ -38,6 +41,8 @@ func (p *Provider) Capabilities() agent.Capabilities {
 		TerminalApproval:     true,
 		UsageTokens:          true,
 		UsageCost:            true,
+		Model:                true,
+		Efforts:              Efforts,
 		Notes: []string{
 			"Structured events come from Claude Code hooks registered per task with --settings.",
 			"Approvals and questions use the PermissionRequest hook; Claude's own prompt stays answerable in the terminal meanwhile, and the first answer wins.",
@@ -114,6 +119,12 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 	argv = append(argv, "--settings", settingsPath)
 	if pm := strings.TrimSpace(p.PermissionMode); pm != "" && pm != "default" {
 		argv = append(argv, "--permission-mode", pm)
+	}
+	if req.Model != "" {
+		argv = append(argv, "--model", req.Model)
+	}
+	if req.Effort != "" {
+		argv = append(argv, "--effort", req.Effort)
 	}
 	if strings.TrimSpace(req.Prompt) != "" {
 		argv = append(argv, "--", req.Prompt)

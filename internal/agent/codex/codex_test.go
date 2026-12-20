@@ -161,3 +161,58 @@ func TestDetectPromptRecognisesStartupScreens(t *testing.T) {
 		}
 	}
 }
+
+// A model reaches Codex as -m after the subcommand and an effort as
+// -c model_reasoning_effort=<TOML string> beside the approval policy, on every launch form.
+func TestLaunchArgvWithModelAndEffort(t *testing.T) {
+	p := &Provider{Path: "codex", ApprovalPolicy: "on-request"}
+	pre := []string{"codex", "-c", `approval_policy="on-request"`, "-c", `model_reasoning_effort="high"`}
+	cases := []struct {
+		name string
+		req  agent.LaunchRequest
+		tail []string
+	}{
+		{"interactive", agent.LaunchRequest{Mode: agent.ModeInteractive, Prompt: "go"},
+			[]string{"--no-alt-screen", "-m", "my-model", "--", "go"}},
+		{"interactive resume", agent.LaunchRequest{Mode: agent.ModeInteractive, ResumeSessionID: "abc"},
+			[]string{"resume", "abc", "--no-alt-screen", "-m", "my-model"}},
+		{"headless", agent.LaunchRequest{Mode: agent.ModeHeadless, Prompt: "go"},
+			[]string{"exec", "--json", "-m", "my-model", "--", "go"}},
+		{"headless resume", agent.LaunchRequest{Mode: agent.ModeHeadless, ResumeSessionID: "abc", Prompt: "go"},
+			[]string{"exec", "resume", "abc", "--json", "-m", "my-model", "--", "go"}},
+	}
+	for _, c := range cases {
+		c.req.Model, c.req.Effort = "my-model", "high"
+		l, err := p.Launch(c.req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := append(slices.Clone(pre), c.tail...); !slices.Equal(l.Argv, want) {
+			t.Errorf("%s: argv = %q\nwant %q", c.name, l.Argv, want)
+		}
+	}
+}
+
+// A value with a quote and a semicolon stays one argv element: literal for -m, and a TOML
+// string that Codex parses back to the same text for the effort override.
+func TestLaunchModelAndEffortStayOneArgument(t *testing.T) {
+	const v = `x";y`
+	l, _ := (&Provider{Path: "codex"}).Launch(agent.LaunchRequest{Mode: agent.ModeInteractive, Model: v, Effort: v})
+	m := slices.Index(l.Argv, "-m")
+	if m < 0 || l.Argv[m+1] != v {
+		t.Fatalf("model not passed whole: %q", l.Argv)
+	}
+	var effort string
+	for i := 0; i < len(l.Argv)-1; i++ {
+		if l.Argv[i] == "-c" && strings.HasPrefix(l.Argv[i+1], "model_reasoning_effort=") {
+			var doc struct{ V string }
+			if err := toml.Unmarshal([]byte("V = "+strings.TrimPrefix(l.Argv[i+1], "model_reasoning_effort=")), &doc); err != nil {
+				t.Fatalf("%s is not valid TOML: %v", l.Argv[i+1], err)
+			}
+			effort = doc.V
+		}
+	}
+	if effort != v {
+		t.Fatalf("effort parsed back as %q, want %q (argv %q)", effort, v, l.Argv)
+	}
+}

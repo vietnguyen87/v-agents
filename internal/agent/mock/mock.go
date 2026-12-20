@@ -47,7 +47,10 @@ func (p *Provider) Capabilities() agent.Capabilities {
 		StructuredEvents:     true,
 		ProgrammaticApproval: true,
 		TerminalApproval:     false,
-		Notes:                []string{"Deterministic test agent. Never contacts an AI service and reports no usage."},
+		// Accepted so tests can choose them; the mock ignores both.
+		Model:   true,
+		Efforts: []string{"low", "high"},
+		Notes:   []string{"Deterministic test agent. Never contacts an AI service and reports no usage. It accepts a model and an effort and ignores them."},
 	}
 }
 

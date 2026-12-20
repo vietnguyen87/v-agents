@@ -18,6 +18,11 @@ import (
 	"github.com/vietnguyen87/v-agents/internal/agent/clibin"
 )
 
+// Efforts are the reasoning levels for model_reasoning_effort. `codex --help` lists none;
+// these are every supported_reasoning_levels value in the model catalog of codex-cli 0.177.3
+// (`codex debug models`). Not every model takes every level: Codex decides per model.
+var Efforts = []string{"low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
+
 type Provider struct {
 	Path string
 	// ApprovalPolicy is passed as `-c approval_policy="…"`; empty keeps the user's own Codex setting.
@@ -36,6 +41,8 @@ func (p *Provider) Capabilities() agent.Capabilities {
 		TerminalApproval:     true,
 		UsageTokens:          true,
 		UsageCost:            false,
+		Model:                true,
+		Efforts:              Efforts,
 		Notes: []string{
 			"Structured events come from Codex hooks registered per task with -c hooks.<Event>=…; verified with codex-cli 0.172.0.",
 			"First Codex task: Codex shows \"Hooks need review\" in the Terminal tab; choose \"Trust all and continue\" once. Codex keeps one trusted entry per hook event, so it asks again after approvals.timeout_seconds or the hostd path changes, or after another hostd build (such as the realagent test) launched Codex. Until then hooks do not run; an interactive task waiting on this screen (or on \"Trust this folder?\") moves to WAITING_FOR_APPROVAL with an Inbox item and alert, while headless runs skip hooks silently.",
@@ -85,6 +92,10 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 	if ap := strings.TrimSpace(p.ApprovalPolicy); ap != "" {
 		argv = append(argv, "-c", "approval_policy="+tomlString(ap))
 	}
+	// Codex has no dedicated effort flag; -c is the way its help names.
+	if req.Effort != "" {
+		argv = append(argv, "-c", "model_reasoning_effort="+tomlString(req.Effort))
+	}
 	headless := req.Mode == agent.ModeHeadless
 	if headless {
 		argv = append(argv, "exec")
@@ -99,6 +110,11 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 		// Inline mode keeps the conversation in tmux history; on the alternate screen the
 		// web Terminal could only show the last screenful.
 		argv = append(argv, "--no-alt-screen")
+	}
+	// -m goes after the subcommand, where codex, codex exec and both resume forms each list
+	// it in their own help.
+	if req.Model != "" {
+		argv = append(argv, "-m", req.Model)
 	}
 	// "--" keeps a prompt that starts with "-" (a pasted bullet list) from being parsed as
 	// an option; codex, codex exec and both resume forms all accept it before [PROMPT].

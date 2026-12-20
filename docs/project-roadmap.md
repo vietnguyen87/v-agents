@@ -32,7 +32,7 @@ after a second Orca review ([follow-up](#follow-up-2026-12-05)); V and W were ad
 after reviewing Pygg Sync ([Reference: Pygg Sync review](#reference-pygg-sync-review-2026-12-06));
 X was added on 2026-12-06 after checking why Done tasks keep their worktrees.
 Y was added on 2026-12-07 after reviewing the daily phone workflow.
-All ids stay stable when items move. Items 1, 3, 5, 7, B, D, E, H, I, K, C and Y are done; items 10 and 11 are closed.
+All ids stay stable when items move. Items 1, 3, 5, 7, B, D, E, H, I, K, C, N and Y are done; items 10 and 11 are closed.
 
 ### Stage 1 — this week
 
@@ -420,13 +420,30 @@ of the agent's latest response); D, E and I are built and tested together.
     time per limit.
     - Keep the last reading with its age (Pygg Sync shows a reading for up to 6 hours), because
     Codex is only read again after it is used.
-- **#N Choose model and effort per task (added 2026-12-05).** Every task runs the agent's
- default model today; nothing in `internal/agent`, `internal/task` or the web app sets a
- model or reasoning effort. Add both as optional fields when creating a task and pass them
- as launch flags (Claude `--model`; Codex `-m` and `model_reasoning_effort`; confirm the
- flags against the installed CLI versions first). Simple tasks (tests, renames, docs) then
- use a lighter model or lower effort and spend less of the plan limit; hard ones get the
- strongest. Pairs with L: the user sees what is left before choosing.
+- ~~**#N Choose model and effort per task (added 2026-12-05).**~~ **Done 2026-12-20.** A task
+ may name a model and a reasoning effort when it is created (API `model`, `effort`; a folded
+ "Model and effort" section in the new-task form); both are stored on the task, shown in the
+ sheet's Technical details and passed at every launch and resume: Claude `--model`,
+ `--effort`; Codex `-m` after the subcommand and `-c model_reasoning_effort="…"` beside the
+ approval policy (Codex has no dedicated effort flag; `-c` is already used for hooks). Empty
+ keeps the agent's default and leaves the command line as it was. `GET /providers` lists per
+ provider whether it takes a model and which efforts: Claude from `claude --help` (2.1.334),
+ Codex from the model catalog of codex-cli 0.177.3 (`codex debug models`, union of every
+ model's `supported_reasoning_levels`), because its help lists none. API:
+ [api.md](api.md#tasks). Simple tasks (tests, renames, docs) can now use a lighter model or
+ lower effort; pairs with L.
+  - Checked: `scripts/gate.sh full`; golden argv for both providers with and without the
+  fields (the existing golden argv tests unchanged), a value with a quote and a semicolon
+  stays one argument; validation and `400` naming the provider and allowed efforts; stored
+  values used at launch and resume (fake provider); migration on an existing database;
+  browser spec creating a mock task with a model and finding it in the sheet. Both installed
+  CLIs parse the flags in every position hostd uses (an unknown trailing flag is reported,
+  not `-m`, `--model` or `--effort`), checked without starting a session.
+  - Not checked: a real Claude or Codex session launched or resumed with a model and an
+  effort; what each CLI shows for an unknown model; whether Codex refuses or ignores a level
+  the chosen model does not support (the catalog lists them per model, hostd per provider).
+  Claude Code 2.1.334 prints a warning and uses its default effort for an unknown `--effort`
+  value, which hostd never sends.
 
 ### Stage 6 — operations and token safety
 

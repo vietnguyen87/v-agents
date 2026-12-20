@@ -298,6 +298,8 @@ async function openTask(id) {
     <dl class="kv card">
       <dt>Task ID</dt><dd class="mono">${esc(t.id)}</dd>
       <dt>Agent</dt><dd>${esc(t.provider)} (${esc(t.mode)})</dd>
+      <dt>Model</dt><dd class="mono">${esc(t.model || 'agent default')}</dd>
+      <dt>Effort</dt><dd>${esc(t.effort || 'agent default')}</dd>
       <dt>Directory</dt><dd class="mono">${esc(t.working_dir)}</dd>
       <dt>Branch</dt><dd>${esc(t.branch || '—')}${t.worktree_path ? (t.worktree_removed_at ? ' (worktree removed)' : ' (isolated worktree)') : ''}</dd>
       <dt>Session</dt><dd class="mono">${esc(t.session_id ? short(t.session_id) : '—')} ${d.session ? (live ? '· live' : d.session.exists ? '· agent exited' : '· ended') : ''}</dd>
@@ -690,6 +692,12 @@ async function newTaskForm() {
         <div class="field"><label>Branch from (new worktree only)</label><input name="branch_from" maxlength="200" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(S.defaultBaseRef || 'main checkout HEAD')}"></div>
         <div class="meta">Allowed roots: ${S.roots.length ? S.roots.map(esc).join(', ') : 'none configured (set workspace.allowed_repository_paths)'}</div>
       </details>
+      <details class="agentopts"><summary>Model and effort (optional)</summary>
+        <div class="row">
+          <div class="field"><label>Model</label><input name="model" maxlength="100" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="agent default"></div>
+          <div class="field"><label>Effort</label><select name="effort"></select></div>
+        </div>
+      </details>
       <label class="check"><input type="checkbox" name="start" checked> Start immediately</label>
       <div class="actions"><button class="btn primary">Create task</button><button type="button" class="btn" data-act="addrepo">Register repository…</button></div>
     </form>`);
@@ -706,6 +714,8 @@ async function newTaskForm() {
   }
   pick('category', last.category); pick('mode', last.mode); pick('repository_id', last.repository_id);
   if (!form.elements.repository_id.value) $('.adv', form).open = true;
+  syncAgentOpts();
+  form.elements.provider.addEventListener('change', syncAgentOpts);
   const iso = form.elements.isolation;
   syncIsolation();
   form.elements.repository_id.addEventListener('change', (e) => {
@@ -713,6 +723,21 @@ async function newTaskForm() {
     if (!e.target.value) { $('.adv', form).open = true; form.elements.working_dir.focus(); }
   });
   iso.addEventListener('change', () => { iso.dataset.touched = '1'; syncBranchFrom(); });
+}
+
+// The model and effort fields offer only what the chosen agent takes (its capabilities); a
+// disabled field is not sent, and the section hides when the agent takes neither.
+function syncAgentOpts() {
+  const form = $('#taskForm');
+  const p = S.providers.find((x) => x.provider === form.elements.provider.value) || {};
+  const efforts = p.efforts || [];
+  const model = form.elements.model, effort = form.elements.effort;
+  const keep = effort.value;
+  effort.innerHTML = `<option value="">agent default</option>${efforts.map((e) => `<option value="${esc(e)}">${esc(e)}</option>`).join('')}`;
+  if (efforts.includes(keep)) effort.value = keep;
+  model.disabled = !p.model; model.closest('.field').classList.toggle('hidden', !p.model);
+  effort.disabled = !efforts.length; effort.closest('.field').classList.toggle('hidden', !efforts.length);
+  $('.agentopts', form).classList.toggle('hidden', !p.model && !efforts.length);
 }
 
 // Preselect the chosen repository's isolation (its config override or the default) until

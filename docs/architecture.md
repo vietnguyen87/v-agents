@@ -141,6 +141,11 @@ Fakes for the ports make the module testable without SQLite, tmux or git.
    Codex CLI gets the same hooks per launch as `-c hooks.<Event>=[…]` overrides (SessionStart,
    UserPromptSubmit, PostToolUse, PermissionRequest, Stop, SessionEnd; no Notification event).
    `~/.codex/config.toml` is never edited.
+   A task's optional model and effort go on every launch and resume: Claude `--model` and
+   `--effort`; Codex `-m` (after the subcommand) and `-c model_reasoning_effort="…"` beside the
+   approval policy. hostd checks the effort against the provider's list and the shape of both
+   values (no leading `-`, spaces or control characters); whether the model exists is up to
+   the agent.
 4. The monitor loop (2 s) checks each active session: dead pane → COMPLETED/FAILED by exit
    code; missing session → FAILED (lost) + `session.disconnected`.
 

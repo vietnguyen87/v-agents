@@ -31,7 +31,11 @@ type Capabilities struct {
 	TerminalApproval     bool     `json:"terminal_approval"`
 	UsageTokens          bool     `json:"usage_tokens"`
 	UsageCost            bool     `json:"usage_cost"`
-	Notes                []string `json:"notes"`
+	// Model: a task may name the model the agent runs (passed to the CLI as given).
+	Model bool `json:"model"`
+	// Efforts are the reasoning-effort values a task may choose; empty: the provider takes none.
+	Efforts []string `json:"efforts"`
+	Notes   []string `json:"notes"`
 }
 
 // LaunchRequest is everything a provider needs to build its command line.
@@ -46,6 +50,10 @@ type LaunchRequest struct {
 	// for this task to the daemon.
 	HookCommand     func(event string) string
 	ApprovalTimeout time.Duration
+	// Model and Effort are the task's choices; "" keeps the agent's own default. Each is
+	// passed to the CLI as one argv element.
+	Model  string
+	Effort string
 }
 
 // Launch is the command the session manager runs inside a tmux pane.
@@ -202,6 +210,16 @@ func (r *Registry) List() []Status {
 func SupportsMode(p Provider, mode string) bool {
 	for _, m := range p.Capabilities().Modes {
 		if m == mode {
+			return true
+		}
+	}
+	return false
+}
+
+// TakesEffort reports whether effort is one of the values the capabilities list.
+func (c Capabilities) TakesEffort(effort string) bool {
+	for _, e := range c.Efforts {
+		if e == effort {
 			return true
 		}
 	}
