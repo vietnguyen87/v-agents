@@ -46,7 +46,11 @@ type CreateRequest struct {
 	// commit ("" = the repository's base_ref, else workspace.default_base_ref). Needs worktree
 	// isolation.
 	BranchFrom string `json:"branch_from"`
-	Start      bool   `json:"start"`
+	// Model and Effort are passed to the agent at every launch ("" = the agent's default).
+	// Effort must be one the provider lists in its capabilities.
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
+	Start  bool   `json:"start"`
 }
 
 // Create validates and stores a task in CREATED (and starts it when asked).
@@ -83,6 +87,10 @@ func (lc *Lifecycle) Create(ctx context.Context, req CreateRequest, actor string
 		return domain.Task{}, errors.New("isolation must be auto, worktree or none")
 	}
 	req.BranchFrom = strings.TrimSpace(req.BranchFrom)
+	req.Model, req.Effort = strings.TrimSpace(req.Model), strings.TrimSpace(req.Effort)
+	if err := checkModelEffort(prov.Capabilities(), req.Model, req.Effort); err != nil {
+		return domain.Task{}, err
+	}
 
 	ws := lc.d.Workspace
 	var repoID, repoName, repoPath, dir string
@@ -152,19 +160,47 @@ func (lc *Lifecycle) Create(ctx context.Context, req CreateRequest, actor string
 		ID: uuid.NewString(), Title: req.Title, Description: req.Description,
 		RepositoryID: repoID, RepoPath: repoPath, WorkingDir: dir, Branch: ws.CurrentBranch(dir),
 		Provider: req.Provider, Category: req.Category, Mode: req.Mode, Isolation: req.Isolation, BaseRef: req.BranchFrom,
-		Status: domain.StatusCreated, CreatedAt: now, UpdatedAt: now, LastActivityAt: now,
+		Model: req.Model, Effort: req.Effort, Status: domain.StatusCreated, CreatedAt: now, UpdatedAt: now, LastActivityAt: now,
 	}
 	if err := lc.d.Tasks.Insert(ctx, t); err != nil {
 		return t, err
 	}
-	lc.d.Audit.Record(ctx, actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s isolation=%s base_ref=%s",
-		t.Provider, t.Category, t.WorkingDir, t.Isolation, t.BaseRef))
+	lc.d.Audit.Record(ctx, actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s isolation=%s base_ref=%s model=%s effort=%s",
+		t.Provider, t.Category, t.WorkingDir, t.Isolation, t.BaseRef, t.Model, t.Effort))
 	lc.d.Events.Publish(ctx, event.Draft{Type: event.TaskCreated, Source: "task-manager", TaskID: t.ID,
 		Message: "Task created: " + t.Title, Payload: map[string]any{"status": t.Status, "provider": t.Provider}})
 	if req.Start {
 		return lc.Start(ctx, t.ID, actor)
 	}
 	return t, nil
+}
+
+// maxOptionLen is the longest model or effort value a task accepts, in characters.
+const maxOptionLen = 100
+
+// checkModelEffort refuses a model or effort the provider does not take, and any value the
+// agent CLI could misread: too long, with spaces or control characters, or starting with
+// "-" (read as an option). Values reach the CLI as one argv element, never through a shell.
+func checkModelEffort(caps agent.Capabilities, model, effort string) error {
+	for _, f := range []struct{ name, v string }{{"model", model}, {"effort", effort}} {
+		if f.v == "" {
+			continue
+		}
+		if utf8.RuneCountInString(f.v) > maxOptionLen || strings.HasPrefix(f.v, "-") ||
+			strings.IndexFunc(f.v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 || !utf8.ValidString(f.v) {
+			return fmt.Errorf("%s must be 1-%d characters without spaces or control characters and must not start with \"-\"", f.name, maxOptionLen)
+		}
+	}
+	if model != "" && !caps.Model {
+		return fmt.Errorf("provider %s does not take a model", caps.Provider)
+	}
+	if effort != "" && !caps.TakesEffort(effort) {
+		if len(caps.Efforts) == 0 {
+			return fmt.Errorf("provider %s does not take an effort", caps.Provider)
+		}
+		return fmt.Errorf("provider %s does not take effort %q (allowed: %s)", caps.Provider, effort, strings.Join(caps.Efforts, ", "))
+	}
+	return nil
 }
 
 // DefaultIsolation is the isolation a task in the named repository gets when it does not
@@ -341,7 +377,7 @@ func (lc *Lifecycle) launchLocked(ctx context.Context, t *domain.Task, resumeID 
 	hookToken := security.NewSecret("hook_")
 	launch, err := prov.Launch(agent.LaunchRequest{
 		TaskID: t.ID, Prompt: lc.promptFor(*t, resumeID), WorkingDir: dir, Mode: t.Mode, TaskDir: taskDir,
-		ResumeSessionID: resumeID, ApprovalTimeout: lc.d.Approvals.Timeout(),
+		ResumeSessionID: resumeID, ApprovalTimeout: lc.d.Approvals.Timeout(), Model: t.Model, Effort: t.Effort,
 		HookCommand: func(ev string) string {
 			return terminal.ShellQuote(lc.opt.HostdPath) + " hook --provider " + t.Provider + " --event " + ev
 		},

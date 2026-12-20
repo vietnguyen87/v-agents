@@ -30,6 +30,8 @@ type TaskDTO struct {
 	Category          string            `json:"category"`
 	Mode              string            `json:"mode"`
 	Isolation         string            `json:"isolation"`
+	Model             string            `json:"model"`  // "" = the agent's default
+	Effort            string            `json:"effort"` // "" = the agent's default
 	Status            domain.TaskStatus `json:"status"`
 	StatusReason      string            `json:"status_reason"`
 	Progress          *float64          `json:"progress"`
@@ -55,7 +57,7 @@ func toTaskDTO(t domain.Task) TaskDTO {
 		ID: t.ID, Title: t.Title, Description: t.Description, RepositoryID: t.RepositoryID, RepoPath: t.RepoPath,
 		WorkingDir: t.WorkingDir, Branch: t.Branch, WorktreePath: t.WorktreePath, WorktreeRemovedAt: t.WorktreeRemovedAt,
 		BaseCommit: t.BaseCommit, BaseRef: t.BaseRef, Provider: t.Provider, Category: t.Category, Mode: t.Mode,
-		Isolation: t.Isolation, Status: t.Status, StatusReason: t.StatusReason, Progress: t.Progress,
+		Isolation: t.Isolation, Model: t.Model, Effort: t.Effort, Status: t.Status, StatusReason: t.StatusReason, Progress: t.Progress,
 		SessionID: t.SessionID, ProviderSessionID: t.ProviderSessionID, Archived: t.Archived, ExitCode: t.ExitCode,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt,
 		LastActivityAt: t.LastActivityAt, WorktreeLive: worktreeLive(t),

@@ -699,13 +699,15 @@ type fakeProvider struct {
 	launchErr error
 	usage     *agent.Usage
 	launches  []agent.LaunchRequest
+	model     bool     // takes a model
+	efforts   []string // effort values it takes
 }
 
 func (p *fakeProvider) ID() string { return p.id }
 
 func (p *fakeProvider) Capabilities() agent.Capabilities {
 	return agent.Capabilities{Provider: p.id, DisplayName: "Fake " + p.id, Resume: p.resume,
-		Modes: []string{agent.ModeInteractive, agent.ModeHeadless}}
+		Modes: []string{agent.ModeInteractive, agent.ModeHeadless}, Model: p.model, Efforts: p.efforts}
 }
 
 func (p *fakeProvider) Detect() (bool, string) { return true, "test" }

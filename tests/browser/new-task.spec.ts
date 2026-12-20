@@ -44,3 +44,37 @@ test('new task in a worktree: one task per double tap, then Checks and Changes',
   await expect(vet.locator('.cmeta')).toContainText('result unknown');
   await expect(sheet.locator('#changes')).toContainText('No changes');
 });
+
+// Model and effort sit in their own folded section offering what the agent takes; the
+// chosen values are stored with the task and shown in the sheet's Technical details.
+test('new task with a model and an effort shows them in the sheet', async ({ app, host, sandbox }) => {
+  const title = `Model choice ${randomUUID().slice(0, 8)}`;
+
+  await app.locator('#newTaskBtn').click();
+  const form = app.locator('#taskForm');
+  await form.locator('textarea[name="description"]').fill(`${title}\nscenario:idle`);
+  await form.locator('select[name="repository_id"]').selectOption(''); // use a directory
+  await form.locator('select[name="provider"]').selectOption('mock');
+  await form.locator('input[name="working_dir"]').fill(sandbox.repo);
+  const opts = form.locator('details.agentopts');
+  await expect(opts).toBeVisible();
+  await expect(opts).not.toHaveAttribute('open', '');
+  await opts.locator('summary').click();
+  await expect(form.locator('select[name="effort"] option')).toHaveText(['agent default', 'low', 'high']);
+  await form.locator('input[name="model"]').fill('my-model');
+  await form.locator('select[name="effort"]').selectOption('high');
+
+  await form.locator('button.primary').click();
+  await expect(app.locator('#sheet')).toBeHidden();
+  const tasks = await host.tasksTitled(title);
+  expect(tasks).toHaveLength(1);
+  host.created.push(tasks[0].id);
+  await host.waitStatus(tasks[0].id, 'WAITING_FOR_INPUT');
+
+  await app.locator('#taskList .task').filter({ hasText: title }).click();
+  const sheet = app.locator('#sheetContent');
+  await sheet.locator('details.tech summary').click();
+  const kv = sheet.locator('dl.kv');
+  await expect(kv.locator('dt', { hasText: 'Model' }).locator('+ dd')).toHaveText('my-model');
+  await expect(kv.locator('dt', { hasText: 'Effort' }).locator('+ dd')).toHaveText('high');
+});

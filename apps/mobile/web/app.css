@@ -200,9 +200,9 @@ th { color: var(--muted); font-weight: 500; }
 .row > .field { flex: 1; min-width: 130px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
 .check { display: flex; gap: 8px; align-items: center; font-size: 14px; margin-bottom: 10px; }
-.adv { margin-bottom: 10px; }
-.adv summary { cursor: pointer; color: var(--accent); font-size: 14px; padding: 12px 0; list-style-position: inside; }
-.adv[open] summary { margin-bottom: 4px; }
+.adv, .agentopts { margin-bottom: 10px; }
+.adv summary, .agentopts summary { cursor: pointer; color: var(--accent); font-size: 14px; padding: 12px 0; list-style-position: inside; }
+.adv[open] summary, .agentopts[open] summary { margin-bottom: 4px; }
 .diag { list-style: none; padding: 0; margin: 8px 0; }
 .diag li { padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
 .diag .ok { color: var(--green); } .diag .bad { color: var(--red); } .diag .na { color: var(--muted); }
