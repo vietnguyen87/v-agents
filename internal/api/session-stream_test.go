@@ -38,10 +38,18 @@ func TestScreenDelta(t *testing.T) {
 // A live session streams its screen once, nothing while it is unchanged, and only the
 // changed tail afterwards; a bad token is refused.
 func TestSessionStreamSendsOnlyChanges(t *testing.T) {
-	screen := filepath.Join(t.TempDir(), "screen")
+	dir := t.TempDir()
+	screen := filepath.Join(dir, "screen")
+	// write replaces the screen in one rename: os.WriteFile truncates first, and the stream's
+	// capture-pane (cat) could read the empty file in between, which is a real "screen
+	// cleared" frame (seen in CI as from 0, no lines).
 	write := func(s string) {
 		t.Helper()
-		if err := os.WriteFile(screen, []byte(s), 0o644); err != nil {
+		tmp := filepath.Join(dir, "screen.tmp")
+		if err := os.WriteFile(tmp, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, screen); err != nil {
 			t.Fatal(err)
 		}
 	}
