@@ -147,7 +147,7 @@ next start. While a task is running or waiting for you, hostd keeps the Mac from
 | Tasks: create / start / queue / cancel / resume / archive, 8-state lifecycle | working, tested |
 | Persistent tmux sessions, worktree isolation (`.worktreeinclude` copies local files in; removal on archive only with confirmation), restart recovery | working, tested (real tmux) |
 | Claude Code adapter: hooks → events, phone approvals, usage | **verified with real Claude Code** |
-| Codex CLI adapter: hooks → events, phone approvals (interactive), resume, usage (headless) | **verified with codex-cli 0.172.0**; one-time hook trust in Codex ([install](docs/install.md#codex-cli-optional)) |
+| Codex CLI adapter: hooks → events, phone approvals (interactive), resume, usage and plan limits | **verified with codex-cli 0.172.0**; one-time hook trust in Codex ([install](docs/install.md#codex-cli-optional)) |
 | Event bus, WebSocket replay/reconnect/ack, Inbox | working, tested |
 | Chat commands (English + Vietnamese), validation, confirmations | working, tested |
 | Resource monitor with thresholds (shown in the Resources tab, not sent to the Inbox or chat), usage tracker | working, tested |

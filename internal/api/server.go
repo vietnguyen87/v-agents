@@ -151,6 +151,7 @@ func NewRouter(d Deps) http.Handler {
 	v1.POST("/push/test", s.pushTest)
 
 	v1.GET("/usage", s.usageSummary)
+	v1.GET("/usage/agents", s.usageAgents)
 	v1.GET("/audit", s.auditLog)
 
 	if d.WebFS != nil {

@@ -98,7 +98,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	a.Inbox = notification.NewInbox(sqlite.NewNotificationRepo(db), a.Clock, log)
 	a.Bus.AddProjector(a.Inbox.Project)
 	a.Approvals = approval.NewManager(sqlite.NewApprovalRepo(db), a.Clock, config.Seconds(cfg.Approvals.TimeoutSeconds), log)
-	a.Usage = usage.NewTracker(sqlite.NewUsageRepo(db), a.Clock)
+	a.Usage = usage.NewTracker(sqlite.NewUsageRepo(db), sqlite.NewLimitRepo(db), a.Clock)
 	a.Tmux = &session.Tmux{Path: cfg.Tmux.Path, Socket: cfg.Tmux.SocketName, Width: cfg.Tmux.Width, Height: cfg.Tmux.Height, HistoryLimit: cfg.Tmux.HistoryLimit}
 
 	guard := security.NewPathGuard(cfg.Workspace.AllowedRepositoryPaths)
@@ -232,6 +232,14 @@ func (a *App) EnsureBootstrapToken() (path string, created bool, err error) {
 func (a *App) Serve(ctx context.Context) error {
 	if ok, why := a.Tmux.Available(); !ok {
 		a.Log.Warn("tmux unavailable; tasks cannot start", "reason", why)
+	}
+	// Rows stored before usage carried a model are split where the transcript allows. This runs
+	// before sessions are re-attached and before the hook listener opens, so no live reading can
+	// be written between its check and its write.
+	if n, err := a.Usage.BackfillModels(ctx, a.Providers.Get); err != nil {
+		a.Log.Warn("splitting old usage rows by model failed", "split", n, "err", err)
+	} else if n > 0 {
+		a.Log.Info("old usage rows split by model", "rows", n)
 	}
 	rep := a.Tasks.Recover(ctx)
 	a.Audit.Record(ctx, "hostd", "daemon.start", a.Cfg.Addr(), fmt.Sprintf("reattached=%d finished=%d unrecoverable=%d", len(rep.Reattached), len(rep.Finished), len(rep.Unrecoverable)))

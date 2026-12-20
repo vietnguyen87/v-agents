@@ -42,7 +42,7 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 | `notification` | Rules only: Inbox entries derived from important events (`inbox.go`), whether an Inbox item is still open and how it ended (`item_state.go`; `api` only loads the approvals, tasks and latest seqs it needs), the Inbox view the phone draws as-is: filters, folding per task, card buttons and whether a card takes a reply (`view.go`, `GET /inbox`), subscription rules (`subscriptions.go`), the alert loop (`alerts.go`) and message composition (`compose.go`). Delivery is behind `notification.Sender`: Web Push to subscribed phones (`notification/webpush/`, which also holds the VAPID key), Teams webhook as fallback (`notification/webhook/`) |
 | `resource` | Resource Monitor: thresholds, alert cooldown, history retention. Reads the host through `resource.Sampler`, storage through `MetricRepository` (`ports.go`) |
 | `sysmetrics` | Host sampler: CPU, memory, disk and load via gopsutil; implements `resource.Sampler`. Also `HostInfo` (`ssh-keygen` fingerprints of the SSH host keys) for `api.HostInfo` |
-| `usage` | Usage Tracker: provider-reported tokens/cost only; storage through `usage.Repository` (`ports.go`) |
+| `usage` | Usage Tracker: provider-reported tokens/cost per session and model, the newest plan-limit readings, and the agent cards (`cards.go`, `GET /usage/agents`); storage through `usage.Repository` and `usage.LimitStore` (`ports.go`) |
 | `power` | Keeps the Mac awake (`caffeinate`) while tasks are active |
 | `security` | Tokens, lockout, audit log, log redaction, filesystem boundaries; storage through `TokenRepository` and `AuditRepository` (`ports.go`) |
 | `storage/sqlite` | SQLite open/migrate/backup/restore, the private row structs (`rows.go`) and one repository per module port (`*_repo.go`, `event_store.go`), `TxRunner` (`tx.go`) |
@@ -500,8 +500,13 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
   previous capture. The same screen twice publishes one `agent.stalled` (Inbox item with Open
   terminal, alerted like waiting for input) and leaves the state alone. A new hook (it moves
   `last_activity_at`) or a changed screen that then stays for the quiet time arms it again.
-- Interactive Codex sessions report no token usage or cost; headless `codex exec` reports
-  tokens only.
+- Interactive Codex sessions report tokens, the model and the plan limits through the rollout
+  file their hooks name (the last `token_count` event, read from the file's last 4 MB, verified
+  with codex-cli 0.177.3); headless `codex exec` reports tokens only. Codex reports no cost.
+- Usage is stored per task session and model (`agent_usage.model`). Rows stored before models were
+  kept are split by model once at start when the session's Claude transcript still holds exactly
+  their numbers; the others stay `unknown`. Plan limits are kept per provider and window in
+  `application_settings` (`usage.limits.<provider>`), newest reading wins.
 - Task diffs: tasks without a worktree work in the repository itself, so their diff includes
   changes made outside the task. A single line longer than 256 KB is dropped when a patch is
   cut. Files inside a nested git repository are not listed. Redaction turns a multi-line private

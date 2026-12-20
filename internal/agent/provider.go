@@ -66,6 +66,7 @@ type Launch struct {
 }
 
 // Usage is provider-reported consumption. Nil CostUSD means the provider gave no cost.
+// InputTokens never includes cached input: that is CacheReadTokens.
 type Usage struct {
 	InputTokens         int64
 	OutputTokens        int64
@@ -73,6 +74,35 @@ type Usage struct {
 	CacheCreationTokens int64
 	CostUSD             *float64
 	Source              string
+	// ByModel splits the counters above by the model the agent named in its transcript;
+	// empty when the source names none. When set, the counters are its sums.
+	ByModel []ModelUsage
+	// Limits are the plan-limit windows the agent reported with this reading, account-wide.
+	Limits []Limit
+}
+
+// ModelUsage is one model's share of a session's usage.
+type ModelUsage struct {
+	Model               string
+	InputTokens         int64
+	OutputTokens        int64
+	CacheReadTokens     int64
+	CacheCreationTokens int64
+}
+
+// Limit is one plan-limit window as the agent reported it.
+type Limit struct {
+	Window        string // the agent's own name for it, such as "primary"
+	UsedPercent   float64
+	WindowMinutes int
+	ResetsAt      time.Time
+	ObservedAt    time.Time // when the agent wrote the reading
+}
+
+// TranscriptLocator is implemented by providers that can find a session's transcript
+// from the provider's session id, for sessions whose transcript path no hook reported.
+type TranscriptLocator interface {
+	TranscriptFor(providerSessionID string) (string, bool)
 }
 
 // UsageSource points at provider artifacts that may contain usage data.
