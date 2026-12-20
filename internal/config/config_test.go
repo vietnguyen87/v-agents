@@ -156,3 +156,25 @@ func TestRepositoryBaseRef(t *testing.T) {
 		}
 	}
 }
+
+func TestRepositoryChecks(t *testing.T) {
+	load := func(checks string) (Config, error) {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(p, []byte("workspace:\n  repositories:\n    my-app:\n      checks: "+checks+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(p)
+	}
+	entries := func(n int) string {
+		return "[" + strings.Repeat("{command: "+strings.Repeat("é", 200)+", kind: build}, ", n) + "]"
+	}
+	cfg, err := load(entries(10))
+	if err != nil || len(cfg.Workspace.Repositories["my-app"].Checks) != 10 {
+		t.Fatalf("at limits: %v", err)
+	}
+	for _, s := range []string{entries(11), "[{command: " + strings.Repeat("x", 201) + ", kind: test}]", "[{kind: test}]", "[{command: gate, kind: other}]", "[gate]", "[{command: [], kind: lint}]", "[null]"} {
+		if _, err := load(s); err == nil || !strings.Contains(err.Error(), "my-app") {
+			t.Errorf("invalid checks: %v", err)
+		}
+	}
+}

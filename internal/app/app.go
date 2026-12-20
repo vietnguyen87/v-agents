@@ -25,6 +25,7 @@ import (
 	"github.com/vietnguyen87/v-agents/internal/agent/mock"
 	"github.com/vietnguyen87/v-agents/internal/api"
 	"github.com/vietnguyen87/v-agents/internal/approval"
+	"github.com/vietnguyen87/v-agents/internal/check"
 	"github.com/vietnguyen87/v-agents/internal/command"
 	"github.com/vietnguyen87/v-agents/internal/config"
 	"github.com/vietnguyen87/v-agents/internal/domain"
@@ -117,7 +118,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		config.Seconds(max(cfg.Resources.SampleIntervalSeconds, 2)), config.Seconds(cfg.Resources.AlertCooldownSeconds),
 		time.Duration(max(cfg.Resources.MetricRetentionHours, 1))*time.Hour)
 
-	repoIso, repoBase := repoSettings(cfg, a.Workspace, log)
+	repoIso, repoBase, repoChecks := repoSettings(cfg, a.Workspace, log)
 	a.Tasks = task.NewManager(task.Deps{
 		Tasks: sqlite.NewTaskRepo(db), Sessions: sqlite.NewAgentSessionRepo(db), Checks: sqlite.NewCheckRunRepo(db),
 		Tx: a.Tx, Now: a.Clock, Runner: a.Tmux, Workspace: a.Workspace, Providers: a.Providers, Approvals: a.Approvals,
@@ -126,7 +127,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		MaxConcurrent: cfg.Agents.MaxConcurrentTasks, TasksDir: cfg.TasksDir(), SessionPrefix: cfg.Tmux.SessionPrefix,
 		HostdPath: opt.HostdPath, HookURL: a.HookURL(), DefaultProvider: cfg.Agents.DefaultProvider,
 		DefaultBaseRef: cfg.Workspace.DefaultBaseRef, DefaultIsolation: cfg.Workspace.DefaultIsolation,
-		RepoIsolation: repoIso, RepoBaseRef: repoBase,
+		RepoIsolation: repoIso, RepoBaseRef: repoBase, RepoChecks: repoChecks,
 		AutoArchiveAfter: time.Duration(cfg.Workspace.AutoArchiveAfterDays) * 24 * time.Hour,
 	})
 	a.Monitor.SetCounter(a.Tasks)
@@ -334,12 +335,16 @@ func (a *App) Close() {
 	}
 }
 
-// repoSettings maps repository names to their configured isolation and start point. Names
+// repoSettings maps repository names to their configured isolation, start point and checks. Names
 // that are not registered yet are logged (likely a typo) but kept, so registering the
 // repository later picks the settings up without a restart.
-func repoSettings(cfg config.Config, ws *workspace.Manager, log *slog.Logger) (isolation, baseRef map[string]string) {
+func repoSettings(cfg config.Config, ws *workspace.Manager, log *slog.Logger) (isolation, baseRef map[string]string, checks map[string][]check.Rule) {
+	checks = make(map[string][]check.Rule)
 	isolation, baseRef = map[string]string{}, map[string]string{}
 	for name, r := range cfg.Workspace.Repositories {
+		if len(r.Checks) > 0 {
+			checks[name] = r.Checks
+		}
 		if r.Isolation != "" {
 			isolation[name] = r.Isolation
 		}
@@ -350,5 +355,5 @@ func repoSettings(cfg config.Config, ws *workspace.Manager, log *slog.Logger) (i
 			log.Warn("workspace.repositories: no registered repository has this name; the setting applies once one does", "name", name)
 		}
 	}
-	return isolation, baseRef
+	return isolation, baseRef, checks
 }

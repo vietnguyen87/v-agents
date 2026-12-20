@@ -272,13 +272,20 @@ interactive Claude task with no approval pending sets WAITING_FOR_INPUT; any oth
 | build | `go build`, npm/pnpm/yarn `build` script, `make build`, `cargo build`, `tsc`, Maven and Gradle build goals |
 | lint | `go vet`, npm/pnpm/yarn `lint` script, `golangci-lint` |
 
+For tasks created with a registered repository, `workspace.repositories.<name>.checks`
+adds up to 10 entries, each with a `command` (1–200 characters) and a `kind` (`test`, `build` or
+`lint`). Built-ins take priority, then the first matching entry wins. After the usual prefix
+stripping (for example, `env CI=yes`), the command must match exactly or be followed by a space
+and arguments. A leading `./` on either side is ignored. For example, `scripts/gate.sh` matches
+`./scripts/gate.sh full` but neither `scripts/gate.sh-old` nor `bash scripts/gate.sh`.
+
 Only the last recognised command in a line is taken. Its result is `pass` or `fail` only when it is the
 line's last statement, not piped or backgrounded, preceded only by `cd …` or plain env assignments joined
 by `&&` or newlines, and no loop or conditional appears anywhere. Otherwise the result is `unknown`, and
 `exit_code` is null. When a `cd` precedes the check, a non-zero status is also `unknown`: it may be the
 `cd`'s, with the check never run (a passing status is still `pass`). An interrupted run is `interrupted`
 whatever the shape. Env prefixes and redirections
-are dropped from the stored text. A command not on this list is not recorded at all.
+are dropped from the stored text. Unrecognised commands are omitted.
 
 **Storage** (`check_runs`, `migrations/0008_check_runs.sql`)
 - One row per provider item, so a run read again from a transcript is not stored twice. At most 50 rows per
@@ -456,6 +463,6 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
 - Codex hooks run only after the one-time "Hooks need review" trust (see
   [install.md](install.md#codex-cli-optional)); until then the startup-screen check above is
   what alerts you. Headless `codex exec` skips untrusted hooks silently.
-- Check results are what the agent reported. Only the built-in commands are recorded. Codex results are
+- Check results are what the agent reported. They cover built-in and repository-defined commands. Codex results are
   best effort: they never carry staleness (`stale` is `null`), and about one Codex command in nine has no
   rollout item and is missing (see [Check results](#check-results)).
