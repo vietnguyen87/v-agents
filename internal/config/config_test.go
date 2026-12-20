@@ -117,6 +117,31 @@ func TestWorkspaceStartPointDefaults(t *testing.T) {
 	}
 }
 
+func TestStallAlertMinutes(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil || cfg.Agents.StallAlertMinutes != 5 {
+		t.Fatalf("default %d %v, want 5", cfg.Agents.StallAlertMinutes, err)
+	}
+	dir := t.TempDir()
+	for _, c := range []struct {
+		yaml string
+		want int
+		ok   bool
+	}{
+		{"agents: {stall_alert_minutes: 0}", 0, true}, // 0 turns it off, not back to the default
+		{"agents: {stall_alert_minutes: 12}", 12, true},
+		{"agents: {stall_alert_minutes: -1}", 0, false},
+		{"agents: {stall_alert_minutes: 1441}", 0, false},
+	} {
+		p := filepath.Join(dir, "c.yaml")
+		os.WriteFile(p, []byte(c.yaml), 0o600)
+		cfg, err := Load(p)
+		if (err == nil) != c.ok || (c.ok && cfg.Agents.StallAlertMinutes != c.want) {
+			t.Fatalf("%s: %d %v", c.yaml, cfg.Agents.StallAlertMinutes, err)
+		}
+	}
+}
+
 func TestAllowedHosts(t *testing.T) {
 	c := Config{}
 	c.Server.BindAddress = "100.101.102.103"

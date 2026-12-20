@@ -2,6 +2,7 @@ package notification
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -13,7 +14,7 @@ import (
 // each one asks for, or ends, the user's involvement in a task. session.disconnected
 // is left out because agent.failed always follows it.
 var pushTypes = []string{
-	event.AgentPermission, event.AgentApproval, event.AgentWaitingInput,
+	event.AgentPermission, event.AgentApproval, event.AgentWaitingInput, event.AgentStalled,
 	event.AgentCompleted, event.AgentFailed, event.WorktreeWarning,
 }
 
@@ -102,6 +103,12 @@ func Compose(ev domain.Event, taskTitle string, opt PushOptions) (Push, bool) {
 			// last_message was redacted when the hook arrived (task.lastMessagePayload).
 			msg, _ := payload["last_message"].(string)
 			p.Excerpt = excerpt(msg)
+		}
+	case event.AgentStalled:
+		// Fixed text and a number: the screen that was compared never leaves the host.
+		p.Text = "No activity"
+		if n, _ := payload["quiet_minutes"].(float64); n > 0 {
+			p.Text = fmt.Sprintf("No activity for %d min", int(n))
 		}
 	case event.AgentCompleted:
 		p.Text = "Completed"

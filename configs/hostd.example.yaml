@@ -51,6 +51,8 @@ agents:
   claude_permission_mode: default  # "default" keeps your own Claude Code setting; or manual, acceptEdits, plan…
   codex_approval_policy: ""        # empty keeps your own Codex setting; or on-request, on-failure, never
   enable_mock_provider: false      # deterministic test agent
+  stall_alert_minutes: 5           # alert once when a running interactive task has had no hook this long and its
+                                   # screen stopped changing (rate limit, expired login…). 0 = off. Never changes state
 
 tmux:
   path: tmux

@@ -18,13 +18,16 @@ import (
 
 // Event types visible to clients.
 const (
-	TaskCreated         = "task.created"
-	TaskStatusChanged   = "task.status_changed"
-	AgentStarted        = "agent.started"
-	AgentCompleted      = "agent.completed"
-	AgentFailed         = "agent.failed"
-	AgentWaitingInput   = "agent.waiting_for_input"
-	AgentPermission     = "agent.permission_requested"
+	TaskCreated       = "task.created"
+	TaskStatusChanged = "task.status_changed"
+	AgentStarted      = "agent.started"
+	AgentCompleted    = "agent.completed"
+	AgentFailed       = "agent.failed"
+	AgentWaitingInput = "agent.waiting_for_input"
+	AgentPermission   = "agent.permission_requested"
+	// AgentStalled reports an interactive RUNNING task with no hook and an unchanged screen
+	// for a while (payload quiet_minutes). An alert only: the task's state does not change.
+	AgentStalled        = "agent.stalled"
 	AgentApproval       = "agent.approval_requested"
 	ApprovalDecided     = "approval.decided"
 	SessionDisconnected = "session.disconnected"

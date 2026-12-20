@@ -130,6 +130,7 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		DefaultBaseRef: cfg.Workspace.DefaultBaseRef, DefaultIsolation: cfg.Workspace.DefaultIsolation,
 		RepoIsolation: repoIso, RepoBaseRef: repoBase, RepoChecks: repoChecks, RepoGuardedPaths: repoGuards, RepoVerify: repoVerify(cfg),
 		AutoArchiveAfter: time.Duration(cfg.Workspace.AutoArchiveAfterDays) * 24 * time.Hour,
+		StallAfter:       time.Duration(cfg.Agents.StallAlertMinutes) * time.Minute,
 	})
 	a.Monitor.SetCounter(a.Tasks)
 	a.PushSubs = notification.NewSubscriptions(sqlite.NewPushSubscriptionRepo(db), a.Tx, a.Clock)

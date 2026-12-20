@@ -81,3 +81,18 @@ func TestComposeLinkAndExcerpt(t *testing.T) {
 		t.Fatalf("empty reply / no task: %+v", p)
 	}
 }
+
+// A quiet task's alert carries fixed text and the minutes only: the compared screen and
+// the event message stay on the host.
+func TestComposeStalledTask(t *testing.T) {
+	ev := domain.Event{Type: event.AgentStalled, TaskID: "t-1", Severity: event.SevWarning,
+		Message: "must not appear", Payload: `{"quiet_minutes":5}`}
+	p, ok := Compose(ev, "T", PushOptions{AppURL: "https://host.ts.net", IncludeExcerpt: true})
+	if !ok || p.Text != "No activity for 5 min" || p.Excerpt != "" || p.URL != "https://host.ts.net/#tab=inbox&task=t-1" ||
+		strings.Contains(fmt.Sprintf("%+v", p), "must not appear") {
+		t.Fatalf("got %+v ok=%v", p, ok)
+	}
+	if p, _ := Compose(domain.Event{Type: event.AgentStalled, Payload: `{}`}, "T", PushOptions{}); p.Text != "No activity" {
+		t.Fatalf("without minutes: %q", p.Text)
+	}
+}

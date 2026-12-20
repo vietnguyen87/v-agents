@@ -189,6 +189,9 @@ type AgentsConfig struct {
 	CodexApprovalPolicy string `yaml:"codex_approval_policy"`
 	// EnableMockProvider registers the deterministic test agent.
 	EnableMockProvider bool `yaml:"enable_mock_provider"`
+	// StallAlertMinutes alerts once when an interactive RUNNING task has had no hook for
+	// this many minutes and its screen stopped changing; 0 turns the alert off.
+	StallAlertMinutes int `yaml:"stall_alert_minutes"`
 }
 
 type TmuxConfig struct {
@@ -282,6 +285,7 @@ func Default() Config {
 			ClaudePath:           "claude",
 			CodexPath:            "codex",
 			ClaudePermissionMode: "default",
+			StallAlertMinutes:    5,
 		},
 		Tmux:      TmuxConfig{Path: "tmux", SocketName: "personal-ai-workspace", SessionPrefix: "pa-", Width: 120, Height: 40, HistoryLimit: 10000},
 		Resources: ResourceConfig{SampleIntervalSeconds: 15, CPUPercentThreshold: 90, MemoryPercentThreshold: 90, DiskPercentThreshold: 90, AlertCooldownSeconds: 600, MetricRetentionHours: 72},
@@ -413,6 +417,9 @@ func (c Config) Validate() error {
 	}
 	if c.Agents.MaxConcurrentTasks < 1 {
 		return errors.New("agents.max_concurrent_tasks must be at least 1")
+	}
+	if c.Agents.StallAlertMinutes < 0 || c.Agents.StallAlertMinutes > 1440 {
+		return errors.New("agents.stall_alert_minutes must be 0 (off) to 1440")
 	}
 	if c.Workspace.AutoArchiveAfterDays < 0 {
 		return errors.New("workspace.auto_archive_after_days must be 0 (off) or more")

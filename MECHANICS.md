@@ -25,6 +25,7 @@ number). There was no reference video to measure against.
 | Task states | CREATED, QUEUED, RUNNING, WAITING_FOR_INPUT, WAITING_FOR_APPROVAL, COMPLETED, FAILED, CANCELLED | spec §9 |
 | Max concurrent tasks | 4 (extra tasks wait as QUEUED, oldest first) | estimated |
 | Session monitor interval | 2 s | code (`internal/task/manager.go`) |
+| Quiet task alert (`agents.stall_alert_minutes`) | 5 min with no hook (counted from hostd's start at the earliest) and the same visible screen at two captures one poll apart → one Inbox item "No activity for N min" + alert; again only after a new hook, or a changed screen that then stays for 5 min; 0 = off, max 1440; RUNNING interactive tasks only, state unchanged | roadmap item A (5 min, Orca's heartbeat); estimated (re-arm rules) |
 | Cancel grace before session is closed | Ctrl+C, then 3 s | estimated |
 | Terminal size at start | 120 × 40 | estimated |
 | Scrollback kept by tmux | 10 000 lines | estimated |

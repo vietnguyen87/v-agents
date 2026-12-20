@@ -157,12 +157,12 @@ func cutRunes(r []rune, n int) []rune {
 }
 
 // hintsFor returns TTL (seconds) and urgency for an event kind: prompts expire fast,
-// waiting for input stays relevant for an hour, outcomes for six.
+// waiting for input and a stalled task stay relevant for an hour, outcomes for six.
 func hintsFor(eventType string) (int, string) {
 	switch eventType {
 	case event.AgentPermission, event.AgentApproval:
 		return 300, "high"
-	case event.AgentWaitingInput:
+	case event.AgentWaitingInput, event.AgentStalled:
 		return 3600, "high"
 	default:
 		return 21600, "normal"
