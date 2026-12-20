@@ -155,6 +155,7 @@ func toSessionStatusDTO(s task.SessionStatus) sessionStatusDTO {
 // checkRunDTO is a recorded check run as GET /tasks/{id}/checks shows it: no task id,
 // provider item ref, fingerprint, recorded head or provider.
 type checkRunDTO struct {
+	Source     string    `json:"source"` // agent (reported by the agent) | hostd (run by hostd)
 	SessionID  string    `json:"session_id"`
 	Kind       string    `json:"kind"`
 	CheckText  string    `json:"check"`
@@ -167,16 +168,44 @@ type checkRunDTO struct {
 }
 
 type checkListDTO struct {
-	SessionID   string        `json:"session_id"`
-	SessionLive bool          `json:"session_live"`
-	Checks      []checkRunDTO `json:"checks"`
+	SessionID   string           `json:"session_id"`
+	SessionLive bool             `json:"session_live"`
+	Checks      []checkRunDTO    `json:"checks"`
+	Verify      *verifyStatusDTO `json:"verify"` // null: the task's repository has no verify command
+}
+
+// verifyStatusDTO is the verify command POST /tasks/{id}/verify runs for the task.
+type verifyStatusDTO struct {
+	CheckText string `json:"check"`
+	Running   bool   `json:"running"`
 }
 
 func toCheckListDTO(l task.CheckList) checkListDTO {
-	return checkListDTO{SessionID: l.SessionID, SessionLive: l.SessionLive, Checks: mapAll(l.Checks, func(c task.CheckResult) checkRunDTO {
-		return checkRunDTO{SessionID: c.SessionID, Kind: c.Kind, CheckText: c.CheckText, Result: c.Result, ExitCode: c.ExitCode,
+	out := checkListDTO{SessionID: l.SessionID, SessionLive: l.SessionLive, Checks: mapAll(l.Checks, func(c task.CheckResult) checkRunDTO {
+		return checkRunDTO{Source: c.Source, SessionID: c.SessionID, Kind: c.Kind, CheckText: c.CheckText, Result: c.Result, ExitCode: c.ExitCode,
 			OutputTail: c.OutputTail, DurationMs: c.DurationMs, ObservedAt: c.ObservedAt, Stale: c.Stale}
 	})}
+	if l.Verify != nil {
+		out.Verify = &verifyStatusDTO{CheckText: l.Verify.CheckText, Running: l.Verify.Running}
+	}
+	return out
+}
+
+// verifyRunDTO is the run POST /tasks/{id}/verify started; its result arrives as a
+// check.recorded event and in GET /tasks/{id}/checks.
+type verifyRunDTO struct {
+	ID             string    `json:"id"`
+	TaskID         string    `json:"task_id"`
+	Source         string    `json:"source"`
+	Kind           string    `json:"kind"`
+	CheckText      string    `json:"check"`
+	TimeoutSeconds int64     `json:"timeout_seconds"`
+	StartedAt      time.Time `json:"started_at"`
+}
+
+func toVerifyRunDTO(r task.VerifyRun) verifyRunDTO {
+	return verifyRunDTO{ID: r.ID, TaskID: r.TaskID, Source: domain.CheckSourceHostd, Kind: r.Kind, CheckText: r.CheckText,
+		TimeoutSeconds: int64(r.Timeout / time.Second), StartedAt: r.StartedAt}
 }
 
 // commandDataDTO maps the domain values that commands return in Result.Data to their

@@ -160,10 +160,14 @@ func hasLiveWorktree(t domain.Task) bool {
 	return t.WorktreePath != "" && t.WorktreeRemovedAt == nil
 }
 
-// claimWorktree marks the task's worktree busy. Callers hold lc.mu.
+// claimWorktree marks the task's worktree busy; a verify command running in it refuses
+// the claim, so its folder is not removed under it. Callers hold lc.mu.
 func (lc *Lifecycle) claimWorktreeLocked(id string) error {
 	if lc.wtBusy[id] {
 		return ErrWorktreeBusy
+	}
+	if lc.verify.isRunning(id) {
+		return ErrVerifyRunning
 	}
 	if lc.wtBusy == nil {
 		lc.wtBusy = map[string]bool{}

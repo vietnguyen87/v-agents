@@ -10,6 +10,7 @@
         "output_tail": "undefined: foo",
         "result": "fail",
         "session_id": "sess-done",
+        "source": "agent",
         "stale": null
       },
       {
@@ -20,11 +21,13 @@
         "observed_at": "2026-01-02T03:12:05Z",
         "result": "pass",
         "session_id": "sess-done",
+        "source": "agent",
         "stale": null
       }
     ],
     "session_id": "sess-done",
-    "session_live": false
+    "session_live": false,
+    "verify": null
   },
   "status": 200
 }

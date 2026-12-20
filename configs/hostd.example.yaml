@@ -39,6 +39,9 @@ workspace:
   #     checks:                # classify agent runs only, up to 10 commands of at most 200 characters
   #       - command: scripts/gate.sh
   #         kind: test         # test, build or lint
+  #     verify:                # optional: hostd runs this itself on POST /tasks/{id}/verify (see docs/security.md)
+  #       command: scripts/gate.sh fast  # example: /bin/sh -c in the task's work tree, one line of 1-200 characters
+  #       timeout_seconds: 600 # 10-3600; at the timeout the whole process group is killed
 
 agents:
   default_provider: claude

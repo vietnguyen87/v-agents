@@ -94,6 +94,47 @@ type CheckStore interface {
 	Recent(ctx context.Context, taskID string, limit int) ([]domain.CheckRun, error)
 }
 
+// CheckRunner runs a repository's verify command for hostd itself. It never uses the
+// SessionRunner or tmux: Monitor reads a task's terminal session as the agent's.
+type CheckRunner interface {
+	// Start runs command with /bin/sh -c in dir, in a process group of its own, with stdin
+	// closed and an environment built from a short allowlist (no hostd token or setting).
+	// The timeout counts from now.
+	Start(dir, command string, timeout time.Duration) (RunningCheck, error)
+	// KillLeftover kills the process group p names, which an earlier hostd started, when its
+	// leader is still that same process (a reused process id has another start time). It
+	// reports whether it killed a group.
+	KillLeftover(p CheckProcess) bool
+}
+
+// RunningCheck is a verify command that started.
+type RunningCheck interface {
+	// Process identifies its process group, so a later hostd can kill what is left of it.
+	Process() CheckProcess
+	// Wait returns when the command exits, its timeout passes or ctx ends; in the last two
+	// cases the whole process group is killed. The group is also killed after a normal exit,
+	// so no background process outlives the run.
+	Wait(ctx context.Context) CheckOutcome
+}
+
+// CheckProcess identifies a verify command's process group across a hostd restart.
+type CheckProcess struct {
+	PGID int `json:"pgid"`
+	// LeaderStart is the group leader's start time in Unix milliseconds (0: unknown).
+	LeaderStart int64 `json:"leader_start"`
+}
+
+// CheckOutcome is how a verify command ended.
+type CheckOutcome struct {
+	// ExitCode is the command's exit status (128+n when signal n, not sent by hostd, ended
+	// it); nil when hostd killed it.
+	ExitCode *int
+	TimedOut bool // the timeout passed; the group was killed
+	Stopped  bool // Wait's ctx ended (hostd is stopping); the group was killed
+	Output   string
+	Duration time.Duration
+}
+
 // SessionRunner runs agents in persistent terminal sessions (tmux in production).
 type SessionRunner interface {
 	// Start creates a detached session named name running argv in dir.

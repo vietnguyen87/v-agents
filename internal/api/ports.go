@@ -41,6 +41,7 @@ type Tasks interface {
 	Diff(ctx context.Context, id string) (task.TaskDiff, error)
 	DiffFile(ctx context.Context, id, path, actor string) (task.FileDiff, error)
 	Checks(ctx context.Context, id string) (task.CheckList, error)
+	Verify(ctx context.Context, id, actor string) (task.VerifyRun, error)
 	WorktreePreview(ctx context.Context, id string) (workspace.Preview, error)
 	RemoveWorktree(ctx context.Context, id, actor, lossHash string) (task.TaskResult, error)
 	HandleHook(ctx context.Context, provider, hookEvent, taskID, token string, body []byte) (agent.HookDecision, error)

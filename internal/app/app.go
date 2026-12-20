@@ -26,6 +26,7 @@ import (
 	"github.com/vietnguyen87/v-agents/internal/api"
 	"github.com/vietnguyen87/v-agents/internal/approval"
 	"github.com/vietnguyen87/v-agents/internal/check"
+	"github.com/vietnguyen87/v-agents/internal/checkexec"
 	"github.com/vietnguyen87/v-agents/internal/command"
 	"github.com/vietnguyen87/v-agents/internal/config"
 	"github.com/vietnguyen87/v-agents/internal/domain"
@@ -120,14 +121,14 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 
 	repoIso, repoBase, repoChecks, repoGuards := repoSettings(cfg, a.Workspace, log)
 	a.Tasks = task.NewManager(task.Deps{
-		Tasks: sqlite.NewTaskRepo(db), Sessions: sqlite.NewAgentSessionRepo(db), Checks: sqlite.NewCheckRunRepo(db),
+		Tasks: sqlite.NewTaskRepo(db), Sessions: sqlite.NewAgentSessionRepo(db), Checks: sqlite.NewCheckRunRepo(db), CheckRunner: checkexec.New(),
 		Tx: a.Tx, Now: a.Clock, Runner: a.Tmux, Workspace: a.Workspace, Providers: a.Providers, Approvals: a.Approvals,
 		Events: a.Bus, Audit: a.Audit, Usage: a.Usage, Inbox: a.Inbox, Log: log,
 	}, task.Options{
 		MaxConcurrent: cfg.Agents.MaxConcurrentTasks, TasksDir: cfg.TasksDir(), SessionPrefix: cfg.Tmux.SessionPrefix,
 		HostdPath: opt.HostdPath, HookURL: a.HookURL(), DefaultProvider: cfg.Agents.DefaultProvider,
 		DefaultBaseRef: cfg.Workspace.DefaultBaseRef, DefaultIsolation: cfg.Workspace.DefaultIsolation,
-		RepoIsolation: repoIso, RepoBaseRef: repoBase, RepoChecks: repoChecks, RepoGuardedPaths: repoGuards,
+		RepoIsolation: repoIso, RepoBaseRef: repoBase, RepoChecks: repoChecks, RepoGuardedPaths: repoGuards, RepoVerify: repoVerify(cfg),
 		AutoArchiveAfter: time.Duration(cfg.Workspace.AutoArchiveAfterDays) * 24 * time.Hour,
 	})
 	a.Monitor.SetCounter(a.Tasks)
@@ -280,6 +281,9 @@ func (a *App) Serve(ctx context.Context) error {
 	if err != nil {
 		return describeListenError(a.Cfg.Addr(), err)
 	}
+	// The bound port is the single-instance lock: only now may leftover verify commands be
+	// killed, or a second hostd would kill the running one's.
+	a.Tasks.RecoverVerifies(ctx)
 	go func() {
 		if a.Cfg.TLSEnabled() {
 			main.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
@@ -333,6 +337,17 @@ func (a *App) Close() {
 	if sqlDB, err := a.DB.DB(); err == nil {
 		sqlDB.Close()
 	}
+}
+
+// repoVerify maps repository names to their verify command (POST /tasks/{id}/verify).
+func repoVerify(cfg config.Config) map[string]task.VerifySettings {
+	out := map[string]task.VerifySettings{}
+	for name, r := range cfg.Workspace.Repositories {
+		if r.Verify != nil {
+			out[name] = task.VerifySettings{Command: r.Verify.Command, Timeout: config.Seconds(r.Verify.TimeoutSeconds)}
+		}
+	}
+	return out
 }
 
 // repoSettings maps repository names to isolation, start point, checks and guarded paths. Names
