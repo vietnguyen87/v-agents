@@ -354,6 +354,11 @@ are dropped from the stored text. Unrecognised commands are omitted.
   hostd). At `timeout_seconds` the whole group is killed: `interrupted`, no exit code. After a normal exit the
   group is killed too, so a background process the command started does not outlive it. `fail` and
   `interrupted` keep the redacted last 2,000 characters of output; an interrupted run's last line says why.
+- The task sheet offers the run as its `verify` action ("Run check"), from the same rules
+  (`Lifecycle.VerifyAction`), and as a disabled "Check running…" while a run is in progress. Only a
+  worktree being changed is left out there: reading it waits for the launch lock, so the tap gets the `409`.
+  The web app marks each check row "run by hostd" or "reported by agent" and redraws the sheet when the
+  run's `check.recorded` arrives.
 - While a run is in progress, removing the task's worktree (archive with removal, `worktree/remove`, the
   auto-archive) is refused. The agent is not held back: a reply or resume may start a turn, and the
   fingerprint then marks the result stale.

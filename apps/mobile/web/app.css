@@ -241,6 +241,7 @@ th { color: var(--muted); font-weight: 500; }
 .cst.pass { color: var(--green); } .cst.fail { color: var(--red); }
 .cname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 13px ui-monospace, Menlo, monospace; }
 .cmeta { flex-basis: 100%; padding-left: calc(1.1em + 8px); color: var(--muted); font-size: 12px; }
+.csrc.hostd { color: var(--text); font-weight: 600; } /* run by hostd: verified, not reported */
 .checkrow .chev { flex: none; color: var(--muted); transition: transform .15s; }
 .checkrow.open .chev { transform: rotate(90deg); }
 .checktail { padding: 0 2px 10px; } .checktail .btn { margin-top: 8px; }

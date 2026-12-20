@@ -5,10 +5,10 @@ import { randomUUID } from 'node:crypto';
 export type Sandbox = { url: string; token: string; repo: string };
 
 export type Task = { id: string; title: string; status: string; mode: string; session_id?: string; repo_name?: string; worktree_live?: boolean;
-  acceptance_criteria?: string[] };
+  worktree_path?: string; acceptance_criteria?: string[] };
 type Note = { id: string; type: string; read_at?: string | null };
 export type TaskDetail = { task: Task; notifications: Note[]; approvals: { id: string; status: string }[];
-  actions?: { id: string; label: string }[]; can_reply?: boolean };
+  actions?: { id: string; label: string; disabled?: boolean }[]; can_reply?: boolean };
 
 const ENDED = ['COMPLETED', 'FAILED', 'CANCELLED'];
 
@@ -33,10 +33,48 @@ export class Host {
     return t;
   }
 
+  // createRepoTask is createTask in its own worktree of the sandbox repository registered as
+  // demo-service, whose configured verify command hostd runs (POST /verify): it passes, and
+  // fails printing the FAIL file when the work tree has one.
+  async createRepoTask(scenario: string): Promise<Task> {
+    const title = `${scenario} ${randomUUID().slice(0, 8)}`;
+    const res = await this.api.post('/api/v1/tasks', {
+      data: { title, description: `scenario:${scenario}`, provider: 'mock', category: 'testing', mode: 'interactive',
+        repository_id: await this.demoRepository(), isolation: 'worktree', start: true },
+    });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    const t = (await res.json()) as Task;
+    this.created.push(t.id);
+    return t;
+  }
+
+  // demoRepository registers the sandbox repository as demo-service once and returns its id;
+  // specs in other workers may register it at the same time.
+  async demoRepository(): Promise<string> {
+    const find = async () => {
+      const res = await this.api.get('/api/v1/repositories');
+      expect(res.ok()).toBeTruthy();
+      return ((await res.json()).repositories as { id: string; name: string }[]).find((r) => r.name === 'demo-service');
+    };
+    let repo = await find();
+    if (!repo) {
+      await this.api.post('/api/v1/repositories', { data: { path: this.sb.repo, name: 'demo-service' } });
+      repo = await find();
+    }
+    expect(repo, 'demo-service is registered').toBeTruthy();
+    return repo!.id;
+  }
+
   async task(id: string): Promise<TaskDetail> {
     const res = await this.api.get(`/api/v1/tasks/${id}`);
     expect(res.ok(), await res.text()).toBeTruthy();
     return (await res.json()) as TaskDetail;
+  }
+
+  // waitVerifyIdle polls the API until no verify run of the task is in progress.
+  async waitVerifyIdle(id: string): Promise<void> {
+    await expect.poll(async () => (await (await this.api.get(`/api/v1/tasks/${id}/checks`)).json()).verify?.running,
+      { timeout: 20_000 }).toBe(false);
   }
 
   async tasksTitled(title: string): Promise<Task[]> {
