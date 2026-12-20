@@ -71,9 +71,13 @@
 
   <!-- RESOURCES -->
   <section id="view-resources" class="view">
+    <div class="toolbar">
+      <div class="seg" id="agentPeriod" role="group" aria-label="Period">
+        <button data-p="today" aria-pressed="true" class="on">Today</button><button data-p="7d" aria-pressed="false">7 days</button><button data-p="all" aria-pressed="false">All</button>
+      </div>
+    </div>
+    <div id="agentCards"></div>
     <div id="hostCard" class="card"></div>
-    <div id="gauges" class="card"></div>
-    <div id="usageCard" class="card"></div>
     <div id="thresholdCard" class="card"></div>
   </section>
 
