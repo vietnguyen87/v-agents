@@ -294,7 +294,7 @@ async function openTask(id) {
       ${canReply ? replyFormHTML(t.id) : ''}</div>` : ''}
     <div class="actions">${(d.actions || []).map((a) => taskActionHTML(a, t)).join('')}</div>
     ${t.working_dir ? `<h3>Checks</h3><div id="checks" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>
-    <h3>Changes</h3><div id="changes" data-task="${esc(t.id)}" data-ref="${esc(t.base_ref || '')}"><div class="meta">Loading…</div></div>` : ''}
+    <div id="guardedSummary" class="meta warn" hidden></div><h3>Changes</h3><div id="changes" data-task="${esc(t.id)}" data-ref="${esc(t.base_ref || '')}"><div class="meta">Loading…</div></div>` : ''}
     ${t.description ? `<h3>Description</h3><div class="card">${esc(t.description)}</div>` : ''}
     ${criteria.length ? `<details class="adv criteria"${criteriaOpen ? ' open' : ''}><summary>Acceptance criteria (${criteria.length})</summary>
       <ol class="card">${criteria.map((c) => `<li>${esc(c)}</li>`).join('')}</ol></details>` : ''}
@@ -439,13 +439,16 @@ async function loadChanges(id) {
   const box = $('#changes');
   if (!box || box.dataset.task !== id) return; // the sheet moved on to another task
   if (d.error) { box.innerHTML = `<div class="meta">${esc(d.error)}</div>`; return; }
+  const summary = $('#guardedSummary');
+  summary.hidden = !d.guarded_count;
+  summary.textContent = d.guarded_count ? `${d.guarded_count} guarded file${d.guarded_count === 1 ? '' : 's'} changed` : '';
   const sum = (fs) => `<span class="d-add">+${fs.reduce((n, f) => n + f.additions, 0)}</span> <span class="d-del">−${fs.reduce((n, f) => n + f.deletions, 0)}</span>`;
   const count = d.files.length ? `${d.files.length} file${d.files.length === 1 ? '' : 's'} · ${sum(d.files)}` : 'No changes';
   const gen = d.files.filter((f) => isGenerated(f.path));
   const row = (f, cls = '') => `<li${cls}>
       <button class="filebtn" data-act="difffile" data-id="${esc(id)}" data-path="${esc(f.path)}" aria-expanded="false">
         <span class="fst" title="${esc(f.status)}">${FILE_STATUS[f.status] || '?'}</span>
-        <span class="fpath">${esc(f.old_path ? `${f.old_path} → ${f.path}` : f.path)}</span>
+        <span class="fpath">${f.guarded ? '<strong class="warn">Guarded</strong> ' : ''}${esc(f.old_path ? `${f.old_path} → ${f.path}` : f.path)}</span>
         <span class="fnum">${f.binary ? 'binary' : `<span class="d-add">+${f.truncated ? '≥' : ''}${f.additions}</span> <span class="d-del">−${f.deletions}</span>`}</span>
       </button><div class="patch hidden"></div></li>`;
   box.innerHTML = `

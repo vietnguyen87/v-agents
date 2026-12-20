@@ -32,6 +32,7 @@ var ErrNotInChanges = errors.New("file is not among the task's changes")
 // FileChange is one changed file between a base commit and the working tree.
 type FileChange struct {
 	Path      string `json:"path"`
+	Guarded   bool   `json:"guarded,omitempty"`
 	OldPath   string `json:"old_path,omitempty"`
 	Status    string `json:"status"` // added, modified, deleted, renamed, copied, type_changed, untracked
 	Additions int    `json:"additions"`

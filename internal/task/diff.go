@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strings"
 
 	"github.com/vietnguyen87/v-agents/internal/domain"
@@ -24,12 +25,13 @@ const (
 
 // TaskDiff is what a task changed in its working tree since it started.
 type TaskDiff struct {
-	Base       string                 `json:"base"`
-	BaseSource string                 `json:"base_source"`
-	Isolated   bool                   `json:"isolated"`
-	Files      []workspace.FileChange `json:"files"`
-	Truncated  bool                   `json:"truncated"`
-	Note       string                 `json:"note,omitempty"`
+	GuardedCount int                    `json:"guarded_count"`
+	Base         string                 `json:"base"`
+	BaseSource   string                 `json:"base_source"`
+	Isolated     bool                   `json:"isolated"`
+	Files        []workspace.FileChange `json:"files"`
+	Truncated    bool                   `json:"truncated"`
+	Note         string                 `json:"note,omitempty"`
 }
 
 // FileDiff is the patch of one changed file.
@@ -59,6 +61,11 @@ func (lc *Lifecycle) Diff(ctx context.Context, id string) (TaskDiff, error) {
 	if d.Files == nil {
 		d.Files = []workspace.FileChange{}
 	}
+	if len(lc.opt.RepoGuardedPaths) > 0 {
+		if name := lc.repoNameOf(ctx, t); name != "" {
+			d.GuardedCount = markGuarded(d.Files, lc.opt.RepoGuardedPaths[name])
+		}
+	}
 	var notes []string
 	if tg.note != "" {
 		notes = append(notes, tg.note)
@@ -68,6 +75,48 @@ func (lc *Lifecycle) Diff(ctx context.Context, id string) (TaskDiff, error) {
 	}
 	d.Note = strings.Join(notes, " ")
 	return d, nil
+}
+
+func markGuarded(files []workspace.FileChange, patterns []string) int {
+	count := 0
+	for i := range files {
+		f := &files[i]
+		switch f.Status {
+		case "modified", "deleted", "renamed", "type_changed":
+		default:
+			continue
+		}
+		for _, pattern := range patterns {
+			if matchGuard(pattern, f.Path) || (f.Status == "renamed" && f.OldPath != "" && matchGuard(pattern, f.OldPath)) {
+				f.Guarded = true
+				count++
+				break
+			}
+		}
+	}
+	return count
+}
+
+// matchGuard tracks which path prefixes match after each validated glob component.
+// A whole ** can consume zero or more components without recursive backtracking.
+func matchGuard(pattern, name string) bool {
+	parts := strings.Split(name, "/")
+	matched := make([]bool, len(parts)+1)
+	matched[0] = true
+	for _, glob := range strings.Split(pattern, "/") {
+		if glob == "**" {
+			for i := range parts {
+				matched[i+1] = matched[i+1] || matched[i]
+			}
+			continue
+		}
+		for i := len(parts) - 1; i >= 0; i-- {
+			ok, _ := path.Match(glob, parts[i])
+			matched[i+1] = matched[i] && ok
+		}
+		matched[0] = false
+	}
+	return matched[len(parts)]
 }
 
 // DiffFile returns the patch of one changed file; a path that did not change is refused,

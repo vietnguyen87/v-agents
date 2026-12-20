@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -102,6 +103,19 @@ func (settings *RepositorySettingsByName) UnmarshalYAML(node *yaml.Node) error {
 	}
 	*settings = make(RepositorySettingsByName, len(entries))
 	for name, entry := range entries {
+		for i := 0; i+1 < len(entry.Content); i += 2 {
+			if entry.Content[i].Value == "guarded_paths" {
+				paths := entry.Content[i+1]
+				if paths.Kind != yaml.SequenceNode {
+					return fmt.Errorf("workspace.repositories.%s.guarded_paths must be a list", name)
+				}
+				for _, item := range paths.Content {
+					if item.ShortTag() != "!!str" {
+						return fmt.Errorf("workspace.repositories.%s.guarded_paths must contain strings", name)
+					}
+				}
+			}
+		}
 		var r RepositorySettings
 		if err := entry.Decode(&r); err != nil {
 			return fmt.Errorf("workspace.repositories.%s: %w", name, err)
@@ -117,8 +131,9 @@ type RepositorySettings struct {
 	Isolation string `yaml:"isolation"`
 	// BaseRef replaces default_base_ref for this repository's new worktrees when the task
 	// names no start point (empty: no override). Same rules and fallbacks as default_base_ref.
-	BaseRef string           `yaml:"base_ref"`
-	Checks  RepositoryChecks `yaml:"checks"`
+	BaseRef      string           `yaml:"base_ref"`
+	GuardedPaths []string         `yaml:"guarded_paths"`
+	Checks       RepositoryChecks `yaml:"checks"`
 }
 
 // RepositoryChecks decodes each entry separately so YAML cannot silently skip nulls.
@@ -387,6 +402,16 @@ func (c Config) Validate() error {
 		return fmt.Errorf("workspace.default_isolation %q must be auto, worktree or none", c.Workspace.DefaultIsolation)
 	}
 	for name, r := range c.Workspace.Repositories {
+		if len(r.GuardedPaths) > 20 {
+			return fmt.Errorf("workspace.repositories.%s.guarded_paths allows at most 20 patterns", name)
+		}
+		for i, pattern := range r.GuardedPaths {
+			for _, part := range strings.Split(pattern, "/") {
+				if _, err := path.Match(part, ""); err != nil || part == "" || part == "." || part == ".." || strings.TrimSpace(pattern) == "" {
+					return fmt.Errorf("workspace.repositories.%s.guarded_paths[%d]: invalid glob %q", name, i, pattern)
+				}
+			}
+		}
 		if len(r.Checks) > 10 {
 			return fmt.Errorf("workspace.repositories.%s.checks allows at most 10 entries", name)
 		}
