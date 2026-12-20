@@ -83,6 +83,11 @@ storage:
   data_dir: %q
 workspace:
   allowed_repository_paths: [%q]
+  repositories:
+    demo-service:
+      verify:
+        command: %q
+        timeout_seconds: 60
 agents:
   default_provider: mock
   enable_mock_provider: true
@@ -102,7 +107,7 @@ logging:
   level: warn
 power:
   keep_awake: false
-`, port, filepath.Join(dir, "data"), filepath.Join(dir, "repos"), o.ClaudePermissionMode, o.CodexApprovalPolicy, s.socket)
+`, port, filepath.Join(dir, "data"), filepath.Join(dir, "repos"), sandboxVerifyCommand, o.ClaudePermissionMode, o.CodexApprovalPolicy, s.socket)
 	s.cfgPath = filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(s.cfgPath, []byte(cfg), 0o600); err != nil {
 		s.Close()

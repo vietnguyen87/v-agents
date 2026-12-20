@@ -253,6 +253,30 @@ func (s *Server) taskChecks(c *gin.Context) {
 	c.JSON(http.StatusOK, toCheckListDTO(l))
 }
 
+// verifyTask starts the task's repository's verify command, which hostd runs itself in the
+// task's work tree. The command comes from the configuration only: a body that names one, or
+// anything else, is refused.
+func (s *Server) verifyTask(c *gin.Context) {
+	var body map[string]json.RawMessage
+	if !optionalJSON(c, &body) {
+		return
+	}
+	if _, ok := body["command"]; ok {
+		fail(c, errors.New("verify runs the command set in the repository's configuration; a request cannot choose it"))
+		return
+	}
+	if len(body) > 0 {
+		fail(c, errors.New("verify takes no parameters"))
+		return
+	}
+	run, err := s.d.Tasks.Verify(writeCtx(c), c.Param("id"), actor(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, toVerifyRunDTO(run))
+}
+
 func (s *Server) taskAction(c *gin.Context, fn func(ctx context.Context, id, actor string) (domain.Task, error)) {
 	t, err := fn(writeCtx(c), c.Param("id"), actor(c))
 	if err != nil {

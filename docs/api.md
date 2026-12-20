@@ -43,7 +43,8 @@ with `If-None-Match` answers `304` with no body until hostd is rebuilt.
 | GET | `/api/v1/tasks/{id}` | task, live session, approvals, notifications, usage, events (the task's newest 200, in ascending seq), `actions` and `can_reply`. `actions: [{id, label}]` are the task sheet's buttons in display order: `start` (CREATED), `complete` "Mark done" (WAITING_FOR_INPUT), `cancel` (not ended), `resume` "Resume session" (ended with a provider session) or `restart` "Restart" (ended without one; both `POST /resume`), `open_terminal` (has a session), `archive` (ended, not archived), `remove_worktree` (ended, worktree live). `can_reply`: interactive, WAITING_FOR_INPUT and `terminal.web_input_enabled`. The task's `base_commit` is the start of its diff: the commit its worktree started at, or the working-tree HEAD at first launch when no worktree was made (empty tree when the repo has no commits); resume keeps it; empty for tasks recorded before it existed. `base_ref` is the start point requested with `branch_from` (see [Start point](#start-point)) |
 | GET | `/api/v1/tasks/{id}/diff` | what the task changed since its base: `{base, base_source: task_start|branch_start|head, isolated, guarded_count, files[{path, old_path, guarded, status, additions, deletions, binary, truncated}], truncated, note}`. Covers commits after base, uncommitted tracked changes and non-ignored untracked files; max 500 files. `status`: added, modified, deleted, renamed, copied, type_changed, untracked. `base_source` `branch_start` and `head` are the fallbacks for older tasks (see note). `410` working dir gone, `409` not a git repo |
 | GET | `/api/v1/tasks/{id}/diff?path=P` | `{path, patch, binary, truncated}` for one changed file; `404` when P is not in the file list (including non-local paths). Patch is redacted and cut at 256 KB on a line boundary; binary files have no patch. Each served file is audited as `task.diff_view` with its path. A redacted multi-line private key becomes one line, so lines after it shift |
-| GET | `/api/v1/tasks/{id}/checks` | test, build and lint commands the agent ran, as its hooks or transcript reported them. Recorded, not verified; see [Checks](#checks) |
+| GET | `/api/v1/tasks/{id}/checks` | test, build and lint runs in the task's work tree: those the agent ran, as its hooks or transcript reported them (`source: agent`, recorded, not verified), and the verify runs hostd ran itself (`source: hostd`); see [Checks](#checks) |
+| POST | `/api/v1/tasks/{id}/verify` | hostd runs the task's repository's configured verify command itself in the task's work tree; `202` once it runs. No body, `{}` or `null`; any field is a `400`, and a `command` field is refused by name: the command comes only from the configuration. See [Verify](#verify) |
 | POST | `/api/v1/tasks/{id}/start` | CREATED → RUNNING (or QUEUED when slots are full) |
 | POST | `/api/v1/tasks/{id}/cancel` | Ctrl+C, then the session is closed after 3 s |
 | POST | `/api/v1/tasks/{id}/complete` | "Mark done": WAITING_FOR_INPUT → COMPLETED (`marked done by user`), session closed as on cancel; other states `409` |
@@ -81,7 +82,9 @@ Archive body: `{"remove_worktree": true, "loss_hash": "<loss_hash from GET …/w
   `worktree.warning` with `kind: worktree_kept`, listing the reasons (redacted). It sends no alert, to
   phones or the webhook. A worktree kept with `keep_worktree: true` adds no item.
 - `POST /worktree/remove` and archive are refused with `409` while another start, resume, archive or
-  removal is changing the same task's worktree (`worktree is being changed`); retry shortly.
+  removal is changing the same task's worktree (`worktree is being changed`), or while a verify run is in
+  progress in it (`a verify run is in progress`); retry shortly. Archive with `keep_worktree: true` is not
+  refused.
 
 ### Start point
 A new worktree starts at a commit chosen when the task launches: `branch_from` if given, else the
@@ -107,33 +110,76 @@ task's repository's `workspace.repositories.<name>.base_ref` (only for a task cr
 | `worktree_kept` | an archived task's worktree was kept (see [Worktree removal](#worktree-removal)) |
 
 ### Checks
-Check results are what the agent's hooks or transcript reported: the test, build and lint commands
-it ran. They are recorded, not verified. The agent holds the hook token and could post anything (see
-[security](security.md#observed-check-results)).
+A check comes from one of two sources. `agent`: what the agent's hooks or transcript reported, the
+test, build and lint commands it ran. Those are recorded, not verified: the agent holds the hook token
+and could post anything (see [security](security.md#observed-check-results)). `hostd`: a verify run,
+the repository's configured command, which hostd ran itself in the task's work tree (see [Verify](#verify)).
 
 ```json
-{"session_id": "…", "session_live": true, "checks": [
-  {"kind": "test", "check": "go test ./...", "result": "pass", "exit_code": 0, "duration_ms": 1200,
+{"session_id": "…", "session_live": true, "verify": {"check": "scripts/gate.sh fast", "running": false}, "checks": [
+  {"source": "hostd", "kind": "test", "check": "scripts/gate.sh fast", "result": "pass", "exit_code": 0,
+   "duration_ms": 41000, "observed_at": "…", "session_id": "", "stale": false},
+  {"source": "agent", "kind": "test", "check": "go test ./...", "result": "pass", "exit_code": 0, "duration_ms": 1200,
    "observed_at": "…", "session_id": "…", "stale": false},
-  {"kind": "build", "check": "go build ./...", "result": "fail", "exit_code": 1, "duration_ms": 900,
+  {"source": "agent", "kind": "build", "check": "go build ./...", "result": "fail", "exit_code": 1, "duration_ms": 900,
    "observed_at": "…", "session_id": "…", "stale": true, "output_tail": "./main.go:12:2: undefined: foo"}
 ]}
 ```
 
 | Field | Notes |
 |---|---|
-| `checks` | newest first: the newest run of each `kind` and `check` pair, at most 5; `[]` when none |
-| `kind` | `test`, `build` or `lint` |
-| `check` | the command without leading env assignments or redirections; a secret-named `key=value` argument shows as `key=[REDACTED]`; redacted, at most 200 characters |
-| `result` | `pass` or `fail` (the check's own exit status); `unknown` (the check ran, but its status is not the check's, see [architecture](architecture.md#check-results)); `interrupted` |
-| `exit_code` | `null` unless the exit code belongs to the check (`pass`, `fail`) |
-| `session_id` | the hostd session the run happened in (also top level: the task's session) |
+| `checks` | newest first: the newest run of each `source`, `kind` and `check`, at most 5; `[]` when none. A hostd run and an agent run of the same command are separate entries |
+| `source` | `agent` (reported by the agent; every run stored before verify runs existed) or `hostd` (run by hostd) |
+| `kind` | `test`, `build` or `lint`. A hostd run takes the kind the classifier (with the repository's `checks`) gives its command, else `test` |
+| `check` | agent: the command without leading env assignments or redirections; a secret-named `key=value` argument shows as `key=[REDACTED]`; redacted, at most 200 characters. hostd: the configured command, redacted |
+| `result` | `pass` or `fail` (the check's own exit status); `unknown` (agent only: the check ran, but its status is not the check's, see [architecture](architecture.md#check-results)); `interrupted` (a hostd run: its timeout passed, or hostd stopped while it ran) |
+| `exit_code` | `null` unless the exit code belongs to the check (`pass`, `fail`). A hostd run ended by a signal it did not get from hostd has `128 + signal` |
+| `session_id` | the hostd session the run happened in (also top level: the task's session); `""` for a hostd run, which runs in no session |
 | `session_live` | top level: whether the task's session is alive |
-| `observed_at` | the provider's finish time, kept between task creation and now |
-| `stale` | `true` when the work tree differs from the state at the run, `false` when it matches; `null` when unknown (Codex runs, which never get a fingerprint; a run whose fingerprint could not be taken in time or was over its limits; or a work tree that is gone) |
-| `output_tail` | last 2,000 characters, redacted; only on `fail` and `interrupted` |
+| `verify` | top level: the task's repository's verify command (`check`, redacted) and whether a run is in progress (`running`); `null` when the task has none |
+| `observed_at` | agent: the provider's finish time, kept between task creation and now. hostd: when the run ended |
+| `stale` | `true` when the work tree differs from the state at the run, `false` when it matches; `null` when unknown (Codex runs, which never get a fingerprint; a run whose fingerprint could not be taken in time or was over its limits; or a work tree that is gone). A hostd run's state is taken when it starts |
+| `output_tail` | last 2,000 characters, redacted; only on `fail` and `interrupted`. An interrupted hostd run ends with a `[hostd: …]` line saying why |
 
 `404` for an unknown task. A task whose work tree is gone still gets `200`, with every `stale` `null`.
+
+### Verify
+`POST /api/v1/tasks/{id}/verify` runs `workspace.repositories.<name>.verify.command`, set in the
+configuration file only, for a task created with that registered repository. hostd runs it itself
+(see [security](security.md#verify-runs)), so its result does not depend on the agent's report.
+
+```json
+{"id": "…", "task_id": "…", "source": "hostd", "kind": "test", "check": "scripts/gate.sh fast",
+ "timeout_seconds": 600, "started_at": "…"}
+```
+
+| Case | Answer |
+|---|---|
+| Task is WAITING_FOR_INPUT, COMPLETED, FAILED or CANCELLED, has a live work tree, and its repository has a verify command | `202` with the run above; the command runs with `/bin/sh -c` at the top of the task's work tree |
+| Any other status (CREATED, QUEUED, RUNNING, WAITING_FOR_APPROVAL: an agent turn may be running) | `409` |
+| Task not created with a registered repository, or its repository has no `verify` | `409` |
+| A run of this task is already in progress | `409` |
+| Work tree gone, worktree removed by hostd, or being changed by an archive, removal or launch | `409` |
+| Body with any field (`command`, `timeout_seconds`, …) or not a JSON object | `400` |
+| Unknown task | `404` |
+| The command could not start (no `/bin/sh`, no process slot, the folder vanished) | `500`; nothing is stored or audited |
+
+- The result is stored as a check with `source: hostd` and announced by `check.recorded`: `pass` or `fail`
+  with the exit code, the duration, the work tree's HEAD and fingerprint taken at the start (so `stale`
+  works as for agent runs), and on `fail` or `interrupted` the redacted end of its output (stdout and
+  stderr together). `observed_at` is when the run ended (for a run settled at the next start, when it
+  was settled). The fingerprint is taken before the command runs: a command that writes files git does
+  not ignore (a coverage report, generated code) shows its own result as stale; ignore such files.
+- At `timeout_seconds` (default 600, 10–3600) the whole process group is killed and the run is
+  `interrupted`. When hostd stops, a run in progress is killed the same way and stored as `interrupted`
+  before hostd exits. If hostd could not do that (killed, crashed), the next hostd stores the run as
+  `interrupted` once it holds its port (a second hostd that fails to bind it leaves the run alone), and
+  first kills the process group if its leader is still running; members whose leader already ended are
+  not found.
+- Each run is audited as `task.verify` with the client as actor (detail: run id, command, timeout). A run
+  settled at the next start is audited as `task.verify_interrupted` with actor `hostd`.
+- The agent's state is not changed: an agent may start a new turn (reply, resume) while a run is in
+  progress; the stored fingerprint then shows the result as stale.
 
 ### Guarded files in task diffs
 
@@ -279,4 +325,4 @@ Event types: `task.created`, `task.status_changed`, `agent.started`, `agent.comp
 sent no text.
 
 `check.recorded` (info) is published once for each stored check run. Payload: `kind`, `check`, `result`,
-`session_id`. It creates no Inbox item and no alert.
+`session_id`, `source` (`agent` or `hostd`). It creates no Inbox item and no alert.

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
@@ -134,7 +135,25 @@ type RepositorySettings struct {
 	BaseRef      string           `yaml:"base_ref"`
 	GuardedPaths []string         `yaml:"guarded_paths"`
 	Checks       RepositoryChecks `yaml:"checks"`
+	// Verify is the command hostd itself runs in a task's work tree on request
+	// (POST /tasks/{id}/verify); nil: none. Only this file sets it, never a request.
+	Verify *VerifyConfig `yaml:"verify"`
 }
+
+// VerifyConfig is a repository's verify command.
+type VerifyConfig struct {
+	// Command runs with /bin/sh -c in the task's work tree: 1-200 characters, one line.
+	Command string `yaml:"command"`
+	// TimeoutSeconds stops the run, killing its whole process group (0: DefaultVerifyTimeout).
+	TimeoutSeconds int `yaml:"timeout_seconds"`
+}
+
+// Verify timeout bounds, in seconds.
+const (
+	DefaultVerifyTimeout = 600
+	MinVerifyTimeout     = 10
+	MaxVerifyTimeout     = 3600
+)
 
 // RepositoryChecks decodes each entry separately so YAML cannot silently skip nulls.
 type RepositoryChecks []check.Rule
@@ -317,6 +336,14 @@ func (c *Config) fill() {
 	c.Workspace.DefaultBaseRef = strings.TrimSpace(c.Workspace.DefaultBaseRef)
 	for name, r := range c.Workspace.Repositories {
 		r.BaseRef = strings.TrimSpace(r.BaseRef)
+		if r.Verify != nil {
+			v := *r.Verify
+			v.Command = strings.TrimSpace(v.Command)
+			if v.TimeoutSeconds == 0 {
+				v.TimeoutSeconds = DefaultVerifyTimeout
+			}
+			r.Verify = &v
+		}
 		c.Workspace.Repositories[name] = r
 	}
 	c.Notifications.AppURL = strings.TrimRight(strings.TrimSpace(c.Notifications.AppURL), "/")
@@ -423,6 +450,14 @@ func (c Config) Validate() error {
 			case check.KindTest, check.KindBuild, check.KindLint:
 			default:
 				return fmt.Errorf("workspace.repositories.%s.checks[%d].kind must be test, build or lint", name, i)
+			}
+		}
+		if v := r.Verify; v != nil {
+			if v.Command == "" || utf8.RuneCountInString(v.Command) > 200 || strings.IndexFunc(v.Command, unicode.IsControl) >= 0 {
+				return fmt.Errorf("workspace.repositories.%s.verify.command must be one line of 1 to 200 characters", name)
+			}
+			if v.TimeoutSeconds < MinVerifyTimeout || v.TimeoutSeconds > MaxVerifyTimeout {
+				return fmt.Errorf("workspace.repositories.%s.verify.timeout_seconds must be %d to %d", name, MinVerifyTimeout, MaxVerifyTimeout)
 			}
 		}
 		if r.Isolation != "" && !ValidIsolation(r.Isolation) {

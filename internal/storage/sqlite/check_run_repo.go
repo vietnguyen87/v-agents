@@ -18,6 +18,9 @@ func NewCheckRunRepo(db *gorm.DB) *CheckRunRepo { return &CheckRunRepo{db: db} }
 // read again from a transcript is not stored twice.
 func (r *CheckRunRepo) InsertNew(ctx context.Context, c domain.CheckRun) (bool, error) {
 	row := checkRunRow(c)
+	if row.Source == "" {
+		row.Source = domain.CheckSourceAgent // the column's default: rows from before hostd ran checks
+	}
 	res := conn(ctx, r.db).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 	return res.RowsAffected == 1, res.Error
 }

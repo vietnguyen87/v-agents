@@ -104,7 +104,7 @@ func (h *HookHandler) recordCommandRuns(ctx context.Context, t domain.Task, runs
 			continue
 		}
 		now := h.d.Now()
-		row := domain.CheckRun{ID: uuid.NewString(), TaskID: t.ID, SessionID: t.SessionID, Provider: t.Provider, Ref: r.Ref,
+		row := domain.CheckRun{ID: uuid.NewString(), TaskID: t.ID, Source: domain.CheckSourceAgent, SessionID: t.SessionID, Provider: t.Provider, Ref: r.Ref,
 			Kind: mt.Kind, CheckText: mt.Check, Result: domain.CheckUnknown, DurationMs: r.Duration.Milliseconds(),
 			ObservedAt: clampTime(r.FinishedAt, t.CreatedAt, now), CreatedAt: now}
 		switch {
@@ -123,21 +123,31 @@ func (h *HookHandler) recordCommandRuns(ctx context.Context, t domain.Task, runs
 		if age := now.Sub(r.FinishedAt); r.MatchesHook && age >= 0 && age <= hookMatchWindow && workTree() != "" {
 			row.RecordedHead, row.Fingerprint = fingerprintNow(h.d.Workspace, dir)
 		}
-		stored, err := h.d.Checks.InsertNew(ctx, row)
-		if err != nil {
+		if _, err := h.storeCheck(ctx, t.Title, t.Provider, row); err != nil {
 			h.d.Log.Warn("check run not stored", "task", t.ID, "err", err)
-			continue
 		}
-		if !stored {
-			continue // already stored from an earlier read
-		}
-		if err := h.d.Checks.KeepNewest(ctx, t.ID, maxCheckRows); err != nil {
-			h.d.Log.Warn("old check runs not pruned", "task", t.ID, "err", err)
-		}
-		h.d.Events.Publish(ctx, event.Draft{Type: event.CheckRecorded, Source: t.Provider, Severity: event.SevInfo, TaskID: t.ID,
-			SessionID: t.SessionID, Message: t.Title + ": " + describeCheck(row),
-			Payload: map[string]any{"kind": row.Kind, "check": row.CheckText, "result": row.Result, "session_id": row.SessionID}})
 	}
+}
+
+// storeCheck stores row unless a run with the same ref is stored already (an agent run read
+// again from a transcript), keeps the task's newest maxCheckRows, and announces a new row
+// with a check.recorded event from source. It reports whether row was new.
+func (sh *shared) storeCheck(ctx context.Context, title, source string, row domain.CheckRun) (bool, error) {
+	stored, err := sh.d.Checks.InsertNew(ctx, row)
+	if err != nil || !stored {
+		return false, err
+	}
+	if err := sh.d.Checks.KeepNewest(ctx, row.TaskID, maxCheckRows); err != nil {
+		sh.d.Log.Warn("old check runs not pruned", "task", row.TaskID, "err", err)
+	}
+	msg := title + ": " + describeCheck(row)
+	if row.Source == domain.CheckSourceHostd {
+		msg = title + ": verify " + describeCheck(row)
+	}
+	sh.d.Events.Publish(ctx, event.Draft{Type: event.CheckRecorded, Source: source, Severity: event.SevInfo, TaskID: row.TaskID,
+		SessionID: row.SessionID, Message: msg,
+		Payload: map[string]any{"kind": row.Kind, "check": row.CheckText, "result": row.Result, "session_id": row.SessionID, "source": row.Source}})
+	return true, nil
 }
 
 // fingerprintNow returns the work tree's head and fingerprint, or two empty strings when
@@ -229,15 +239,18 @@ type CheckResult struct {
 	Stale *bool
 }
 
-// CheckList is the task's latest checks and whether its agent session is still live.
+// CheckList is the task's latest checks, whether its agent session is still live, and its
+// repository's verify command (nil: none).
 type CheckList struct {
 	SessionID   string
 	SessionLive bool
 	Checks      []CheckResult
+	Verify      *VerifyStatus
 }
 
 // Checks returns the newest recorded run of each distinct check (by hostd's record time,
 // at most maxCheckList), each with a stale flag computed against the current work tree.
+// A hostd run and an agent run of the same command are distinct checks.
 // It works when the work tree is gone; then every stale flag is nil.
 func (lc *Lifecycle) Checks(ctx context.Context, id string) (CheckList, error) {
 	t, err := lc.Get(ctx, id)
@@ -248,7 +261,7 @@ func (lc *Lifecycle) Checks(ctx context.Context, id string) (CheckList, error) {
 	if err != nil {
 		return CheckList{}, err
 	}
-	out := CheckList{SessionID: t.SessionID, Checks: []CheckResult{}}
+	out := CheckList{SessionID: t.SessionID, Checks: []CheckResult{}, Verify: lc.verifyStatus(ctx, t)}
 	if t.SessionID != "" {
 		if s, err := lc.LiveSession(ctx, t.SessionID); err == nil {
 			out.SessionLive = s.Alive
@@ -256,7 +269,7 @@ func (lc *Lifecycle) Checks(ctx context.Context, id string) (CheckList, error) {
 	}
 	seen := map[string]bool{}
 	for _, r := range rows {
-		key := r.Kind + "\x00" + r.CheckText
+		key := r.Source + "\x00" + r.Kind + "\x00" + r.CheckText
 		if seen[key] || len(out.Checks) == maxCheckList {
 			continue
 		}

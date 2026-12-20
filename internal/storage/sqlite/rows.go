@@ -223,11 +223,12 @@ type auditLogRow struct {
 
 func (auditLogRow) TableName() string { return "audit_logs" }
 
-// checkRunRow is one test, build or lint command an agent ran, as its hooks or transcript
-// reported it. Results are recorded, not verified: the agent could forge them.
+// checkRunRow is one test, build or lint run in a task's work tree, reported by the agent
+// (source agent) or run by hostd itself (source hostd).
 type checkRunRow struct {
 	ID           string `gorm:"primaryKey"`
 	TaskID       string
+	Source       string
 	SessionID    string
 	Provider     string
 	Ref          string

@@ -35,6 +35,7 @@ number). There was no reference video to measure against.
 | Worktree start point | `origin/master`, fetched first (30 s cap, 10 s connect timeout); local ref + Inbox warning if the fetch fails | user 2026-12-05 |
 | Task title / description limits | 200 / 20 000 characters | estimated |
 | Acceptance criteria per task | at most 10, each 1–300 characters after trimming (control characters become spaces); fixed at creation | user 2026-12-20 |
+| Verify run (`workspace.repositories.<name>.verify`) | timeout 600 s by default, 10–3600 s; one run per task; last 64 KB of output read, last 2,000 characters stored on fail or interrupt | user 2026-12-20 (timeout); estimated (output) |
 | Categories | coding, code review, testing, debugging, research, design, documentation, operations | spec §7.1 |
 
 ## Approvals

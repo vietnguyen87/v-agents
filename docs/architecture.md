@@ -29,12 +29,13 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 
 | Package | Role (spec §8) |
 |---|---|
-| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, archive and worktree removal (`worktree.go`), monitor loop (with the hourly auto-archive of idle finished tasks), restart recovery, hook handling, check result recording (`checks.go`). Reaches the workspace through one `Workspace` port composed of `Repos`, `GitFacts`, `StartPoints`, `Diffs` and `Worktrees` (`ports.go`) |
+| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, archive and worktree removal (`worktree.go`), monitor loop (with the hourly auto-archive of idle finished tasks), restart recovery, hook handling, check result recording (`checks.go`), verify runs (`verify.go`, through the `CheckRunner` port). Reaches the workspace through one `Workspace` port composed of `Repos`, `GitFacts`, `StartPoints`, `Diffs` and `Worktrees` (`ports.go`) |
 | `check` | Check classifier: recognises test, build and lint commands in a shell line, and whether their exit status is the check's (`classify.go`) |
 | `session` | Session Manager: tmux wrapper (dedicated socket), in-pane launcher (`run-agent`) |
 | `agent` + `agent/claude`, `agent/codex`, `agent/mock`, `agent/clibin` | Agent Adapter Registry and adapters; capabilities are explicit. `agent/clibin` runs a CLI's `--version` for the claude and codex adapters' `Detect` |
 | `workspace` | Context Manager: repositories (registry through `RepositoryStore`), git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly (title, description, numbered acceptance criteria), category guidance, the hand-off instruction appended to every first prompt (format only, never parsed; one more line asks about each criterion when there are any); read-only task diffs (`diff.go`). It decides which git commands run; `GitRunner` (`ports.go`) runs them |
 | `gitexec` | The hardened git runner: implements `workspace.GitRunner` with real git processes (see [Git runner](#worktree-lifecycle)) |
+| `checkexec` | The verify command runner: implements `task.CheckRunner` with `/bin/sh -c` in a process group of its own, a timeout, an output cap and an allowlisted environment (see [Check results](#check-results)) |
 | `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser, confirmation tokens. Reaches storage and other modules through `command/ports.go` (`HistoryRepository`, `Events`, `Auditor`, narrow `Tasks`, `Usage`, `Host`, `Repositories`) |
 | `approval` | Permission Manager: risk classification (`risk.go`), requests, validation, expiry, in-memory waiters and delivery to waiting provider hooks. Storage through `approval.Repository` (`ports.go`; SQLite adapter `storage/sqlite/approval_repo.go`); time from `domain.Clock` |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
@@ -68,7 +69,7 @@ flowchart TB
   subgraph outbound[Outbound adapters]
     sqlite["storage/sqlite"]
     session["session (tmux)"]
-    gitexec["gitexec"]
+    gitexec["gitexec · checkexec"]
     agents["agent/claude · codex · mock · clibin"]
     senders["notification/webpush · webhook"]
     sys["power · sysmetrics"]
@@ -255,8 +256,10 @@ for approval.
 
 ## Check results
 
-Test, build and lint runs come from what the agent reports, so they are recorded, not verified
-(see [security](security.md#observed-check-results)).
+A check run has a `source`. Most come from what the agent reports (`agent`), so they are recorded, not
+verified (see [security](security.md#observed-check-results)). A verify run (`hostd`) is the repository's
+configured command, which hostd runs itself, so its result does not depend on the agent's report (see
+**Verify runs** below).
 
 **Sources**
 
@@ -264,6 +267,7 @@ Test, build and lint runs come from what the agent reports, so they are recorded
 |---|---|---|
 | Claude Code | `PostToolUse`, `PostToolUseFailure` | the Bash call in the hook payload: exit 0 (`PostToolUse`); `Exit code N` or `is_interrupt` (`PostToolUseFailure`) |
 | Codex CLI | `PostToolUse`, `Stop` | new lines of the rollout file named by the hook's `transcript_path` (see below) |
+| hostd (`source: hostd`) | `POST /api/v1/tasks/{id}/verify` | the exit status, duration and output of `workspace.repositories.<name>.verify.command`, run by hostd |
 
 Not recorded: Claude calls that were denied, blocked or timed out, and calls with `run_in_background`.
 `PostToolUseFailure` also moves the task, as `PostToolUse` does: an interrupt in the terminal of an
@@ -292,13 +296,17 @@ by `&&` or newlines, and no loop or conditional appears anywhere. Otherwise the 
 whatever the shape. Env prefixes and redirections
 are dropped from the stored text. Unrecognised commands are omitted.
 
-**Storage** (`check_runs`, `migrations/0008_check_runs.sql`)
+**Storage** (`check_runs`, `migrations/0008_check_runs.sql`; `source` from `0011_check_run_source.sql`)
 - One row per provider item, so a run read again from a transcript is not stored twice. At most 50 rows per
-  task; the oldest are dropped.
+  task; the oldest are dropped. `source` is `agent` for these rows and for every row stored before
+  migration `0011`; `hostd` for verify runs, whose `ref` is `hostd:<run id>` and `session_id` empty.
+- The check list keeps the newest run per `source`, `kind` and `check`, so a hostd run and an agent run of
+  the same command are separate entries.
 - Output tail only for `fail` and `interrupted`: `security.Redact`, last 2,000 characters.
 - A Codex run whose `cwd` is outside the task's work tree is not stored. The Claude reader sets no `cwd`, so
   this check does not apply to Claude runs.
-- Each stored row publishes `check.recorded` (info). It creates no Inbox item and no push.
+- Each stored row publishes `check.recorded` (info), with `source` in its payload. It creates no Inbox item
+  and no push.
 
 **Codex rollout read** (`internal/agent/codex/rollout.go`)
 - Path: `transcript_path` comes from the agent's hook payload, so it is checked. It must resolve (symlinks
@@ -330,6 +338,33 @@ are dropped from the stored text. Unrecognised commands are omitted.
   when it differs.
 - Limits: 3 s in all (the hook client waits 5 s); more than 2,000 changed paths gives no fingerprint; a file
   over 1 MB counts by size and mtime.
+
+**Verify runs** (`internal/task/verify.go`, adapter `internal/checkexec`)
+- `POST /api/v1/tasks/{id}/verify` (see [API](api.md#verify)). Allowed when no agent turn can be running
+  (WAITING_FOR_INPUT, COMPLETED, FAILED, CANCELLED), the task was created with a registered repository that
+  has `workspace.repositories.<name>.verify`, its work tree is live (the working directory exists in a git
+  repository; a worktree hostd removed is not), and no run of the task is in progress (in memory, under the
+  task manager's lock). Otherwise `ErrInvalidState` (409). The command comes from the configuration only.
+- Before the command starts, hostd takes the work tree's HEAD and fingerprint, as for a Claude run. The
+  command runs at the top of the work tree through the `task.CheckRunner` port: `/bin/sh -c`, its own process
+  group, stdin from `/dev/null`, the allowlisted environment, the last 64 KB of stdout and stderr kept. It does
+  not use tmux or the `SessionRunner` (the monitor reads a task's tmux session as the agent's), does not type
+  into the agent's session, and does not go through the hook endpoint.
+- When it ends: exit 0 → `pass`, else `fail` with the exit code (128 + n for a signal it did not get from
+  hostd). At `timeout_seconds` the whole group is killed: `interrupted`, no exit code. After a normal exit the
+  group is killed too, so a background process the command started does not outlive it. `fail` and
+  `interrupted` keep the redacted last 2,000 characters of output; an interrupted run's last line says why.
+- While a run is in progress, removing the task's worktree (archive with removal, `worktree/remove`, the
+  auto-archive) is refused. The agent is not held back: a reply or resume may start a turn, and the
+  fingerprint then marks the result stale.
+- hostd stopping: `Manager.Run` returns only after it has killed each running group and stored the run as
+  `interrupted` (`app.Serve` waits for it before closing the database). A hostd that could not do that
+  (killed, crashed, power loss) left `<tasks dir>/<task id>/verify.json`, written when the command started
+  with the run's facts and the group's id and leader start time. The next hostd settles it in `RecoverVerifies`,
+  which `app.Serve` calls only once it has bound its port (the port is the single-instance lock: a second
+  hostd started by mistake fails to bind and leaves the running one's commands alone). It kills the group if
+  its leader is still that process (same id and start time; a reused id has another start time), stores the
+  run as `interrupted`, audits `task.verify_interrupted` and removes the file.
 
 ## Task changes
 
