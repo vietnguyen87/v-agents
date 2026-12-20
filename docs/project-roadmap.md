@@ -485,8 +485,14 @@ of the agent's latest response); D, E and I are built and tested together.
   launchd user agent (RunAtLoad, KeepAlive) from `~/.personal-ai-workspace/bin`. Verified:
   after `kill -9` launchd restarted it within the 10 s throttle and the tailnet URL answered
   200; Claude and Codex were found on the agent's PATH.
-  - Still open: the app should tell "host not responding" (Tailscale up, hostd down: 502)
-  apart from "network error", instead of a blank page.
+  - Host not responding: **done 2026-12-20 for an app already open.** A 502, 503 or 504 with
+  no JSON `{error}` (the proxy answering for a stopped hostd) becomes "hostd is not responding",
+  with the launchd restart time and where the log is, instead of "HTTP 502"; hostd's own 503
+  keeps its text. When the event stream drops, the app asks `/health`, and the top bar reads
+  "hostd not responding" instead of "reconnecting"; the Terminal tab says the same. Checked:
+  browser spec `host-down`. Not covered: opening the app while hostd is down still shows the
+  proxy's own error page, since the service worker caches nothing by design (the app always
+  loads from hostd); serving a cached page then would change that decision.
 - **#4 Token usage for interactive Codex: done (2026-12-20).** `codex.Provider.Usage` reads the
  last `token_count` event of the rollout the hooks name (path guard under `$CODEX_HOME/sessions`),
  with the model from `turn_context`; input counts uncached tokens only, as for Claude. Usage is
