@@ -30,6 +30,9 @@ var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
 type Provider struct {
 	Path           string
 	PermissionMode string // passed through; "default" or "" keeps Claude's defaults
+	// StatusLineFile is where `hostd statusline --limits-file` writes the plan limits of Claude
+	// sessions hostd did not start; LocalLimits reads it. "": not read.
+	StatusLineFile string
 }
 
 func (p *Provider) ID() string { return "claude" }

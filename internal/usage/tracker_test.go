@@ -86,15 +86,24 @@ type memLimits struct {
 	err   error
 }
 
-func (m *memLimits) Save(_ context.Context, provider string, l []domain.PlanLimit) error {
+// Save replaces the provider's windows; moved when the numbers differ from the stored ones.
+func (m *memLimits) Save(_ context.Context, provider string, l []domain.PlanLimit) (bool, error) {
 	if m.err != nil {
-		return m.err
+		return false, m.err
 	}
 	if m.saved == nil {
 		m.saved = map[string][]domain.PlanLimit{}
 	}
+	numbers := func(ls []domain.PlanLimit) string {
+		out := ""
+		for _, x := range ls {
+			out += fmt.Sprintf("%s %g %d;", x.Window, x.UsedPercent, x.ResetsAt.Unix())
+		}
+		return out
+	}
+	moved := numbers(m.saved[provider]) != numbers(l)
 	m.saved[provider] = l
-	return nil
+	return moved, nil
 }
 
 func (m *memLimits) Latest(context.Context) (map[string][]domain.PlanLimit, error) {
@@ -334,7 +343,7 @@ type countingLimits struct {
 	saves int
 }
 
-func (c *countingLimits) Save(ctx context.Context, provider string, l []domain.PlanLimit) error {
+func (c *countingLimits) Save(ctx context.Context, provider string, l []domain.PlanLimit) (bool, error) {
 	c.saves++
 	return c.memLimits.Save(ctx, provider, l)
 }
@@ -401,5 +410,38 @@ func TestRecordLocalLimits(t *testing.T) {
 	want := []domain.PlanLimit{domain.PlanLimit(reading[0])}
 	if !slices.Equal(lim.saved["claude"], want) || len(lim.saved) != 1 {
 		t.Fatalf("saved %+v, want claude's reading only", lim.saved)
+	}
+}
+
+// OnLimitsChanged runs after a reading with new numbers is stored, once per change: not for
+// a skipped or re-observed reading, nor for limits that came with task usage (whose caller
+// announces the usage itself).
+func TestRecordLimitsAnnouncesNewNumbers(t *testing.T) {
+	ctx := context.Background()
+	now := at
+	tr := NewTracker(&memRepo{}, &memLimits{}, func() time.Time { return now })
+	var told []string
+	tr.OnLimitsChanged(func(_ context.Context, provider string) { told = append(told, provider) })
+	reading := func(used float64) []agent.Limit {
+		return []agent.Limit{{Window: "five_hour", UsedPercent: used, WindowMinutes: 300, ResetsAt: at.Add(time.Hour), ObservedAt: now}}
+	}
+	for _, step := range []struct {
+		after time.Duration
+		used  float64
+		told  int
+	}{{0, 9, 1}, {10 * time.Second, 9, 1}, {2 * time.Minute, 9, 1}, {3 * time.Minute, 12, 2}} {
+		now = at.Add(step.after)
+		if err := tr.RecordLimits(ctx, "claude", reading(step.used)); err != nil {
+			t.Fatal(err)
+		}
+		if len(told) != step.told {
+			t.Fatalf("after %v: told %v, want %d", step.after, told, step.told)
+		}
+	}
+	if err := tr.Record(ctx, "t1", "claude", "s1", &agent.Usage{OutputTokens: 1, Limits: reading(30)}); err != nil {
+		t.Fatal(err)
+	}
+	if len(told) != 2 {
+		t.Fatalf("task usage announced its limits: %v", told)
 	}
 }

@@ -347,7 +347,15 @@ status line, which posts only `{"five_hour": {"used_percentage", "resets_at"}, "
 (numbers, Unix seconds) from Claude Code's status line input and then prints the owner's own status
 line (`agents.claude_statusline_command`). hostd keeps the windows as Claude's plan limits (shown by
 `GET /usage/agents`), writing again only when the numbers change or a minute has passed. It is not
-task activity: no last-activity touch, no event, and the quiet-task alert is not reset.
+task activity: no last-activity touch, no task event, and the quiet-task alert is not reset.
+Outside hostd's tasks (a terminal or IDE session whose own status line is `hostd statusline
+--limits-file <data_dir>/claude-statusline-limits.json`) nothing is posted: the same numbers go to
+that file (mode 0600, with the time the line saw them), which hostd reads every minute with
+`~/.claude.json`.
+
+Plan limits from any source publish `usage.updated` (no task, `source` the provider) only when a
+window's percentage or reset time changed, so the phone redraws its agent cards; a newer
+observation of the same numbers is stored without an event.
 
 ## WebSocket
 `GET /api/v1/events/stream` (upgrade). JSON text frames:

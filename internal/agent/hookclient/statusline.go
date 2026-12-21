@@ -77,17 +77,22 @@ type StatusLineTimes struct {
 var DefaultStatusLineTimes = StatusLineTimes{Post: 500 * time.Millisecond, Run: 2 * time.Second}
 
 // StatusLine is `hostd statusline`: it sends the input's plan limits to the daemon as a
-// Claude StatusLine event (c nil: not in a hostd task, nothing sent) and, at the same time,
-// runs the owner's own status line command (run, through /bin/sh) on the same input, copying
-// its output to out. The command's output is printed only when it finishes in time; errors
-// of either part are silent, so the status line never shows a hostd error.
-func StatusLine(in []byte, c *Client, run string, out io.Writer, times StatusLineTimes) {
+// Claude StatusLine event and, at the same time, runs the owner's own status line command
+// (run, through /bin/sh) on the same input, copying its output to out. Outside a hostd task
+// (c nil) the limits go to limitsFile instead (WriteLimitsFile; "" writes nothing), which the
+// daemon reads every minute. The command's output is printed only when it finishes in time;
+// errors of every part are silent, so the status line never shows a hostd error.
+func StatusLine(in []byte, c *Client, limitsFile, run string, out io.Writer, times StatusLineTimes) {
 	var wg sync.WaitGroup
-	if payload := LimitsPayload(in); c != nil && payload != nil {
+	if payload := LimitsPayload(in); payload != nil && (c != nil || limitsFile != "") {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _ = c.Send("claude", "StatusLine", payload, times.Post)
+			if c != nil {
+				_, _ = c.Send("claude", "StatusLine", payload, times.Post)
+			} else {
+				_ = WriteLimitsFile(limitsFile, payload, time.Now())
+			}
 		}()
 	}
 	if run != "" {

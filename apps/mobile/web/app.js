@@ -1068,11 +1068,13 @@ const modelText = (model, provider) => { const rest = model.startsWith(`${provid
 
 function limitRowHtml(l, now, name) {
   const win = esc(windowText(l.window_minutes, l.window)); const reset = new Date(l.resets_at);
-  // Stale also when the reset passed after the cards were loaded (the phone was asleep).
+  // Stale also when the reset passed after the cards were loaded (the phone was asleep). The
+  // old percentage no longer holds and none is guessed: the next session of the agent, in a
+  // hostd task or not, brings the new window's reading.
   if (l.stale || reset <= now) {
-    return `<div class="limit-row"><div class="lbl muted"><span>${win}</span><span>no reading since reset</span></div>
-      <div class="bar stale" role="img" aria-label="${esc(name)} ${win} window: reset at ${whenText(reset, now)}, no reading since"></div>
-      <div class="meta">Reset at ${whenText(reset, now)}${reset.toDateString() === now.toDateString() ? ' today' : ''} · next reading with the next ${esc(name)} task</div></div>`;
+    return `<div class="limit-row"><div class="lbl muted"><span>${win}</span><span>reset, no reading yet</span></div>
+      <div class="bar stale" role="img" aria-label="${esc(name)} ${win} window: reset at ${whenText(reset, now)}, no reading yet"></div>
+      <div class="meta">Reset at ${whenText(reset, now)}${reset.toDateString() === now.toDateString() ? ' today' : ''} · updates with the next ${esc(name)} session</div></div>`;
   }
   const left = Math.max(0, Math.min(100, Math.round(100 - l.used_percent)));
   return `<div class="limit-row"><div class="lbl"><span>${win}</span><b>${left}% left</b></div>

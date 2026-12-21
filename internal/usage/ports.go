@@ -37,8 +37,9 @@ type PendingModel struct {
 // LimitStore keeps the newest plan-limit reading of each window, per provider. Readings are
 // account-wide, not per task, and survive a restart.
 type LimitStore interface {
-	// Save keeps each window of limits whose ObservedAt is newer than the stored one.
-	Save(ctx context.Context, provider string, limits []domain.PlanLimit) error
+	// Save keeps each window of limits whose ObservedAt is newer than the stored one. moved
+	// reports whether a window was added or its percentage or reset time changed.
+	Save(ctx context.Context, provider string, limits []domain.PlanLimit) (moved bool, err error)
 	// Latest returns the stored windows of every provider, shortest window first.
 	Latest(ctx context.Context) (map[string][]domain.PlanLimit, error)
 }

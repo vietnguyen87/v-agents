@@ -22,6 +22,7 @@ import (
 	"github.com/vietnguyen87/v-agents/internal/agent"
 	"github.com/vietnguyen87/v-agents/internal/agent/claude"
 	"github.com/vietnguyen87/v-agents/internal/agent/codex"
+	"github.com/vietnguyen87/v-agents/internal/agent/hookclient"
 	"github.com/vietnguyen87/v-agents/internal/agent/mock"
 	"github.com/vietnguyen87/v-agents/internal/api"
 	"github.com/vietnguyen87/v-agents/internal/approval"
@@ -99,6 +100,10 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	a.Bus.AddProjector(a.Inbox.Project)
 	a.Approvals = approval.NewManager(sqlite.NewApprovalRepo(db), a.Clock, config.Seconds(cfg.Approvals.TimeoutSeconds), log)
 	a.Usage = usage.NewTracker(sqlite.NewUsageRepo(db), sqlite.NewLimitRepo(db), a.Clock)
+	// New plan-limit numbers redraw the phone's agent cards; the event says nothing else.
+	a.Usage.OnLimitsChanged(func(ctx context.Context, provider string) {
+		_, _ = a.Bus.Publish(ctx, event.Draft{Type: event.UsageUpdated, Source: provider, Message: provider + " plan limits updated"})
+	})
 	a.Tmux = &session.Tmux{Path: cfg.Tmux.Path, Socket: cfg.Tmux.SocketName, Width: cfg.Tmux.Width, Height: cfg.Tmux.Height, HistoryLimit: cfg.Tmux.HistoryLimit}
 
 	guard := security.NewPathGuard(cfg.Workspace.AllowedRepositoryPaths)
@@ -108,7 +113,8 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	a.Workspace = workspace.NewManager(sqlite.NewRepositoryRepo(db), guard, gitexec.New(), cfg.Workspace.WorktreeRoot)
 
 	a.Providers = agent.NewRegistry()
-	a.Providers.Register(&claude.Provider{Path: cfg.Agents.ClaudePath, PermissionMode: cfg.Agents.ClaudePermissionMode})
+	a.Providers.Register(&claude.Provider{Path: cfg.Agents.ClaudePath, PermissionMode: cfg.Agents.ClaudePermissionMode,
+		StatusLineFile: filepath.Join(cfg.Storage.DataDir, hookclient.LimitsFileName)})
 	a.Providers.Register(&codex.Provider{Path: cfg.Agents.CodexPath, ApprovalPolicy: cfg.Agents.CodexApprovalPolicy})
 	if cfg.Agents.EnableMockProvider {
 		a.Providers.Register(&mock.Provider{HostdPath: opt.HostdPath})

@@ -514,7 +514,10 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
   any task runs (read only, no network, no sign-in token): Claude Code's last fetched usage in
   `~/.claude.json` (`cachedUsageUtilization`, only when it belongs to the signed-in account;
   observed at its `fetchedAtMs`, which Claude Code refreshes when it reads the usage, not on
-  every request) and the newest Codex rollout under `$CODEX_HOME/sessions`. Both are internal
+  every request), the status line file of Claude sessions hostd did not start
+  (`<data_dir>/claude-statusline-limits.json`, written by `hostd statusline --limits-file` after
+  each reply when it is the owner's global status line) and the newest Codex rollout under
+  `$CODEX_HOME/sessions`. Each window keeps the newest reading across sources. These are internal
   formats (Claude Code 2.1.334, codex-cli 0.177.3): an unknown shape gives no reading, not an
   error. The in-process sandbox reads them too, into its own temporary database.
 - Task diffs: tasks without a worktree work in the repository itself, so their diff includes

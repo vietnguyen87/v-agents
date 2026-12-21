@@ -55,7 +55,8 @@ agents:
                                    # screen stopped changing (rate limit, expired login…). 0 = off. Never changes state
   claude_statusline_command: ""    # your own Claude Code status line command (from ~/.claude/settings.json), e.g.
                                    # "node ~/.claude/statusline.cjs": hostd's Claude tasks report plan limits through
-                                   # the status line, then print yours. Empty: no status line in hostd's Claude tasks
+                                   # the status line, then print yours. Empty: no status line in hostd's Claude tasks.
+                                   # For the limits of every Claude session, see docs/install.md (Claude plan limits)
 
 tmux:
   path: tmux

@@ -353,13 +353,14 @@ func restore(args []string) int {
 func statusline(args []string) int {
 	fs := flag.NewFlagSet("statusline", flag.ExitOnError)
 	run := fs.String("run", "", "the owner's own status line command")
+	limitsFile := fs.String("limits-file", "", "outside hostd's tasks, write the plan limits to this file (<data_dir>/"+hookclient.LimitsFileName+")")
 	fs.Parse(args)
 	in, _ := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
 	c, err := hookclient.FromEnv()
 	if err != nil {
-		c = nil // not in a hostd task: only the owner's line
+		c = nil // not in a hostd task: the limits go to --limits-file, if given
 	}
-	hookclient.StatusLine(in, c, *run, os.Stdout, hookclient.DefaultStatusLineTimes)
+	hookclient.StatusLine(in, c, *limitsFile, *run, os.Stdout, hookclient.DefaultStatusLineTimes)
 	return 0
 }
 

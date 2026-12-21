@@ -25,7 +25,7 @@ test('agent card: limits, stale window, tiles, details and the period switch', a
   await expect(rows.nth(0).locator('[role="meter"]')).toHaveAttribute('aria-valuenow', '88');
   // A reading past its reset shows the reset, never a percentage.
   await expect(rows.nth(1)).toContainText('Week');
-  await expect(rows.nth(1)).toContainText('no reading since reset');
+  await expect(rows.nth(1)).toContainText('reset, no reading yet');
   await expect(rows.nth(1)).not.toContainText('% left');
   await expect(card).toContainText(/As of \d\d:\d\d/);
 
@@ -97,7 +97,7 @@ test('agent cards: empty period, no limits, low windows', async ({ app }) => {
   await expect(codex.locator('.limit-row').nth(1)).toContainText('27% left');
   await expect(codex.locator('.limit-row').nth(1).locator('.bar > i')).toHaveClass(/warn/);
   await expect(codex.locator('.limit-row').nth(2)).toContainText('extra');
-  await expect(codex.locator('.limit-row').nth(2)).toContainText('no reading since reset');
+  await expect(codex.locator('.limit-row').nth(2)).toContainText('reset, no reading yet');
   await expect(codex.locator('.limit-row').nth(2)).not.toContainText('% left');
   await expect(codex.locator('.tile .num')).toHaveText(['1.3M', '900', '91%']);
   await codex.locator('button.details-toggle').click();
