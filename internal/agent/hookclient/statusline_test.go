@@ -75,7 +75,7 @@ var quick = StatusLineTimes{Post: 300 * time.Millisecond, Run: time.Second}
 func TestStatusLinePostsLimitsAndRunsTheOwnersCommand(t *testing.T) {
 	d := &fakeDaemon{}
 	var out bytes.Buffer
-	StatusLine([]byte(statusInput), d.serve(t), `printf 'line:'; head -c 13`, &out, quick)
+	StatusLine([]byte(statusInput), d.serve(t), "", `printf 'line:'; head -c 13`, &out, quick)
 	if out.String() != `line:{"session_id"` {
 		t.Fatalf("status line %q", out.String())
 	}
@@ -99,16 +99,16 @@ func TestStatusLinePostsLimitsAndRunsTheOwnersCommand(t *testing.T) {
 func TestStatusLineWithoutCommandReadingOrDaemon(t *testing.T) {
 	d := &fakeDaemon{}
 	var out bytes.Buffer
-	StatusLine([]byte(statusInput), d.serve(t), "", &out, quick)
+	StatusLine([]byte(statusInput), d.serve(t), "", "", &out, quick)
 	if out.Len() != 0 {
 		t.Fatalf("printed %q without a command", out.String())
 	}
-	StatusLine([]byte(`{"rate_limits":null}`), d.serve(t), "printf ok", &out, quick)
+	StatusLine([]byte(`{"rate_limits":null}`), d.serve(t), "", "printf ok", &out, quick)
 	if paths, _ := d.posts(); len(paths) != 1 || out.String() != "ok" {
 		t.Fatalf("posts %v out %q: a null reading must not be posted", paths, out.String())
 	}
 	out.Reset()
-	StatusLine([]byte(statusInput), nil, "printf ok", &out, quick)
+	StatusLine([]byte(statusInput), nil, "", "printf ok", &out, quick)
 	if out.String() != "ok" {
 		t.Fatalf("out %q without a daemon client", out.String())
 	}
@@ -120,19 +120,19 @@ func TestStatusLineTimeouts(t *testing.T) {
 	slow := &fakeDaemon{delay: 2 * time.Second}
 	var out bytes.Buffer
 	start := time.Now()
-	StatusLine([]byte(statusInput), slow.serve(t), "printf ok", &out, quick)
+	StatusLine([]byte(statusInput), slow.serve(t), "", "printf ok", &out, quick)
 	if took := time.Since(start); took > time.Second || out.String() != "ok" {
 		t.Fatalf("slow daemon: took %v, out %q", took, out.String())
 	}
 	out.Reset()
 	down := &Client{URL: "http://127.0.0.1:1", Token: "tok", TaskID: "t1"}
-	StatusLine([]byte(statusInput), down, "printf ok", &out, quick)
+	StatusLine([]byte(statusInput), down, "", "printf ok", &out, quick)
 	if out.String() != "ok" {
 		t.Fatalf("daemon down: out %q", out.String())
 	}
 	out.Reset()
 	start = time.Now()
-	StatusLine([]byte(statusInput), nil, "printf early; sleep 5", &out, StatusLineTimes{Post: quick.Post, Run: 300 * time.Millisecond})
+	StatusLine([]byte(statusInput), nil, "", "printf early; sleep 5", &out, StatusLineTimes{Post: quick.Post, Run: 300 * time.Millisecond})
 	if took := time.Since(start); took > 2*time.Second || out.Len() != 0 {
 		t.Fatalf("hanging command: took %v, out %q", took, out.String())
 	}

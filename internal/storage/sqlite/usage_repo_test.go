@@ -142,9 +142,8 @@ func TestUsageRepoWithoutModel(t *testing.T) {
 	}
 }
 
-// TaskTitles includes archived tasks; ActiveTasks counts running and waiting tasks per
-// provider.
-func TestUsageRepoTaskTitlesAndActiveTasks(t *testing.T) {
+// ActiveTasks counts running and waiting tasks per provider.
+func TestUsageRepoActiveTasks(t *testing.T) {
 	db, _ := openTx(t)
 	ctx := context.Background()
 	tasks := NewTaskRepo(db)
@@ -154,10 +153,6 @@ func TestUsageRepoTaskTitlesAndActiveTasks(t *testing.T) {
 	insertTask(t, tasks, "q1", domain.StatusQueued, 0)
 	insertTask(t, tasks, "d1", domain.StatusCompleted, 0, func(tk *domain.Task) { tk.Archived = true })
 	repo := NewUsageRepo(db)
-	titles, err := repo.TaskTitles(ctx, []string{"r1", "d1", "missing"})
-	if err != nil || len(titles) != 2 || titles["r1"] != "T r1" || titles["d1"] != "T d1" {
-		t.Fatalf("titles = %v, %v", titles, err)
-	}
 	active, err := repo.ActiveTasks(ctx)
 	if err != nil || len(active) != 2 || active["claude"] != 2 || active["codex"] != 1 {
 		t.Fatalf("active = %v, %v; want claude 2, codex 1", active, err)

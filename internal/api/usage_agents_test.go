@@ -66,9 +66,6 @@ func TestUsageAgentsEndpoint(t *testing.T) {
 			Totals   struct {
 				OutputTokens int64 `json:"output_tokens"`
 			} `json:"totals"`
-			ByModel []struct {
-				Model string `json:"model"`
-			} `json:"by_model"`
 			Limits []any `json:"limits"`
 		} `json:"agents"`
 	}
@@ -79,7 +76,7 @@ func TestUsageAgentsEndpoint(t *testing.T) {
 		t.Fatalf("resp = %s", w.Body)
 	}
 	c, x := resp.Agents[0], resp.Agents[1]
-	if c.Provider != "claude" || c.Version != "2.1.334" || c.Totals.OutputTokens != 42 || len(c.ByModel) != 1 || c.ByModel[0].Model != "claude-opus-5-5" {
+	if c.Provider != "claude" || c.Version != "2.1.334" || c.Totals.OutputTokens != 42 {
 		t.Errorf("claude card = %+v", c)
 	}
 	if x.Provider != "codex" || x.Totals.OutputTokens != 0 || x.Limits == nil {

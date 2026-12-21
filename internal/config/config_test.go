@@ -229,3 +229,32 @@ func TestClaudeStatuslineCommand(t *testing.T) {
 		}
 	}
 }
+
+// agents.plan_limit_refresh_minutes is 5 by default; 0 turns it off, and anything else must
+// be 2 to 1440 (Claude Code keeps its usage for a few minutes, so a shorter period asks for
+// nothing new).
+func TestPlanLimitRefreshMinutes(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil || cfg.Agents.PlanLimitRefreshMinutes != 5 || !cfg.Agents.UsageFromAllSessions {
+		t.Fatalf("default %d %v %v, want 5 and usage from all sessions", cfg.Agents.PlanLimitRefreshMinutes, cfg.Agents.UsageFromAllSessions, err)
+	}
+	dir := t.TempDir()
+	for _, c := range []struct {
+		yaml string
+		want int
+		ok   bool
+	}{
+		{`agents: {plan_limit_refresh_minutes: 0}`, 0, true},
+		{`agents: {plan_limit_refresh_minutes: 15}`, 15, true},
+		{`agents: {plan_limit_refresh_minutes: 1}`, 0, false},
+		{`agents: {plan_limit_refresh_minutes: -1}`, 0, false},
+		{`agents: {plan_limit_refresh_minutes: 1441}`, 0, false},
+	} {
+		p := filepath.Join(dir, "c.yaml")
+		os.WriteFile(p, []byte(c.yaml), 0o600)
+		cfg, err := Load(p)
+		if (err == nil) != c.ok || (c.ok && cfg.Agents.PlanLimitRefreshMinutes != c.want) {
+			t.Fatalf("%s: %d %v", c.yaml, cfg.Agents.PlanLimitRefreshMinutes, err)
+		}
+	}
+}

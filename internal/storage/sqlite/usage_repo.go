@@ -83,18 +83,6 @@ func (r *UsageRepo) WithoutModel(ctx context.Context) ([]usage.PendingModel, err
 	return out, nil
 }
 
-func (r *UsageRepo) TaskTitles(ctx context.Context, ids []string) (map[string]string, error) {
-	var rows []struct{ ID, Title string }
-	if err := conn(ctx, r.db).Model(&taskRow{}).Select("id, title").Where("id IN ?", ids).Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	out := make(map[string]string, len(rows))
-	for _, t := range rows {
-		out[t.ID] = t.Title
-	}
-	return out, nil
-}
-
 func (r *UsageRepo) ActiveTasks(ctx context.Context) (map[string]int, error) {
 	var rows []struct {
 		Provider string

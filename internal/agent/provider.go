@@ -7,6 +7,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -175,6 +176,14 @@ type TranscriptCommandReader interface {
 // that finds no reading, or a format it does not know, returns nil without an error.
 type LimitReader interface {
 	LocalLimits() ([]Limit, error)
+}
+
+// LimitFetcher is implemented by providers whose agent CLI can be asked for the account's
+// current plan limits, so the limits hold even when no session ran since a reset. The CLI
+// keeps its own sign-in: hostd never reads or refreshes the agent's tokens. No reading, or
+// an answer in a shape it does not know, is nil without an error.
+type LimitFetcher interface {
+	FetchLimits(ctx context.Context) ([]Limit, error)
 }
 
 // Registry holds the configured providers.

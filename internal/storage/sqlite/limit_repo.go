@@ -31,9 +31,12 @@ type planLimitJSON struct {
 }
 
 // Save merges limits into the stored windows: a window is replaced only by a newer reading
-// (newerReading). Nothing is written when no window changed.
-func (r *LimitRepo) Save(ctx context.Context, provider string, limits []domain.PlanLimit) error {
-	return conn(ctx, r.db).Transaction(func(tx *gorm.DB) error {
+// (newerReading). Nothing is written when no window changed. moved reports whether a window
+// was added or its percentage or reset time changed; a newer observation of the same numbers
+// is written but does not move.
+func (r *LimitRepo) Save(ctx context.Context, provider string, limits []domain.PlanLimit) (moved bool, err error) {
+	err = conn(ctx, r.db).Transaction(func(tx *gorm.DB) error {
+		moved = false // a retried transaction starts over
 		var row settingRow
 		err := tx.Where("key = ?", limitKeyPrefix+provider).Take(&row).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -46,7 +49,11 @@ func (r *LimitRepo) Save(ctx context.Context, provider string, limits []domain.P
 			switch {
 			case i < 0:
 				stored = append(stored, l)
+				moved = true
 			case newerReading(l, stored[i]):
+				if l.UsedPercent != stored[i].UsedPercent || !l.ResetsAt.Equal(stored[i].ResetsAt) {
+					moved = true
+				}
 				stored[i] = l
 			default:
 				continue
@@ -67,6 +74,10 @@ func (r *LimitRepo) Save(ctx context.Context, provider string, limits []domain.P
 		}
 		return tx.Save(&settingRow{Key: limitKeyPrefix + provider, Value: string(raw)}).Error
 	})
+	if err != nil {
+		return false, err
+	}
+	return moved, nil
 }
 
 // Latest returns every provider's stored windows; a value that does not parse is skipped.

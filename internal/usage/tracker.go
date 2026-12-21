@@ -21,6 +21,9 @@ type Tracker struct {
 
 	mu        sync.Mutex
 	lastLimit map[string]limitWrite // provider -> last reading RecordLimits wrote
+
+	onLimits func(ctx context.Context, provider string) // nil: nobody is told
+	sessions map[string]map[string]sessionFile          // provider -> session file -> its days (ScanSessions)
 }
 
 // limitWrite is a reading RecordLimits wrote: its numbers and when.
@@ -33,8 +36,13 @@ type limitWrite struct {
 const limitRewrite = time.Minute
 
 func NewTracker(repo Repository, limits LimitStore, now domain.Clock) *Tracker {
-	return &Tracker{repo: repo, limits: limits, now: now, lastLimit: map[string]limitWrite{}}
+	return &Tracker{repo: repo, limits: limits, now: now, lastLimit: map[string]limitWrite{}, sessions: map[string]map[string]sessionFile{}}
 }
+
+// OnLimitsChanged sets f to run after RecordLimits stored a provider's limits with a new
+// percentage or reset time (not after a newer observation of the same numbers), so a reading
+// that keeps arriving every minute does not announce itself every minute. Set it before use.
+func (t *Tracker) OnLimitsChanged(f func(ctx context.Context, provider string)) { t.onLimits = f }
 
 // Record stores the latest cumulative usage for one task session, replacing older numbers,
 // and keeps the plan limits reported with it.
@@ -46,7 +54,8 @@ func (t *Tracker) Record(ctx context.Context, taskID, provider, sessionID string
 	if err := t.repo.ReplaceSession(ctx, taskID, sessionID, sessionRows(taskID, provider, sessionID, u, now, now)); err != nil {
 		return err
 	}
-	return t.saveLimits(ctx, provider, u.Limits)
+	_, err := t.saveLimits(ctx, provider, u.Limits) // the caller announces the usage itself
+	return err
 }
 
 // RecordLimits keeps plan limits an agent reported on their own, without usage (Claude's
@@ -69,11 +78,15 @@ func (t *Tracker) RecordLimits(ctx context.Context, provider string, limits []ag
 	}
 	t.lastLimit[provider] = limitWrite{key: key, at: now}
 	t.mu.Unlock()
-	if err := t.saveLimits(ctx, provider, limits); err != nil {
+	moved, err := t.saveLimits(ctx, provider, limits)
+	if err != nil {
 		t.mu.Lock()
 		delete(t.lastLimit, provider) // not written: try again on the next reading
 		t.mu.Unlock()
 		return err
+	}
+	if moved && t.onLimits != nil {
+		t.onLimits(ctx, provider)
 	}
 	return nil
 }
@@ -82,13 +95,37 @@ func (t *Tracker) RecordLimits(ctx context.Context, provider string, limits []ag
 // disk outside hostd's tasks, through RecordLimits. One provider's error does not stop the
 // others; the errors are returned joined.
 func (t *Tracker) RecordLocalLimits(ctx context.Context, providers []agent.Provider) error {
+	return t.recordEach(ctx, providers, func(p agent.Provider) ([]agent.Limit, bool, error) {
+		r, ok := p.(agent.LimitReader)
+		if !ok {
+			return nil, false, nil
+		}
+		ls, err := r.LocalLimits()
+		return ls, true, err
+	})
+}
+
+// RecordFetchedLimits asks each provider that is an agent.LimitFetcher for the account's
+// current plan limits and keeps them through RecordLimits, like RecordLocalLimits.
+func (t *Tracker) RecordFetchedLimits(ctx context.Context, providers []agent.Provider) error {
+	return t.recordEach(ctx, providers, func(p agent.Provider) ([]agent.Limit, bool, error) {
+		f, ok := p.(agent.LimitFetcher)
+		if !ok {
+			return nil, false, nil
+		}
+		ls, err := f.FetchLimits(ctx)
+		return ls, true, err
+	})
+}
+
+// recordEach keeps the limits read reports for each provider it applies to (ok).
+func (t *Tracker) recordEach(ctx context.Context, providers []agent.Provider, read func(agent.Provider) ([]agent.Limit, bool, error)) error {
 	var errs []error
 	for _, p := range providers {
-		r, ok := p.(agent.LimitReader)
+		ls, ok, err := read(p)
 		if !ok {
 			continue
 		}
-		ls, err := r.LocalLimits()
 		if err == nil {
 			err = t.RecordLimits(ctx, p.ID(), ls)
 		}
@@ -99,9 +136,9 @@ func (t *Tracker) RecordLocalLimits(ctx context.Context, providers []agent.Provi
 	return errors.Join(errs...)
 }
 
-func (t *Tracker) saveLimits(ctx context.Context, provider string, ls []agent.Limit) error {
+func (t *Tracker) saveLimits(ctx context.Context, provider string, ls []agent.Limit) (bool, error) {
 	if len(ls) == 0 || t.limits == nil {
-		return nil
+		return false, nil
 	}
 	limits := make([]domain.PlanLimit, len(ls))
 	for i, l := range ls {

@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -30,6 +31,14 @@ var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
 type Provider struct {
 	Path           string
 	PermissionMode string // passed through; "default" or "" keeps Claude's defaults
+	// StatusLineFile is where `hostd statusline --limits-file` writes the plan limits of Claude
+	// sessions hostd did not start; LocalLimits reads it. "": not read.
+	StatusLineFile string
+	// UsageProbeDir is the empty working directory FetchLimits runs `claude -p /usage` in.
+	// "": FetchLimits does nothing.
+	UsageProbeDir string
+
+	usageSpent atomic.Bool // set when /usage ran a model turn: no further fetch
 }
 
 func (p *Provider) ID() string { return "claude" }

@@ -164,6 +164,31 @@ task's worktree only when that deletes nothing; a task whose worktree has uncomm
 found only there, or a pending approval is left as it is, with no Inbox entry. Resume brings an
 archived task and its worktree back.
 
+## Claude plan limits in every session (optional)
+hostd's own Claude tasks report the 5-hour and weekly limits through their status line. To get
+them from every Claude Code session on this Mac (terminal, IDE), make `hostd statusline` your
+global status line and keep your own line behind it:
+
+1. In `~/.personal-ai-workspace/config.yaml`, name your current status line command (from
+   `~/.claude/settings.json`) so hostd's tasks keep showing it:
+   ```yaml
+   agents:
+     claude_statusline_command: node ~/.claude/statusline.cjs
+   ```
+2. In `~/.claude/settings.json`, replace the `statusLine` command (use your hostd path and
+   data directory):
+   ```json
+   "statusLine": {
+     "type": "command",
+     "command": "~/.personal-ai-workspace/bin/hostd statusline --limits-file ~/.personal-ai-workspace/claude-statusline-limits.json --run 'node ~/.claude/statusline.cjs'",
+     "padding": 0
+   }
+   ```
+Your line prints as before. After each Claude reply the line writes only the two windows'
+numbers to that file; hostd reads it every minute, so the phone's Claude card is at most about a
+minute behind. Use on claude.ai counts in the windows but shows only with the next Claude Code
+reply.
+
 ## Codex CLI (optional)
 - Log in to `codex` as usual. hostd registers its hooks for each Codex launch, so no Codex
   config edits are needed; your own `notify` setting keeps working.

@@ -24,23 +24,23 @@ func TestLimitRepoNewestReadingPerWindow(t *testing.T) {
 	t0 := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
 	week := domain.PlanLimit{Window: "secondary", UsedPercent: 2, WindowMinutes: 10080, ResetsAt: t0.Add(72 * time.Hour), ObservedAt: t0}
 	five := domain.PlanLimit{Window: "primary", UsedPercent: 12, WindowMinutes: 300, ResetsAt: t0.Add(2 * time.Hour), ObservedAt: t0}
-	if err := repo.Save(ctx, "codex", []domain.PlanLimit{week, five}); err != nil {
+	if _, err := repo.Save(ctx, "codex", []domain.PlanLimit{week, five}); err != nil {
 		t.Fatal(err)
 	}
 	newer := five
 	newer.UsedPercent, newer.ObservedAt = 20, t0.Add(time.Minute)
-	if err := repo.Save(ctx, "codex", []domain.PlanLimit{newer}); err != nil {
+	if _, err := repo.Save(ctx, "codex", []domain.PlanLimit{newer}); err != nil {
 		t.Fatal(err)
 	}
 	older := five
 	older.UsedPercent, older.ObservedAt = 99, t0.Add(-time.Minute)
 	same := week
 	same.UsedPercent = 77
-	if err := repo.Save(ctx, "codex", []domain.PlanLimit{older, same}); err != nil {
+	if _, err := repo.Save(ctx, "codex", []domain.PlanLimit{older, same}); err != nil {
 		t.Fatal(err)
 	}
 	claude := domain.PlanLimit{Window: "five_hour", UsedPercent: 40, WindowMinutes: 300, ResetsAt: t0.Add(time.Hour), ObservedAt: t0}
-	if err := repo.Save(ctx, "claude", []domain.PlanLimit{claude}); err != nil {
+	if _, err := repo.Save(ctx, "claude", []domain.PlanLimit{claude}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -71,7 +71,7 @@ func TestLimitRepoSkipsBrokenValue(t *testing.T) {
 		t.Fatalf("latest = %v, %v; want nothing", got, err)
 	}
 	l := domain.PlanLimit{Window: "primary", UsedPercent: 1, WindowMinutes: 300, ResetsAt: time.Unix(1797746312, 0).UTC(), ObservedAt: time.Unix(1797740000, 0).UTC()}
-	if err := repo.Save(ctx, "codex", []domain.PlanLimit{l}); err != nil {
+	if _, err := repo.Save(ctx, "codex", []domain.PlanLimit{l}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := repo.Latest(ctx); len(got["codex"]) != 1 || got["codex"][0] != l {
@@ -91,7 +91,7 @@ func TestLimitRepoKeepsTheHighestReadingOfAWindow(t *testing.T) {
 	reset := t0.Add(3 * time.Hour)
 	save := func(used float64, resets, seen time.Time) {
 		t.Helper()
-		if err := repo.Save(ctx, "claude", []domain.PlanLimit{{Window: "five_hour", UsedPercent: used, WindowMinutes: 300, ResetsAt: resets, ObservedAt: seen}}); err != nil {
+		if _, err := repo.Save(ctx, "claude", []domain.PlanLimit{{Window: "five_hour", UsedPercent: used, WindowMinutes: 300, ResetsAt: resets, ObservedAt: seen}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -119,5 +119,34 @@ func TestLimitRepoKeepsTheHighestReadingOfAWindow(t *testing.T) {
 	save(2, reset.Add(5*time.Hour), t0.Add(4*time.Hour)) // the next window
 	if l := latest(); l.UsedPercent != 2 || !l.ResetsAt.Equal(reset.Add(5*time.Hour)) {
 		t.Fatalf("latest %+v, want the next window at 2%%", l)
+	}
+}
+
+// Save reports a move when a window is new or its percentage or reset time changed, not when
+// only a newer observation of the same numbers was written, nor when nothing was kept.
+func TestLimitRepoSaveReportsMovedNumbers(t *testing.T) {
+	db, _ := openTx(t)
+	ctx := context.Background()
+	repo := NewLimitRepo(db)
+	t0 := time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)
+	reset := t0.Add(3 * time.Hour)
+	for _, step := range []struct {
+		name  string
+		used  float64
+		reset time.Time
+		seen  time.Time
+		moved bool
+	}{
+		{"first reading", 7, reset, t0, true},
+		{"same numbers, later", 7, reset, t0.Add(time.Minute), false},
+		{"higher percentage", 9, reset, t0.Add(2 * time.Minute), true},
+		{"lower percentage, same window", 3, reset, t0.Add(3 * time.Minute), false},
+		{"older observation", 50, reset, t0, false},
+		{"next window", 1, reset.Add(5 * time.Hour), t0.Add(4 * time.Hour), true},
+	} {
+		moved, err := repo.Save(ctx, "claude", []domain.PlanLimit{{Window: "five_hour", UsedPercent: step.used, WindowMinutes: 300, ResetsAt: step.reset, ObservedAt: step.seen}})
+		if err != nil || moved != step.moved {
+			t.Fatalf("%s: moved %v, %v; want %v", step.name, moved, err, step.moved)
+		}
 	}
 }
