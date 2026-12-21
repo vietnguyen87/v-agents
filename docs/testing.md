@@ -214,7 +214,7 @@ forced service worker registration failure shows the error card. Not run: a real
 `/sw.js`, an OS-level notification click, and every iOS-only path (Home Screen install,
 standalone mode, the Settings denied text).
 
-Device checklist on the iPhone (pending; the record is in the [roadmap](project-roadmap.md), item T):
+Device checklist on the iPhone (pending; the record is in the [done list](project-roadmap-done.md), item T):
 1. Enable on the host, build, `deploy/launchd-agent.sh install`; back up the database first.
    Migration `0005` applies on start.
 2. Home Screen app: Turn on, then Send test. If Apple rejects the subject (`BadJwtToken`), set
