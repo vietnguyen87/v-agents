@@ -50,6 +50,11 @@ function wsURL(p, path = '/api/v1/events/stream') {
 }
 
 class ApiError extends Error { constructor(msg, status, kind, data) { super(msg); this.status = status; this.kind = kind; this.data = data; } }
+// A proxy in front of hostd (tailscale serve, a reverse proxy) answers 502, 503 or 504 itself
+// when hostd is stopped or restarting. hostd's own errors always carry a JSON {error}, so a
+// gateway status without one means the network works and hostd does not.
+const GATEWAY_DOWN = new Set([502, 503, 504]);
+const hostDownMessage = (status) => `hostd is not responding (HTTP ${status} from the proxy in front of it). The network reaches the Mac, but hostd is stopped or restarting; launchd starts it again within about 10 s. If it stays down, read hostd's log on the Mac (by default ~/.personal-ai-workspace/hostd.log).`;
 
 async function api(path, opts = {}, profile = activeProfile()) {
   const ctl = new AbortController();
@@ -71,6 +76,7 @@ async function api(path, opts = {}, profile = activeProfile()) {
   let data = null;
   try { data = await res.json(); } catch { /* empty body */ }
   if (!res.ok) {
+    if (GATEWAY_DOWN.has(res.status) && !(data && data.error)) throw new ApiError(hostDownMessage(res.status), res.status, 'host_down');
     const kind = res.status === 401 ? 'auth' : res.status === 429 ? 'locked' : 'http';
     throw new ApiError((data && data.error) || `HTTP ${res.status}`, res.status, kind, data);
   }
@@ -955,7 +961,8 @@ async function refreshTerm(first) {
     if (d.live) { const st = await api(`/api/v1/sessions/${S.session}`).catch(() => null); alive = !!(st && st.alive); }
     paintTerm(d.output.replace(/\n+$/, ''), d.live, alive, first);
   } catch (e) {
-    setTermStatus(e.kind === 'network' || e.kind === 'timeout' ? 'Disconnected · retrying' : e.message, 'err');
+    setTermStatus(e.kind === 'host_down' ? 'hostd not responding · retrying'
+      : e.kind === 'network' || e.kind === 'timeout' ? 'Disconnected · retrying' : e.message, 'err');
   }
 }
 async function sendTerm(text, keys) {
@@ -1414,7 +1421,15 @@ function connectEvents() {
     else if (msg.type === 'event') onEvent(msg.event, ws, p);
     else if (msg.type === 'heartbeat') setConn('on', p.name);
   };
-  ws.onclose = () => { setConn('off', `${p.name} · reconnecting`); scheduleReconnect(); };
+  ws.onclose = () => { setConn('off', `${p.name} · reconnecting`); scheduleReconnect(); explainDrop(p, ws); };
+}
+// explainDrop asks /health why the event stream closed, so the top bar can say that hostd is
+// down while the network still reaches the Mac. Any other outcome keeps "reconnecting"; a
+// newer connection attempt (or another profile) owns the label by then.
+async function explainDrop(p, ws) {
+  try { await api('/health', { timeout: 4 }, p); } catch (e) {
+    if (e.kind === 'host_down' && S.ws === ws && activeProfile().id === p.id) setConn('off', `${p.name} · hostd not responding`);
+  }
 }
 // hostd's build (version + web app hash) per profile, from the first stream hello since
 // this page loaded. Another build means hostd was redeployed or rolled back (a hostd older

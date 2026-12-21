@@ -96,6 +96,7 @@ a trace and screenshot are kept only for a failed spec. About 6 s once `hostd` i
 | Spec | Checks |
 |---|---|
 | `connect` | a `#token=` link connects (green dot), no profile sheet, the token leaves the URL; without a token the profile sheet opens |
+| `host-down` | a 502 with no JSON body on the task list (a proxy answering for a stopped hostd) shows "hostd is not responding (HTTP 502 from the proxy in front of it)"; hostd's own 503 with an `{error}` keeps that text; when the event stream drops and `/health` answers 502 the top bar reads "hostd not responding". Checked against `main`'s `app.js` (2026-12-20): the first and last fail there |
 | `approve` | the Inbox item shows the whole command; Approve → COMPLETED; the item then reads Approved with a grey bar and leaves the Approvals filter; opening the task marks all its items read |
 | `question` | an agent question shows option buttons (single-select replaces, multi-select keeps both); Send stays off until both are answered; the agent receives the answers → COMPLETED |
 | `reply` | a waiting task's Inbox item shows the agent's last reply; a typed reply is sent and the agent's next reply appears |
