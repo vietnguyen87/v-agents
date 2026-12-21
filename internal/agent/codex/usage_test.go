@@ -124,3 +124,34 @@ func TestHeadlessUsageUncachedInput(t *testing.T) {
 		t.Fatalf("usage = %+v, %v; want input 40 (100-60, 30-40 floored), cache 100, output 7", u, err)
 	}
 }
+
+// The newest rollout by write time holds the account's latest limits, whichever day folder
+// it is in; a newest rollout without limits is no reading.
+func TestLocalLimitsReadTheNewestRollout(t *testing.T) {
+	day := sessionsDir(t) // $CODEX_HOME/sessions/2026/12/07
+	older := filepath.Join(filepath.Dir(day), "06", "rollout-2026-12-06T08-00-00-old.jsonl")
+	if err := os.MkdirAll(filepath.Dir(older), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := `{"primary":{"used_percent":80,"window_minutes":300,"resets_at":1797746312}}`
+	os.WriteFile(older, []byte(tokenCount("2026-12-06T08:00:01Z", 1, 0, 1, stale)+"\n"), 0o600)
+	newer := writeRollout(t, tokenCount("2026-12-07T09:40:05Z", 1, 0, 1, limitsJSON))
+	os.Chtimes(older, time.Now().Add(-time.Hour), time.Now().Add(-time.Hour))
+
+	got, err := (&Provider{}).LocalLimits()
+	if err != nil || len(got) != 2 || got[0].UsedPercent != 12 || got[1].UsedPercent != 2.5 {
+		t.Fatalf("limits %+v, %v; want the newer rollout's", got, err)
+	}
+
+	os.WriteFile(newer, []byte(tokenCount("2026-12-07T09:40:05Z", 1, 0, 1, "null")+"\n"), 0o600)
+	if got, err := (&Provider{}).LocalLimits(); err != nil || got != nil {
+		t.Fatalf("limits %+v, %v; want none from a newest rollout without limits", got, err)
+	}
+}
+
+func TestLocalLimitsWithoutSessions(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	if got, err := (&Provider{}).LocalLimits(); err != nil || got != nil {
+		t.Fatalf("limits %+v, %v; want none", got, err)
+	}
+}

@@ -265,6 +265,27 @@ func (a *App) Serve(ctx context.Context) error {
 			a.Log.Info("push webhook enabled: attention events are sent to notifications.webhook_url")
 		}
 	}
+	// Plan limits the agents keep on disk show before any task runs. A failure is logged
+	// once until it changes or clears.
+	run(func(ctx context.Context) {
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		last := ""
+		for {
+			err := a.Usage.RecordLocalLimits(ctx, a.Providers.All())
+			if msg := fmt.Sprint(err); err != nil && msg != last {
+				a.Log.Warn("reading the agents' plan limits failed", "err", err)
+				last = msg
+			} else if err == nil {
+				last = ""
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	})
 	run(func(ctx context.Context) {
 		t := time.NewTicker(6 * time.Hour)
 		defer t.Stop()

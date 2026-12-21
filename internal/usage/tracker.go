@@ -4,6 +4,7 @@ package usage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -75,6 +76,27 @@ func (t *Tracker) RecordLimits(ctx context.Context, provider string, limits []ag
 		return err
 	}
 	return nil
+}
+
+// RecordLocalLimits keeps the plan limits each provider that is an agent.LimitReader has on
+// disk outside hostd's tasks, through RecordLimits. One provider's error does not stop the
+// others; the errors are returned joined.
+func (t *Tracker) RecordLocalLimits(ctx context.Context, providers []agent.Provider) error {
+	var errs []error
+	for _, p := range providers {
+		r, ok := p.(agent.LimitReader)
+		if !ok {
+			continue
+		}
+		ls, err := r.LocalLimits()
+		if err == nil {
+			err = t.RecordLimits(ctx, p.ID(), ls)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", p.ID(), err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (t *Tracker) saveLimits(ctx context.Context, provider string, ls []agent.Limit) error {

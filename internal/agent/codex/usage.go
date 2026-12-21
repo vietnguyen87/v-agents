@@ -3,7 +3,9 @@ package codex
 import (
 	"bytes"
 	"encoding/json"
+	"io/fs"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/vietnguyen87/v-agents/internal/agent"
@@ -122,4 +124,34 @@ func (l *tokenCountLine) limits() []agent.Limit {
 			ResetsAt: time.Unix(w.w.ResetsAt, 0).UTC(), ObservedAt: at.UTC()})
 	}
 	return out
+}
+
+// LocalLimits reads the plan limits from the most recently written rollout under
+// $CODEX_HOME/sessions. Codex writes them on every turn, in hostd's tasks or not, so this is
+// the account's latest reading. No sessions directory, no rollout, or a newest rollout
+// without limits → nil.
+func (p *Provider) LocalLimits() ([]agent.Limit, error) {
+	root, err := sessionsRoot()
+	if err != nil {
+		return nil, nil
+	}
+	var newest string
+	var newestAt time.Time
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() || !strings.HasPrefix(d.Name(), "rollout-") || filepath.Ext(d.Name()) != ".jsonl" {
+			return nil // an unreadable directory is skipped, not fatal
+		}
+		if fi, err := d.Info(); err == nil && fi.ModTime().After(newestAt) {
+			newest, newestAt = path, fi.ModTime()
+		}
+		return nil
+	})
+	if newest == "" {
+		return nil, nil
+	}
+	u, err := rolloutUsage(newest)
+	if err != nil || u == nil {
+		return nil, err
+	}
+	return u.Limits, nil
 }
