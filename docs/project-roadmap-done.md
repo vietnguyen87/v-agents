@@ -297,6 +297,18 @@ of the agent's latest response); D, E and I are built and tested together.
   [phase-02](../plans/261205-1959-structured-handoff/phase-02-real-check.md)): share of
   waiting-for-input notifications with `State:`, per provider; Codex `Next`; long material
   pasted into replies; how often the diff or terminal was still opened just to see the state.
+  - **Follow-up result, closed 2026-12-21.** Waiting-for-input replies since 2026-12-06 in
+  hostd's database: Claude 39 of 40 carry the hand-off (34 with `State:`, 33 of them on the
+  first line; 5 use the Vietnamese labels `Trạng thái:` / `Độ tin cậy:`, which the "task's
+  language" rule allows; the one without is a progress note in the middle of a task). Codex 10
+  of 10 with `State:` on the first line. Codex `Next`: 4 of 10; the 6 without are all small
+  check tasks from 2026-12-06/07, and both Codex replies since (2026-12-20) have it. Long
+  material: 4 replies over 2,500 characters, 3 with `State:` in the first 200 characters, 1 cut
+  at 4,000. Diff or terminal opened just to see the state: not measurable (opening the
+  Terminal tab is not logged; diff views are logged only since 2026-12-19 and were reviews
+  before Mark done, see #J). By the phase-02 rule (high adherence): keep the instruction as it
+  is. No Inbox badge from `State:`: it would have to read both label languages, and no need
+  was seen; add one only if the user asks.
 - ~~**#R Choose the starting point of a task (added 2026-12-05).**~~ **Done 2026-12-05;
  checked on the iPhone with repo-b 2026-12-06** (main checkout on a feature branch: the default
  task started from fetched `origin/master` without its 3 commits; "Branch from" the feature branch
