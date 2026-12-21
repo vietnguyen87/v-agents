@@ -72,11 +72,6 @@ All ids stay stable when items move. Items 1, 3, 5, 7, B, D, E, H, I, K, C, N an
 
 ### Stage 4 — choose where a task starts and review it from the phone
 
-- **#Q hand-off follow-up (open).** #Q is done ([done list](project-roadmap-done.md#stage-4--choose-where-a-task-starts-and-review-it-from-the-phone)).
-  - Follow-up from 2026-12-06 for 1–2 weeks (query in
-  [phase-02](../plans/261205-1959-structured-handoff/phase-02-real-check.md)): share of
-  waiting-for-input notifications with `State:`, per provider; Codex `Next`; long material
-  pasted into replies; how often the diff or terminal was still opened just to see the state.
 - **#J Annotate the diff and send it to the agent (added 2026-12-03).** Extends item B: add a
  note to a changed line or file in the task's Changes section, then send all notes as one
  prompt (`path:line — note`) through `SendInput` to the task's session. Orca has this on
