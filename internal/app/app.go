@@ -22,9 +22,12 @@ import (
 	"github.com/vietnguyen87/v-agents/internal/agent"
 	"github.com/vietnguyen87/v-agents/internal/agent/claude"
 	"github.com/vietnguyen87/v-agents/internal/agent/codex"
+	"github.com/vietnguyen87/v-agents/internal/agent/hookclient"
 	"github.com/vietnguyen87/v-agents/internal/agent/mock"
 	"github.com/vietnguyen87/v-agents/internal/api"
 	"github.com/vietnguyen87/v-agents/internal/approval"
+	"github.com/vietnguyen87/v-agents/internal/check"
+	"github.com/vietnguyen87/v-agents/internal/checkexec"
 	"github.com/vietnguyen87/v-agents/internal/command"
 	"github.com/vietnguyen87/v-agents/internal/config"
 	"github.com/vietnguyen87/v-agents/internal/domain"
@@ -96,7 +99,11 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	a.Inbox = notification.NewInbox(sqlite.NewNotificationRepo(db), a.Clock, log)
 	a.Bus.AddProjector(a.Inbox.Project)
 	a.Approvals = approval.NewManager(sqlite.NewApprovalRepo(db), a.Clock, config.Seconds(cfg.Approvals.TimeoutSeconds), log)
-	a.Usage = usage.NewTracker(sqlite.NewUsageRepo(db), a.Clock)
+	a.Usage = usage.NewTracker(sqlite.NewUsageRepo(db), sqlite.NewLimitRepo(db), a.Clock)
+	// New plan-limit numbers redraw the phone's agent cards; the event says nothing else.
+	a.Usage.OnLimitsChanged(func(ctx context.Context, provider string) {
+		_, _ = a.Bus.Publish(ctx, event.Draft{Type: event.UsageUpdated, Source: provider, Message: provider + " plan limits updated"})
+	})
 	a.Tmux = &session.Tmux{Path: cfg.Tmux.Path, Socket: cfg.Tmux.SocketName, Width: cfg.Tmux.Width, Height: cfg.Tmux.Height, HistoryLimit: cfg.Tmux.HistoryLimit}
 
 	guard := security.NewPathGuard(cfg.Workspace.AllowedRepositoryPaths)
@@ -106,7 +113,9 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 	a.Workspace = workspace.NewManager(sqlite.NewRepositoryRepo(db), guard, gitexec.New(), cfg.Workspace.WorktreeRoot)
 
 	a.Providers = agent.NewRegistry()
-	a.Providers.Register(&claude.Provider{Path: cfg.Agents.ClaudePath, PermissionMode: cfg.Agents.ClaudePermissionMode})
+	a.Providers.Register(&claude.Provider{Path: cfg.Agents.ClaudePath, PermissionMode: cfg.Agents.ClaudePermissionMode,
+		StatusLineFile: filepath.Join(cfg.Storage.DataDir, hookclient.LimitsFileName),
+		UsageProbeDir:  filepath.Join(cfg.Storage.DataDir, "usage-probe")})
 	a.Providers.Register(&codex.Provider{Path: cfg.Agents.CodexPath, ApprovalPolicy: cfg.Agents.CodexApprovalPolicy})
 	if cfg.Agents.EnableMockProvider {
 		a.Providers.Register(&mock.Provider{HostdPath: opt.HostdPath})
@@ -117,16 +126,19 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 		config.Seconds(max(cfg.Resources.SampleIntervalSeconds, 2)), config.Seconds(cfg.Resources.AlertCooldownSeconds),
 		time.Duration(max(cfg.Resources.MetricRetentionHours, 1))*time.Hour)
 
+	repoIso, repoBase, repoChecks, repoGuards := repoSettings(cfg, a.Workspace, log)
 	a.Tasks = task.NewManager(task.Deps{
-		Tasks: sqlite.NewTaskRepo(db), Sessions: sqlite.NewAgentSessionRepo(db), Checks: sqlite.NewCheckRunRepo(db),
+		Tasks: sqlite.NewTaskRepo(db), Sessions: sqlite.NewAgentSessionRepo(db), Checks: sqlite.NewCheckRunRepo(db), CheckRunner: checkexec.New(),
 		Tx: a.Tx, Now: a.Clock, Runner: a.Tmux, Workspace: a.Workspace, Providers: a.Providers, Approvals: a.Approvals,
 		Events: a.Bus, Audit: a.Audit, Usage: a.Usage, Inbox: a.Inbox, Log: log,
 	}, task.Options{
 		MaxConcurrent: cfg.Agents.MaxConcurrentTasks, TasksDir: cfg.TasksDir(), SessionPrefix: cfg.Tmux.SessionPrefix,
 		HostdPath: opt.HostdPath, HookURL: a.HookURL(), DefaultProvider: cfg.Agents.DefaultProvider,
 		DefaultBaseRef: cfg.Workspace.DefaultBaseRef, DefaultIsolation: cfg.Workspace.DefaultIsolation,
-		RepoIsolation:    repoIsolation(cfg, a.Workspace, log),
-		AutoArchiveAfter: time.Duration(cfg.Workspace.AutoArchiveAfterDays) * 24 * time.Hour,
+		RepoIsolation: repoIso, RepoBaseRef: repoBase, RepoChecks: repoChecks, RepoGuardedPaths: repoGuards, RepoVerify: repoVerify(cfg),
+		AutoArchiveAfter:        time.Duration(cfg.Workspace.AutoArchiveAfterDays) * 24 * time.Hour,
+		StallAfter:              time.Duration(cfg.Agents.StallAlertMinutes) * time.Minute,
+		ClaudeStatuslineCommand: cfg.Agents.ClaudeStatuslineCommand,
 	})
 	a.Monitor.SetCounter(a.Tasks)
 	a.PushSubs = notification.NewSubscriptions(sqlite.NewPushSubscriptionRepo(db), a.Tx, a.Clock)
@@ -229,6 +241,14 @@ func (a *App) Serve(ctx context.Context) error {
 	if ok, why := a.Tmux.Available(); !ok {
 		a.Log.Warn("tmux unavailable; tasks cannot start", "reason", why)
 	}
+	// Rows stored before usage carried a model are split where the transcript allows. This runs
+	// before sessions are re-attached and before the hook listener opens, so no live reading can
+	// be written between its check and its write.
+	if n, err := a.Usage.BackfillModels(ctx, a.Providers.Get); err != nil {
+		a.Log.Warn("splitting old usage rows by model failed", "split", n, "err", err)
+	} else if n > 0 {
+		a.Log.Info("old usage rows split by model", "rows", n)
+	}
 	rep := a.Tasks.Recover(ctx)
 	a.Audit.Record(ctx, "hostd", "daemon.start", a.Cfg.Addr(), fmt.Sprintf("reattached=%d finished=%d unrecoverable=%d", len(rep.Reattached), len(rep.Finished), len(rep.Unrecoverable)))
 
@@ -251,6 +271,40 @@ func (a *App) Serve(ctx context.Context) error {
 		default:
 			a.Log.Info("push webhook enabled: attention events are sent to notifications.webhook_url")
 		}
+	}
+	// Plan limits: what the agents keep on disk every minute (before any task runs), and the
+	// account's current limits asked from the agents' CLIs every plan_limit_refresh_minutes, so a window
+	// that reset with no session since still shows. A failure is logged once until it changes
+	// or clears.
+	every := func(d time.Duration, what string, f func(context.Context, []agent.Provider) error) {
+		run(func(ctx context.Context) {
+			t := time.NewTicker(d)
+			defer t.Stop()
+			last := ""
+			for {
+				err := f(ctx, a.Providers.All())
+				if msg := fmt.Sprint(err); err != nil && msg != last {
+					a.Log.Warn(what+" failed", "err", err)
+					last = msg
+				} else if err == nil {
+					last = ""
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+				}
+			}
+		})
+	}
+	every(time.Minute, "reading the agents' plan limits", a.Usage.RecordLocalLimits)
+	if a.Cfg.Agents.UsageFromAllSessions {
+		every(time.Minute, "reading the agents' session files", func(ctx context.Context, ps []agent.Provider) error {
+			return a.Usage.ScanSessions(ctx, ps, time.Local)
+		})
+	}
+	if m := a.Cfg.Agents.PlanLimitRefreshMinutes; m > 0 {
+		every(time.Duration(m)*time.Minute, "asking the agents for their plan limits", a.Usage.RecordFetchedLimits)
 	}
 	run(func(ctx context.Context) {
 		t := time.NewTicker(6 * time.Hour)
@@ -278,6 +332,9 @@ func (a *App) Serve(ctx context.Context) error {
 	if err != nil {
 		return describeListenError(a.Cfg.Addr(), err)
 	}
+	// The bound port is the single-instance lock: only now may leftover verify commands be
+	// killed, or a second hostd would kill the running one's.
+	a.Tasks.RecoverVerifies(ctx)
 	go func() {
 		if a.Cfg.TLSEnabled() {
 			main.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
@@ -333,18 +390,40 @@ func (a *App) Close() {
 	}
 }
 
-// repoIsolation maps repository names to their configured isolation. Names that are not
-// registered yet are logged (likely a typo) but kept, so registering the repository later
-// picks the setting up without a restart.
-func repoIsolation(cfg config.Config, ws *workspace.Manager, log *slog.Logger) map[string]string {
-	out := map[string]string{}
+// repoVerify maps repository names to their verify command (POST /tasks/{id}/verify).
+func repoVerify(cfg config.Config) map[string]task.VerifySettings {
+	out := map[string]task.VerifySettings{}
 	for name, r := range cfg.Workspace.Repositories {
+		if r.Verify != nil {
+			out[name] = task.VerifySettings{Command: r.Verify.Command, Timeout: config.Seconds(r.Verify.TimeoutSeconds)}
+		}
+	}
+	return out
+}
+
+// repoSettings maps repository names to isolation, start point, checks and guarded paths. Names
+// that are not registered yet are logged (likely a typo) but kept, so registering the
+// repository later picks the settings up without a restart.
+func repoSettings(cfg config.Config, ws *workspace.Manager, log *slog.Logger) (isolation, baseRef map[string]string, checks map[string][]check.Rule, guards map[string][]string) {
+	guards = make(map[string][]string)
+	checks = make(map[string][]check.Rule)
+	isolation, baseRef = map[string]string{}, map[string]string{}
+	for name, r := range cfg.Workspace.Repositories {
+		if len(r.GuardedPaths) > 0 {
+			guards[name] = r.GuardedPaths
+		}
+		if len(r.Checks) > 0 {
+			checks[name] = r.Checks
+		}
 		if r.Isolation != "" {
-			out[name] = r.Isolation
+			isolation[name] = r.Isolation
+		}
+		if r.BaseRef != "" {
+			baseRef[name] = r.BaseRef
 		}
 		if _, err := ws.FindRepository(context.Background(), name); err != nil {
 			log.Warn("workspace.repositories: no registered repository has this name; the setting applies once one does", "name", name)
 		}
 	}
-	return out
+	return isolation, baseRef, checks, guards
 }

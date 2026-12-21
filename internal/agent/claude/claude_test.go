@@ -68,6 +68,66 @@ noise line
 	}
 }
 
+// claudeHome points HOME at a temp dir and returns its ~/.claude/projects/<dir>.
+func claudeHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".claude", "projects", "-w-app")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// Transcript usage is split by message.model: a streamed message repeats its id and only
+// its latest line counts; `<synthetic>` messages are not a model and are left out; the
+// totals are the sums of the split, ordered by model name.
+func TestTranscriptUsageByModel(t *testing.T) {
+	path := filepath.Join(claudeHome(t), "sess-1.jsonl")
+	os.WriteFile(path, []byte(`{"type":"user","message":{"content":"hi"}}
+{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":5}}}
+{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":2,"output_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":20}}}
+{"type":"assistant","message":{"id":"m2","model":"claude-sonnet-5-5","usage":{"input_tokens":3,"output_tokens":7,"cache_read_input_tokens":50}}}
+{"type":"assistant","message":{"id":"m3","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":1}}}
+{"type":"assistant","message":{"id":"m4","model":"<synthetic>","usage":{"input_tokens":9,"output_tokens":9}}}
+`), 0o600)
+	u, err := (&Provider{}).Usage(agent.UsageSource{TranscriptPath: path})
+	if err != nil || u == nil {
+		t.Fatalf("usage = %+v, %v", u, err)
+	}
+	want := []agent.ModelUsage{
+		{Model: "claude-opus-5-5", InputTokens: 3, OutputTokens: 11, CacheReadTokens: 100, CacheCreationTokens: 20},
+		{Model: "claude-sonnet-5-5", InputTokens: 3, OutputTokens: 7, CacheReadTokens: 50},
+	}
+	if !slices.Equal(u.ByModel, want) {
+		t.Errorf("by model = %+v\nwant       %+v", u.ByModel, want)
+	}
+	if u.InputTokens != 6 || u.OutputTokens != 18 || u.CacheReadTokens != 150 || u.CacheCreationTokens != 20 || u.CostUSD != nil {
+		t.Errorf("totals = %+v, want the sums of the split and no cost", u)
+	}
+	if u.SourceFile != "sess-1.jsonl" {
+		t.Errorf("source file = %q, want the transcript's name (its counts are cumulative)", u.SourceFile)
+	}
+}
+
+// A session's transcript is found by its id under ~/.claude/projects; an id that could
+// name another path, or one with no file, finds nothing.
+func TestTranscriptFor(t *testing.T) {
+	dir := claudeHome(t)
+	want := filepath.Join(dir, "0f1e2d3c-aaaa-4bbb-8ccc-123456789abc.jsonl")
+	os.WriteFile(want, []byte("{}\n"), 0o600)
+	p := &Provider{}
+	if got, ok := p.TranscriptFor("0f1e2d3c-aaaa-4bbb-8ccc-123456789abc"); !ok || got != want {
+		t.Fatalf("TranscriptFor = %q %v, want %q", got, ok, want)
+	}
+	for _, id := range []string{"", "missing-id", "../-w-app/0f1e2d3c-aaaa-4bbb-8ccc-123456789abc", "*", "0f1e2d3c-aaaa-4bbb-8ccc-12345678*"} {
+		if got, ok := p.TranscriptFor(id); ok {
+			t.Errorf("TranscriptFor(%q) = %q, want nothing", id, got)
+		}
+	}
+}
+
 func TestTranscriptOutsideClaudeDirRejected(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "evil.jsonl")
 	os.WriteFile(f, []byte(`{}`), 0o600)
@@ -107,5 +167,61 @@ func TestDetectPromptRecognisesWorkspaceTrust(t *testing.T) {
 	}
 	if _, ok := p.DetectPrompt("⏺ Running tests…"); ok {
 		t.Fatal("ordinary output detected as a prompt")
+	}
+}
+
+// A model and an effort reach Claude as --model and --effort, each value one argv element
+// (never a shell word), on a new session and on a resume.
+func TestLaunchPassesModelAndEffort(t *testing.T) {
+	p := &Provider{Path: "claude", PermissionMode: "acceptEdits"}
+	hook := func(string) string { return "x" }
+	const model = `my"model;rm` // a quote and a semicolon stay literal
+	l, err := p.Launch(agent.LaunchRequest{Prompt: "go", Mode: agent.ModeInteractive, TaskDir: "/tmp/x",
+		Model: model, Effort: "high", HookCommand: hook})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"claude", "--session-id", l.ProviderSessionID, "--settings", "/tmp/x/claude-settings.json",
+		"--permission-mode", "acceptEdits", "--model", model, "--effort", "high", "--", "go"}
+	if !slices.Equal(l.Argv, want) {
+		t.Fatalf("argv = %q\nwant   %q", l.Argv, want)
+	}
+
+	r, _ := p.Launch(agent.LaunchRequest{ResumeSessionID: "abc", Mode: agent.ModeHeadless, TaskDir: "/tmp/x",
+		Model: "opus", Effort: "max", HookCommand: hook})
+	want = []string{"claude", "-p", "--output-format", "stream-json", "--verbose", "--resume", "abc",
+		"--settings", "/tmp/x/claude-settings.json", "--permission-mode", "acceptEdits", "--model", "opus", "--effort", "max"}
+	if !slices.Equal(r.Argv, want) {
+		t.Fatalf("resume argv = %q\nwant          %q", r.Argv, want)
+	}
+
+	d, _ := p.Launch(agent.LaunchRequest{Prompt: "go", Mode: agent.ModeInteractive, TaskDir: "/tmp/x", HookCommand: hook})
+	if slices.Contains(d.Argv, "--model") || slices.Contains(d.Argv, "--effort") {
+		t.Fatalf("without a choice the agent keeps its defaults: %q", d.Argv)
+	}
+}
+
+// A hostd task's settings run hostd's status line command, which reports plan limits and
+// passes the owner's own line through; without one the settings name no status line.
+func TestLaunchSetsTheStatusLine(t *testing.T) {
+	read := func(cmd string) map[string]any {
+		l, err := (&Provider{Path: "claude"}).Launch(agent.LaunchRequest{TaskID: "t", Mode: agent.ModeInteractive, TaskDir: "/tmp/x",
+			HookCommand: func(ev string) string { return "hostd hook --event " + ev }, StatusLineCommand: cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s map[string]any
+		if err := json.Unmarshal(l.Files["claude-settings.json"], &s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	want := `'/opt/hostd' statusline --run 'node ~/.claude/statusline.cjs'`
+	sl, _ := read(want)["statusLine"].(map[string]any)
+	if sl["type"] != "command" || sl["command"] != want {
+		t.Fatalf("statusLine = %v", sl)
+	}
+	if _, ok := read("")["statusLine"]; ok {
+		t.Fatal("a status line without a command")
 	}
 }

@@ -111,6 +111,7 @@ func NewRouter(d Deps) http.Handler {
 	v1.GET("/tasks/:id", s.getTask)
 	v1.GET("/tasks/:id/diff", s.taskDiff)
 	v1.GET("/tasks/:id/checks", s.taskChecks)
+	v1.POST("/tasks/:id/verify", s.verifyTask)
 	v1.POST("/tasks/:id/start", s.startTask)
 	v1.POST("/tasks/:id/cancel", s.cancelTask)
 	v1.POST("/tasks/:id/complete", s.completeTask)
@@ -150,6 +151,7 @@ func NewRouter(d Deps) http.Handler {
 	v1.POST("/push/test", s.pushTest)
 
 	v1.GET("/usage", s.usageSummary)
+	v1.GET("/usage/agents", s.usageAgents)
 	v1.GET("/audit", s.auditLog)
 
 	if d.WebFS != nil {
@@ -387,6 +389,8 @@ func fail(c *gin.Context, err error) {
 		code = http.StatusNotImplemented
 	case errors.Is(err, approval.ErrUnavailable), errors.Is(err, task.ErrUnavailable):
 		code = http.StatusServiceUnavailable
+	case errors.Is(err, task.ErrVerifyNotStarted):
+		code = http.StatusInternalServerError
 	}
 	c.AbortWithStatusJSON(code, gin.H{"error": security.Redact(err.Error())})
 }

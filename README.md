@@ -19,7 +19,7 @@ by hostd, so there is nothing to install from an app store. No cloud service, no
 | | |
 |---|---|
 | Computer | macOS (tested daily) or Linux (not tested yet). Your normal user account: hostd refuses to run as root |
-| To build | Go 1.25 or newer, git |
+| To build | Go 1.26.12 or newer, git |
 | To run | tmux 3.0 or newer |
 | Agents | Claude Code (`claude`), installed and logged in. Codex CLI (`codex`) is optional |
 | Phone | Any modern browser. Alerts while the app is closed need an HTTPS address (see [Use it from your phone](#use-it-from-your-phone)) and, on iPhone, iOS 16.4 or later |
@@ -147,7 +147,7 @@ next start. While a task is running or waiting for you, hostd keeps the Mac from
 | Tasks: create / start / queue / cancel / resume / archive, 8-state lifecycle | working, tested |
 | Persistent tmux sessions, worktree isolation (`.worktreeinclude` copies local files in; removal on archive only with confirmation), restart recovery | working, tested (real tmux) |
 | Claude Code adapter: hooks → events, phone approvals, usage | **verified with real Claude Code** |
-| Codex CLI adapter: hooks → events, phone approvals (interactive), resume, usage (headless) | **verified with codex-cli 0.172.0**; one-time hook trust in Codex ([install](docs/install.md#codex-cli-optional)) |
+| Codex CLI adapter: hooks → events, phone approvals (interactive), resume, usage and plan limits | **verified with codex-cli 0.172.0**; one-time hook trust in Codex ([install](docs/install.md#codex-cli-optional)) |
 | Event bus, WebSocket replay/reconnect/ack, Inbox | working, tested |
 | Chat commands (English + Vietnamese), validation, confirmations | working, tested |
 | Resource monitor with thresholds (shown in the Resources tab, not sent to the Inbox or chat), usage tracker | working, tested |

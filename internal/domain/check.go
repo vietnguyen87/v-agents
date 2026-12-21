@@ -2,11 +2,14 @@ package domain
 
 import "time"
 
-// CheckRun is one test, build or lint command an agent ran, as its hooks or transcript
-// reported it. Results are recorded, not verified: the agent could forge them.
+// CheckRun is one test, build or lint command run in a task's work tree. Source says who
+// produced the result: an agent's run is what its hooks or transcript reported (recorded, not
+// verified: the agent could forge it); a hostd run is the repository's verify command, which
+// hostd ran itself.
 type CheckRun struct {
 	ID           string
 	TaskID       string
+	Source       string // CheckSourceAgent | CheckSourceHostd
 	SessionID    string
 	Provider     string
 	Ref          string
@@ -28,4 +31,10 @@ const (
 	CheckFail        = "fail"
 	CheckUnknown     = "unknown"
 	CheckInterrupted = "interrupted"
+)
+
+// Check run sources.
+const (
+	CheckSourceAgent = "agent"
+	CheckSourceHostd = "hostd"
 )

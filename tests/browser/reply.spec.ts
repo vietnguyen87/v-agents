@@ -1,7 +1,7 @@
 import { test, expect, tab } from './helpers';
 
 // A task waiting for input shows the agent's last reply in its Inbox item with a reply box;
-// a quick reply reaches the agent, whose next reply shows up in the Inbox.
+// a typed reply reaches the agent, whose next reply shows up in the Inbox.
 test('reply to a waiting agent from the Inbox', async ({ app, host }) => {
   const t = await host.createTask('idle', 'interactive');
   await host.waitStatus(t.id, 'WAITING_FOR_INPUT');
@@ -12,8 +12,7 @@ test('reply to a waiting agent from the Inbox', async ({ app, host }) => {
   const item = app.locator(`#inboxList .note[data-for="${t.id}"]`).filter({ has: app.locator(`form[data-reply="${t.id}"]`) });
   await expect(item.locator('.lastmsg')).toContainText('Should I continue with the cleanup?');
 
-  await form.locator('[data-chip="Continue"]').click();
-  await expect(form.locator('input[name="text"]')).toHaveValue('Continue');
+  await form.locator('input[name="text"]').fill('Continue');
   await form.locator('button[type="submit"]').click();
 
   // The agent got the line and ended its next turn with it.

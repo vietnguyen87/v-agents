@@ -128,6 +128,10 @@ account can do anything you can. Treat tokens like SSH keys.
 - Copy problems are shown in the Inbox redacted, and the webhook alert carries no paths.
 
 ### Observed check results
+- Repository `checks` only classify commands the agent already ran. hostd never executes a
+  command from this list. The only command hostd runs is a repository's `verify` command (see
+  [Verify runs](#verify-runs)); those runs are stored with `source: hostd`, the ones below with
+  `source: agent`.
 - **Recorded, not verified.** The agent holds its task's hook token (in the launch environment), so it can
   post hook events itself. A `pass` on the phone is what the agent reported, and a forged one looks the same.
   Treat it as evidence, not as proof that the code passes.
@@ -138,7 +142,42 @@ account can do anything you can. Treat tokens like SSH keys.
 - Output tail (`fail` and `interrupted` only): `security.Redact` and the last 2,000 characters. A secret printed
   in a shape `Redact` does not know is kept, and shown on the phone.
 - Check results are stored in the database and in the `check.recorded` event payload (kind, check text, result,
-  session id). They are not sent to alerts, the Teams webhook or Web Push.
+  session id, source). They are not sent to alerts, the Teams webhook or Web Push.
+
+### Verify runs
+`POST /api/v1/tasks/{id}/verify` makes hostd run `workspace.repositories.<name>.verify.command` itself in
+the task's work tree, so the stored result is what hostd observed, not what the agent reported.
+- **Who can start one.** Any client with a valid client token, like every other task action (start, resume,
+  reply, terminal input). Agents do not get a client token; the hook endpoint (hook token) cannot start a run.
+  Each run is audited as `task.verify` with the client's name as actor.
+- **What it runs.** Only the command in the configuration file, which a request cannot change: a body with a
+  `command` (or any other field) is refused with `400`. If a request could choose the command, every client
+  token would be a remote shell on this computer, and a stolen phone token could run anything; with a fixed
+  command it can only start what the owner wrote into the config file on this machine.
+- **With the user's rights, without a sandbox.** The command runs as the user hostd runs as, with no sandbox:
+  it can read and write what that user can and reach the network. It also runs code from the work tree the
+  agent edited (test files, build scripts, a `scripts/gate.sh` the command calls), outside the agent's own
+  permission prompts. So the result says that hostd ran the configured command on the work tree as it was,
+  not that the agent did not change what that command runs; mark such files with `guarded_paths` to see
+  changes to them in the task's diff. Only add `verify` to a repository whose work you would run yourself.
+  A sandbox for the command is not part of this change.
+- **Environment.** Built from an allowlist, not from hostd's environment: `PATH`, `HOME`, `USER`, `LOGNAME`,
+  `SHELL`, `TMPDIR`, `LANG` and `LC_ALL`, copied when hostd has them. Nothing else reaches the command: no hook
+  token (`PA_HOOK_TOKEN`, set when hostd itself was started from an agent session), no client token, no
+  `TMUX`, no proxy or cloud credentials, none of hostd's settings (hostd reads those from its config file and
+  flags, not from the environment). `internal/checkexec/checkexec_test.go` checks this. stdin is `/dev/null`.
+- **Process.** `/bin/sh -c` at the top of the task's work tree, in a process group of its own. At the timeout
+  (`timeout_seconds`, default 600, 10–3600), when hostd stops, and after the command exits, hostd kills the
+  whole group, so a background process it started does not outlive the run. A process that leaves the group
+  (`setsid`) is not tracked. Only the last 64 KB of output is held in memory.
+- **After a crash.** While a run is in progress, `<data dir>/tasks/<task id>/verify.json` (mode 0600) records the
+  group's id and its leader's start time. The next hostd reads it only once it holds its port, so a second
+  hostd started by mistake (it fails to bind) never kills the running one's command. It kills that group only
+  if its leader is still the same process (a reused process id has another start time), and stores the run as
+  `interrupted`. The file is in hostd's data folder; anything that can write it already runs as the same user.
+- **Output.** As for agent runs: on `fail` and `interrupted`, `security.Redact` and the last 2,000 characters,
+  shown on the phone. The command text is redacted the same way. A run, its result and its output do not leave
+  the computer (no alert, webhook or push).
 
 ## Agent permissions
 - Claude Code's own permission system stays in charge. hostd never adds
@@ -176,6 +215,11 @@ account can do anything you can. Treat tokens like SSH keys.
   hash, and asks again when `approvals.timeout_seconds` or the hostd path changes. Until trusted,
   hooks do not run; hostd alerts you from the visible screen text (a fixed label, never the
   screen content itself) and never answers the prompt for you.
+- Quiet task alert (`agents.stall_alert_minutes`): for a running interactive task with no hook
+  for that long, hostd captures the visible screen once per poll and compares it with the last
+  capture. Only a SHA-256 hash of the screen is kept, in memory; the screen text is not stored,
+  logged or put in the Inbox item or alert, which say "No activity for N min". The alert
+  changes no task state: hooks still decide state.
 
 ## Logging and audit
 - Logs pass through a redacting handler (tokens, bearer headers, API keys, private keys,

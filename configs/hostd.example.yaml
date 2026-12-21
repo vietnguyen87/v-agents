@@ -28,9 +28,20 @@ workspace:
   default_base_ref: origin/master  # where a new worktree starts; fetched first. "" = the main checkout's HEAD
   default_isolation: worktree  # auto | worktree | none, for tasks that do not choose
   auto_archive_after_days: 7   # archive a finished task idle this many days; its worktree goes only if nothing is lost. 0 = off
-  # repositories:              # per registered repository name, overrides default_isolation
-  #   <registered-name>:
+  # repositories:              # per registered repository name, overrides default_isolation / default_base_ref
+  #   my-app:
   #     isolation: auto        # example: the first task runs in the main checkout, as before
+  #     base_ref: origin/main  # example: new worktrees of this repository start from origin/main
+  #     guarded_paths:         # optional review marks for existing files, up to 20 globs
+  #       - '**/*_test.go'
+  #       - scripts/gate.sh
+  #       - '.github/workflows/**'
+  #     checks:                # classify agent runs only, up to 10 commands of at most 200 characters
+  #       - command: scripts/gate.sh
+  #         kind: test         # test, build or lint
+  #     verify:                # optional: hostd runs this itself on POST /tasks/{id}/verify (see docs/security.md)
+  #       command: scripts/gate.sh fast  # example: /bin/sh -c in the task's work tree, one line of 1-200 characters
+  #       timeout_seconds: 600 # 10-3600; at the timeout the whole process group is killed
 
 agents:
   default_provider: claude
@@ -40,6 +51,17 @@ agents:
   claude_permission_mode: default  # "default" keeps your own Claude Code setting; or manual, acceptEdits, plan…
   codex_approval_policy: ""        # empty keeps your own Codex setting; or on-request, on-failure, never
   enable_mock_provider: false      # deterministic test agent
+  stall_alert_minutes: 5           # alert once when a running interactive task has had no hook this long and its
+                                   # screen stopped changing (rate limit, expired login…). 0 = off. Never changes state
+  claude_statusline_command: ""    # your own Claude Code status line command (from ~/.claude/settings.json), e.g.
+                                   # "node ~/.claude/statusline.cjs": hostd's Claude tasks report plan limits through
+                                   # the status line, then print yours. Empty: no status line in hostd's Claude tasks.
+                                   # For the limits of every Claude session, see docs/install.md (Claude plan limits)
+  plan_limit_refresh_minutes: 5    # ask `claude -p /usage` and `codex app-server` for the account's 5-hour and weekly
+                                   # limits this often (no model turn, no tokens; each CLI keeps its own sign-in).
+                                   # 0 = off: only readings that sessions leave on disk. 2–1440
+  usage_from_all_sessions: true    # agent cards sum every Claude/Codex session on this Mac (terminal, IDE, hostd tasks)
+                                   # from their transcripts/rollouts, by day; false = hostd's tasks only
 
 tmux:
   path: tmux

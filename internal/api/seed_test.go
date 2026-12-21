@@ -36,7 +36,7 @@ func seed(t *testing.T, db *gorm.DB, values ...any) {
 		case domain.HostMetric:
 			err = sqlite.NewMetricRepo(db).Insert(ctx, x)
 		case domain.AgentUsage:
-			err = sqlite.NewUsageRepo(db).Upsert(ctx, x)
+			err = sqlite.NewUsageRepo(db).ReplaceSession(ctx, x.TaskID, x.SessionID, []domain.AgentUsage{x})
 		case domain.PushSubscription:
 			err = sqlite.NewPushSubscriptionRepo(db).Save(ctx, x)
 		case domain.AuditLog:

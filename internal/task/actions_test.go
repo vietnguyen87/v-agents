@@ -36,7 +36,7 @@ func TestActions(t *testing.T) {
 			[]string{"resume:Resume session", "remove_worktree:Remove worktree"}},
 	}
 	for _, c := range cases {
-		if got := ids(Actions(c.task, c.wt)); !reflect.DeepEqual(got, c.want) {
+		if got := ids(Actions(c.task, c.wt, VerifyHidden)); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}

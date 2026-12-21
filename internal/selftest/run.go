@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,8 +86,12 @@ func Run(path, exe, version string, web fs.FS) error {
 	add("worktree_lifecycle", err, d)
 	d, err = stepStartPoint(sb)
 	add("start_point", err, d)
+	d, err = stepVerify(sb)
+	add("verify", err, d)
 	d, err = stepConcurrencyRecovery(sb)
 	add("concurrency_recovery", err, d)
+	d, err = stepUsageCards(sb)
+	add("usage_cards", err, d)
 	d, err = stepLockout(sb) // last API step: it leaves this address locked for bad tokens
 	add("lockout", err, d)
 	d, err = stepHUD(sb)
@@ -596,6 +601,46 @@ func stepConcurrencyRecovery(sb *Sandbox) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("two tasks ran at once (one isolated in worktree); after a daemon restart both were re-attached with live sessions; a vanished session was marked FAILED (%s); cancel stopped the other", lost.StatusReason), nil
+}
+
+// stepUsageCards checks GET /usage/agents: one card per agent /providers reports installed
+// (mock always; Claude Code and Codex when this machine has them), in the same order, with
+// the period asked for; another period is refused.
+func stepUsageCards(sb *Sandbox) (string, error) {
+	var provs []struct {
+		Provider  string `json:"provider"`
+		Available bool   `json:"available"`
+	}
+	if _, err := sb.API("GET", "/api/v1/providers", nil, &provs); err != nil {
+		return "", err
+	}
+	var want []string
+	for _, p := range provs {
+		if p.Available {
+			want = append(want, p.Provider)
+		}
+	}
+	var cards struct {
+		Period string `json:"period"`
+		Since  string `json:"since"`
+		Agents []struct {
+			Provider string `json:"provider"`
+		} `json:"agents"`
+	}
+	if _, err := sb.API("GET", "/api/v1/usage/agents?period=7d", nil, &cards); err != nil {
+		return "", err
+	}
+	var got []string
+	for _, a := range cards.Agents {
+		got = append(got, a.Provider)
+	}
+	if cards.Period != "7d" || cards.Since == "" || !slices.Equal(got, want) || !slices.Contains(got, "mock") {
+		return "", fmt.Errorf("usage cards: period %q since %q agents %v, want 7d with a start and %v", cards.Period, cards.Since, got, want)
+	}
+	if code, _ := sb.API("GET", "/api/v1/usage/agents?period=week", nil, nil); code != 400 {
+		return "", fmt.Errorf("period=week: %d, want 400", code)
+	}
+	return fmt.Sprintf("usage cards listed for the installed agents %v in registry order (period 7d); an unknown period → 400", got), nil
 }
 
 func stepHUD(sb *Sandbox) (string, error) {

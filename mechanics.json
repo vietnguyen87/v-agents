@@ -12,6 +12,7 @@
     {"name": "client request timeout", "group": "network", "value": 8, "unit": "s", "estimated": true},
     {"name": "max concurrent tasks", "group": "tasks", "value": 4, "estimated": true},
     {"name": "session monitor interval", "group": "tasks", "value": 2, "unit": "s", "source": "code internal/task/manager.go"},
+    {"name": "quiet task alert after", "group": "tasks", "value": 5, "unit": "min", "source": "roadmap item A (agents.stall_alert_minutes, 0 = off)"},
     {"name": "cancel grace period", "group": "tasks", "value": 3, "unit": "s", "estimated": true},
     {"name": "terminal columns", "group": "terminal", "value": 120, "estimated": true},
     {"name": "terminal rows", "group": "terminal", "value": 40, "estimated": true},

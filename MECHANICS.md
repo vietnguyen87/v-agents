@@ -25,6 +25,7 @@ number). There was no reference video to measure against.
 | Task states | CREATED, QUEUED, RUNNING, WAITING_FOR_INPUT, WAITING_FOR_APPROVAL, COMPLETED, FAILED, CANCELLED | spec §9 |
 | Max concurrent tasks | 4 (extra tasks wait as QUEUED, oldest first) | estimated |
 | Session monitor interval | 2 s | code (`internal/task/manager.go`) |
+| Quiet task alert (`agents.stall_alert_minutes`) | 5 min with no hook (counted from hostd's start at the earliest) and the same visible screen at two captures one poll apart → one Inbox item "No activity for N min" + alert; again only after a new hook, or a changed screen that then stays for 5 min; 0 = off, max 1440; RUNNING interactive tasks only, state unchanged | roadmap item A (5 min, Orca's heartbeat); estimated (re-arm rules) |
 | Cancel grace before session is closed | Ctrl+C, then 3 s | estimated |
 | Terminal size at start | 120 × 40 | estimated |
 | Scrollback kept by tmux | 10 000 lines | estimated |
@@ -34,6 +35,8 @@ number). There was no reference video to measure against.
 | Worktree isolation | default worktree (`workspace.default_isolation`, per-repo override); auto: new worktree when another active task uses the same repo | spec §7.1, user 2026-12-05 |
 | Worktree start point | `origin/master`, fetched first (30 s cap, 10 s connect timeout); local ref + Inbox warning if the fetch fails | user 2026-12-05 |
 | Task title / description limits | 200 / 20 000 characters | estimated |
+| Acceptance criteria per task | at most 10, each 1–300 characters after trimming (control characters become spaces); fixed at creation | user 2026-12-20 |
+| Verify run (`workspace.repositories.<name>.verify`) | timeout 600 s by default, 10–3600 s; one run per task; last 64 KB of output read, last 2,000 characters stored on fail or interrupt | user 2026-12-20 (timeout); estimated (output) |
 | Categories | coding, code review, testing, debugging, research, design, documentation, operations | spec §7.1 |
 
 ## Approvals

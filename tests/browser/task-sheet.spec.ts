@@ -23,3 +23,28 @@ test('task sheet buttons come from the host', async ({ app, host }) => {
   await expect(acts.filter({ hasText: 'Cancel' })).toHaveCount(0);
   await expect(app.locator(`#sheetContent form[data-reply="${t.id}"]`)).toHaveCount(0);
 });
+
+// A task list redraw (an event or the Work tab loading the list) that lands between the press
+// and the release of a tap must not swallow it: the sheet still opens. The list is cut to this
+// spec's task, so other workers' tasks do not move its card between the measure and the press.
+test('a tap on a task card survives a list redraw mid-tap', async ({ app, host }) => {
+  const t = await host.createTask('idle', 'interactive');
+  await host.waitStatus(t.id, 'WAITING_FOR_INPUT');
+  await app.route('**/api/v1/tasks?active=1', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.tasks = body.tasks.filter((x: { id: string }) => x.id === t.id);
+    await route.fulfill({ response: res, json: body });
+  });
+  await tab(app, 'work');
+  const card = app.locator(`#taskList .card[data-task="${t.id}"]`);
+  await expect(app.locator('#taskList .card')).toHaveCount(1);
+  let box: { x: number; y: number; width: number; height: number } | null = null;
+  await expect.poll(async () => (box = await card.boundingBox())).not.toBeNull(); // null while a redraw replaces it
+  await app.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await app.mouse.down();
+  await app.evaluate(() => (window as unknown as { renderTasks: () => void }).renderTasks());
+  await app.mouse.up();
+  await expect(app.locator('#sheet')).toBeVisible();
+  await expect(app.locator('#sheetTitle')).toHaveText(t.title);
+});

@@ -12,23 +12,26 @@ still runs every Go suite.
 |---|---|
 | `internal/archtest` | dependency rule: no core package imports `gorm`, `database/sql`, `gin`, `gorilla/websocket`, `os/exec`, `net/http`, `gopsutil` or an adapter package; `internal/domain` imports only the standard library; the allowlist is empty and a stale entry fails |
 | `internal/domain` | task status transition table; start point validation (`ref_test.go`: empty, too long, leading `-`, spaces and control characters refused) |
-| `internal/config` | `AllowedHosts`; localhost default, refusal of 0.0.0.0/public binds, TLS requirement; `web_push` needs a subject (or `app_url`), https or mailto only |
+| `internal/config` | `AllowedHosts`; localhost default, refusal of 0.0.0.0/public binds, TLS requirement; `web_push` needs a subject (or `app_url`), https or mailto only; repository `verify` (`verify_test.go`): timeout default 600, 10–3600, command one line of 1–200 characters; `agents.claude_statusline_command` empty by default, one line of at most 500 characters; `agents.plan_limit_refresh_minutes` 5 by default, 0 or 2–1440; `agents.usage_from_all_sessions` on by default |
 | `internal/security` | token hash-only storage, rotate/revoke, lockout never refuses a valid token and audits only the first failure and the lockout, failure window restarts, redaction, path guard incl. symlink escape |
 | `internal/approval` | delivery once, mismatch/duplicate/expired/orphaned refusals, risk levels incl. unreadable commands (lines, length, hidden characters, space runs), hidden-character markers, target kept whole and `inbox_fit`, cut input cannot be approved but can be rejected |
 | `internal/command` | EN/VI intent table, parameter validation (injection), confirmation binding and single use |
 | `internal/event` | global/per-session ordering, replay after cursor, lagged subscribers |
 | `internal/notification` | Web Push (no network, fake push services): RFC 8291 test vector and size limits; VAPID JWT verifies and is reused for an hour; fan-out where one stuck device does not delay the others (15 s deadline); result classes (404/410/`VapidPkHashMismatch` delete, 429/5xx/network retry, `Retry-After`, other 4xx kept as last error); no redirects, endpoint never in an error; endpoint allowlist; Teams only when no phone accepted the alert; excerpt only when enabled and cut to fit; subscription store: prune of revoked tokens and other keys, 10-per-token cap, endpoint takeover, test sends once, VAPID key created once |
 | `internal/check` | built-in command list; `pass`/`fail` only for a clean last statement (no pipe, background, loop or condition; `cd` and env assignments only before it); env values never kept; secret-named arguments masked; 200-character cap |
-| `internal/storage/sqlite` | idempotent migrations, WAL, backup/restore; migration `0005` upgrades an existing database and cascades on token delete; repository round trips; one client ack cursor per client (`ack_repo_test.go`) |
+| `internal/storage/sqlite` | idempotent migrations, WAL, backup/restore; migration `0005` upgrades an existing database and cascades on token delete; migration `0009` gives existing tasks an empty model and effort; migration `0010` gives them no acceptance criteria, which round-trip as a JSON array (`task_acceptance_criteria_test.go`); repository round trips; one client ack cursor per client (`ack_repo_test.go`); migration `0011` gives existing check runs the source `agent` (`check_run_source_test.go`); usage (`usage_repo_test.go`): migration `0012` keeps old rows with no model and allows one row per session and model, a session's rows replaced together keeping `created_at`, a resumed session replacing the rows of the session that read the same file (not headless rows or other tasks), migration `0013` naming Claude transcript rows and keeping only the newest session per file, `updated_at` filter in any zone, rows without a model listed with their provider session id, running/waiting counts per provider; plan limits (`limit_repo_test.go`): newest reading per window (a lower percentage of the same window or a reading of an earlier window is not kept), `Save` reports a move only for a new window or a changed percentage or reset time, other windows kept, shortest first, survives reopening, a broken value skipped |
+| `internal/usage` | one row per model and one costed row (a cost is never split), limits saved per provider, providers in name order; model backfill only where the transcript names a model and its totals equal the stored row, keeping its times (`tracker_test.go`); a reading reported on its own is skipped when unchanged within a minute, and `OnLimitsChanged` runs once per new percentage or reset time, not for a re-observed reading or limits that came with task usage; fetched limits kept per fetcher, one fetcher's error reported without stopping the others; agent cards (`cards_test.go`): period parsing, `today` from midnight in Asia/Saigon at 00:30 and `7d` from the midnight six days before, one card per installed agent in order, task rows for an agent never scanned, zero card for an agent without rows, cache hit %, stale limit after its reset, JSON field names (no `by_model`, `top_tasks` or task count); session scan (`sessions_test.go`): a scanned agent sums its session files by day whatever the task rows say (today, 7d, all), a rescan reads only changed files, forgets vanished ones and keeps a failed file's last reading while reporting it; limits reported on their own (status line) written again only when the numbers change or after a minute (`tracker_test.go`); limits read from the agents' files kept per provider, a provider without them skipped, one reader's error reported without stopping the others (`tracker_test.go`) |
 | `internal/gitexec` | output cap (given limit cuts and reports, default cap fails), exit status carried by the error, timeout stops git, derived runners never change their parent, mutating runner sets `core.hooksPath` and the longer timeout, configured filter drivers blanked |
-| `internal/agent` | Bash hook payloads (`bashrun_test.go`): `PostToolUse` exit 0, `PostToolUseFailure` `Exit code N` and interrupts; denied, blocked, timed-out and background calls not recorded |
-| `internal/agent/claude` | hook registration (incl. `PostToolUseFailure`), permission mode untouched, resume/headless argv, usage parsing, hook output format |
-| `internal/agent/codex` | per-event `-c hooks.<Event>` overrides and TOML quoting, launch argv order (golden argv); rollout read: `CommandExecution` runs, offsets, oversized lines, unsafe paths refused |
+| `internal/checkexec` | real processes (`checkexec_test.go`): exit status (128+n for a signal), the output keeps its end, a timeout, hostd stopping and a normal exit each kill a background child in the process group, a command that exits before the timeout keeps its exit code even when a background child holds its output past it, the environment holds only the allowlist (an agent hook token, a client token and other variables set in the test stay out), a leftover group is killed only when its leader has the recorded start time |
+| `internal/agent` | Bash hook payloads (`bashrun_test.go`): `PostToolUse` exit 0, `PostToolUseFailure` `Exit code N` and interrupts; denied, blocked, timed-out and background calls not recorded; session files (`session_usage_test.go`): lines read across the buffer without their newline, an overlong line skipped whole, empty lines not passed; matching regular files listed with their size, symlinks and a missing root none |
+| `internal/agent/claude` | hook registration (incl. `PostToolUseFailure`), permission mode untouched, resume/headless argv, `--model`/`--effort` (golden argv, new and resume, a value with a quote and a semicolon), usage parsing (transcript split by model, streamed messages counted once, `<synthetic>` left out), transcript found by session id (unsafe ids refused), hook output format; the task settings name hostd's status line command, none without one; session days (`session_days_test.go`): every transcript under `~/.claude/projects` listed (subagents included), each message counted once by the local day of its timestamp, Claude Code's notices, user lines and overlong lines left out, paths outside `~/.claude` refused; plan limits from Claude Code's usage cache in `~/.claude.json` (five-hour and weekly windows under the status line's names, observed at `fetchedAtMs`), none for another account, a missing file or an unknown shape (`usage_cache_test.go`); the status line file is read with the cache, both readings returned, the cache alone without the file; `/usage` refresh (`usage_fetch_test.go`, fake `claude`): runs in the probe directory with the no-session, restricted, strict-MCP arguments and returns the rewritten cache, a result with a model turn stops all later runs, an error or unknown result fails that run only, no probe directory or executable fetches nothing |
+| `internal/agent/codex` | per-event `-c hooks.<Event>` overrides and TOML quoting, launch argv order (golden argv), `-m` and `-c model_reasoning_effort` in every launch form (golden argv; a value with a quote and a semicolon stays one argument and parses back as TOML); rollout read: `CommandExecution` runs, offsets, oversized lines, unsafe paths refused; rollout usage (`usage_test.go`): last `token_count` wins, uncached input (floored at 0), model from the last `turn_context`, limits from the last non-null `rate_limits` at its timestamp, a null window is no reading; headless input counted the same way; plan limits from the newest rollout by write time across day folders, none when it has no limits or there are no sessions; session days (`session_days_test.go`): cumulative `token_count` totals split by the local day of each step across midnight, uncached input, a repeated or restarted total adds nothing, rollouts listed, paths outside the sessions directory refused; app-server limits (`limits_fetch_test.go`): handshake then `account/rateLimits/read`, notifications skipped, an error reply or no answer is an error, both windows under the rollout's names observed now, incomplete or unknown shapes no reading, a fake `codex app-server` script end to end, a missing executable no reading |
+| `internal/agent/hookclient` | status line (`statusline_test.go`): only `five_hour` and `seven_day` numbers are posted (no path, model, cost or spend), null or incomplete windows are no reading; the owner's command gets the same input and its output is the line; no command prints nothing, no reading posts nothing, outside a task only the owner's line runs; outside a task with `--limits-file` the two windows go to that file (`limits_file_test.go`: mode 0600, numbers only, read back observed at the write time, no temporary file left; nothing written in a task, for a null reading, or when the file cannot be written), and a missing, oversized, non-regular or unknown file is no reading; a slow or missing daemon does not hold the line past 500 ms, a hanging command is killed at its timeout with nothing printed |
 | `internal/session` | resize with/without attached clients, raw-log cleaning (all escape forms, cursor-positioned text), captured screen survives cleaning |
-| `internal/task` | lifecycle transition table; diff base resolution (recorded base, branch-start and HEAD fallbacks, missing base); launch copies `.worktreeinclude` files and keeps the worktree on failure; copy warnings are capped and redacted; start point (`startpoint_test.go`): fresh default fetch, fetch failure → local ref with `base_fetch`, missing default → HEAD with `base_ref_missing`, chosen ref used, isolation defaults, `branch_from` requires worktree; check recording (`checks_test.go`): Claude and Codex runs, `PostToolUseFailure` status, recording rules, newest per check with `stale` |
-| `internal/api` | Host allow-list (421 on every kind of route and the WebSocket upgrade); valid token works after the lockout (HTTP and WebSocket), bounded audit rows; approve of a cut request → 409, list fields; archive body and 409 with preview; worktree preview and removal endpoints; push routes: body validation (allowlist, P-256 point, 16-byte auth, `key_changed`), `push_disabled`, status/delete/test only for the caller's own rows, endpoint canonicalised; `/sw.js` served from the root with `no-cache`; repositories report `isolation` and the defaults, `branch_from` validation (`startpoint_test.go`); `GET /tasks/{id}/checks` (`checks_test.go`); `/host/ssh` with a fake `HostInfo` (`host_ssh_test.go`). Rows are seeded through the SQLite repositories (`seed_test.go`) |
-| `internal/app` | enabling Web Push alone builds the sender and the alert loop; the VAPID key survives a restart |
-| `internal/workspace` | runs as `workspace_test` on the real `gitexec` runner, except the pure checks. Recording fake runner (`git_test.go`): worktree add, checkout and the start-point fetch use the mutating runner, the fetch with its timeout, blanked credential helper and askpass, no prompt and the allowed protocols; repository health checks run no configured `core.fsmonitor` (`health_test.go`); task diff on temp repos: commits, uncommitted and untracked files, filter drivers not run (smudge included, at worktree add and restore, also behind `includeIf` onbranch/gitdir), `submodule.recurse` not followed by worktree add, literal pathspecs, symlinks not followed, unchanged paths refused, branch-start reflog; `.worktreeinclude` copy (ignored literal paths only, no overwrite, cap copies nothing, linked list refused); worktree removal (clean branch deleted, blockers, reset-away commits, ignored-file losses, location, prune and restore); start point (`startpoint_test.go`): remote-branch split, fetch against a local bare remote (fails fast when unreachable, ignores the repository's ssh command), resolution, worktree from a given commit; check fingerprint (`fingerprint_test.go`): staged, unstaged and untracked content, no repository program run, links and FIFOs not followed |
+| `internal/task` | lifecycle transition table; diff base resolution (recorded base, branch-start and HEAD fallbacks, missing base); launch copies `.worktreeinclude` files and keeps the worktree on failure; copy warnings are capped and redacted; start point (`startpoint_test.go`): fresh default fetch, fetch failure → local ref with `base_fetch`, missing default → HEAD with `base_ref_missing`, chosen ref used, isolation defaults, `branch_from` requires worktree; check recording (`checks_test.go`): Claude and Codex runs, `PostToolUseFailure` status, recording rules, newest per check with `stale`; model and effort (`model_effort_test.go`): validation, provider lists, values carried to launch and resume; acceptance criteria (`acceptance_criteria_test.go`): count and length limits, control characters to spaces, trimming, in the prompt of the first launch and a restart, no prompt on resume; verify runs (`verify_test.go`, fake `CheckRunner`): pass, fail and timeout stored with source `hostd`, head and fingerprint from the start and a redacted tail; refused while an agent turn may run, without a configured command or a registered repository, without a live work tree, and for a second request; hostd and agent runs of the same command listed apart; a run in progress when hostd stops stored as interrupted before `Run` returns; a run left by a hostd that did not stop killed through `KillLeftover` and stored as interrupted at the next start; the task sheet's verify button (`verify_action_test.go`): offered in the states and with the command, repository and work tree `Verify` needs, disabled "Check running…" while a run is in progress, gone once hostd stops; status line (`status_line_test.go`): Claude launches get `hostd statusline` with `--run` for the configured owner command; a `StatusLine` event stores five_hour and seven_day as Claude's limits observed now, does not move last activity, writes no event and leaves the quiet alert on time; a bad token is refused and missing or incomplete windows are no reading |
+| `internal/api` | Host allow-list (421 on every kind of route and the WebSocket upgrade); valid token works after the lockout (HTTP and WebSocket), bounded audit rows; approve of a cut request → 409, list fields; archive body and 409 with preview; worktree preview and removal endpoints; push routes: body validation (allowlist, P-256 point, 16-byte auth, `key_changed`), `push_disabled`, status/delete/test only for the caller's own rows, endpoint canonicalised; `/sw.js` served from the root with `no-cache`; repositories report `isolation` and the defaults, `branch_from` validation (`startpoint_test.go`); `GET /tasks/{id}/checks` (`checks_test.go`); providers list `model`/`efforts`, create with model and effort, `400` for an unlisted effort or a malformed value (`model_effort_test.go`); `acceptance_criteria` cleaned and returned, `[]` when absent, `400` for too many, empty, too long or non-string values (`acceptance_criteria_test.go`); `/host/ssh` with a fake `HostInfo` (`host_ssh_test.go`); `GET /usage/agents` lists installed agents only, in registry order, `today` by default, `all` without `since`, `400` for another period (`usage_agents_test.go`). Rows are seeded through the SQLite repositories (`seed_test.go`); `POST /tasks/{id}/verify` with the real runner (`verify_test.go`): a body naming a command → 400, wrong state or no command → 409, second request → 409, result listed with `source`, audited with the client |
+| `internal/app` | enabling Web Push alone builds the sender and the alert loop; the VAPID key survives a restart; a verify run left by an earlier hostd is settled only by a hostd that binds its port (`verify_recovery_test.go`) |
+| `internal/workspace` | runs as `workspace_test` on the real `gitexec` runner, except the pure checks. Prompt (`workspace_test.go`): parts in order, numbered acceptance criteria after the description with one more hand-off line, and the prompt without criteria unchanged. Recording fake runner (`git_test.go`): worktree add, checkout and the start-point fetch use the mutating runner, the fetch with its timeout, blanked credential helper and askpass, no prompt and the allowed protocols; repository health checks run no configured `core.fsmonitor` (`health_test.go`); task diff on temp repos: commits, uncommitted and untracked files, filter drivers not run (smudge included, at worktree add and restore, also behind `includeIf` onbranch/gitdir), `submodule.recurse` not followed by worktree add, literal pathspecs, symlinks not followed, unchanged paths refused, branch-start reflog; `.worktreeinclude` copy (ignored literal paths only, no overwrite, cap copies nothing, linked list refused); worktree removal (clean branch deleted, blockers, reset-away commits, ignored-file losses, location, prune and restore); start point (`startpoint_test.go`): remote-branch split, fetch against a local bare remote (fails fast when unreachable, ignores the repository's ssh command), resolution, worktree from a given commit; check fingerprint (`fingerprint_test.go`): staged, unstaged and untracked content, no repository program run, links and FIFOs not followed |
 | `tests` (E2E) | builds `hostd`, runs `--self-test` and `--screenshot` against real tmux + git with the mock agent; `--sandbox-serve` prints its JSON line, runs a task over the API and removes the sandbox on SIGTERM. Skipped under `-short` |
 | `tests/browser` | Playwright, see [Browser](#browser-playwright) |
 
@@ -49,9 +52,11 @@ over HTTP/WebSocket:
 12. **diff** — a task records `base_commit` at launch; the diff lists a modified tracked file and a new untracked file, marks the task not isolated with a note; a file patch is redacted; an unlisted path → 404. The same step runs the mock `checks` scenario: `/checks` lists `go test ./...` as pass, `go build ./...` as fail with its output tail (exit 1), and `go vet ./... | tail -3` as unknown; no Inbox item is made for `check.recorded`
 13. **worktree_lifecycle** — the sandbox repo ignores `.env` and `plans/` through `core.excludesFile`, and `.worktreeinclude` lists `.env`. A worktree task gets `.env`; a clean archive removes the worktree and its empty branch; a task that writes `plans/r.md` keeps its worktree on archive, with a `worktree.warning` Inbox item naming `plans/`; a stale `loss_hash` → 409; the confirmed hash → removed; resume recreates the worktree at the same path with `.env`; an untracked file is a blocker: removal → 409, archive keeps it
 14. **start_point** — the sandbox repo has a bare `origin`; the main checkout sits on `feat/local` with a commit of its own while `origin/master` has moved on. A task with default settings gets a worktree that starts at the freshly fetched `origin/master`, its diff lacks the feature commit, and it has no warning; "Branch from" `feat/local` starts at the feature commit; `branch_from` starting with `-` → 400; with the remote URL made unreachable the task still starts from the local `origin/master` and gets one `worktree.warning` naming the fetch failure and that commit
-15. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
-16. **lockout** — 13 bad tokens from the sandbox address → bad tokens get 429; the valid token still → 200 (runs last among the API steps)
-17. **hud** — host status/resources served; a dashboard image drawn by hostd in Go (`internal/snapshot`, not the web app) is not blank
+15. **verify** — the sandbox repository is registered as `demo-service`, whose configured verify command fails printing a `FAIL` file when one exists. In a finished worktree task: a body naming a command → 400; a run → 202, a second request while it runs → 409; `/checks` lists a `pass` (exit 0, not stale) with source `hostd`; with a `FAIL` file holding a token the next run is a `fail` (exit 3) whose tail is redacted; the command a request named never ran; both runs are audited as `task.verify` with the client as actor
+16. **concurrency_recovery** — two tasks at once (second isolated in a worktree); daemon restart re-attaches both live sessions; a killed session becomes FAILED; cancel works
+17. **usage_cards** — `GET /usage/agents?period=7d` lists one card per agent `/providers` reports installed (mock always; Claude Code and Codex when the machine has them), in the same order, with a start time; `period=week` → 400
+18. **lockout** — 13 bad tokens from the sandbox address → bad tokens get 429; the valid token still → 200 (runs last among the API steps)
+19. **hud** — host status/resources served; a dashboard image drawn by hostd in Go (`internal/snapshot`, not the web app) is not blank
 
 The sandbox repository has a bare `origin` (`initRepoWithOrigin`). Tasks made by the older steps
 (`CreateTaskFor`) ask for isolation `auto` explicitly, so they do not depend on the new default
@@ -73,7 +78,10 @@ and the `hostd-sandbox-*` directory in `$TMPDIR`.
 The mock agent (`internal/agent/mock`) is a real process using the same hook protocol as
 Claude Code, but it never contacts an AI service. Its `write_files` scenario writes the files
 named in `files:a,b` (relative to its working directory, never outside it), then waits like
-`idle`. Passing these steps proves the harness, not a provider.
+`idle`. A headless mock run reports a fixed usage reading (`mock.MockUsage`: output on model
+`mock-1`, a 5h window with 88% left and a weekly window past its reset), so the Resources cards
+have something to draw; interactive mock runs report none. Passing these steps proves the
+harness, not a provider.
 
 ## Browser (Playwright)
 ```bash
@@ -88,11 +96,15 @@ a trace and screenshot are kept only for a failed spec. About 6 s once `hostd` i
 | Spec | Checks |
 |---|---|
 | `connect` | a `#token=` link connects (green dot), no profile sheet, the token leaves the URL; without a token the profile sheet opens |
+| `host-down` | a 502 with no JSON body on the task list (a proxy answering for a stopped hostd) shows "hostd is not responding (HTTP 502 from the proxy in front of it)"; hostd's own 503 with an `{error}` keeps that text; when the event stream drops and `/health` answers 502 the top bar reads "hostd not responding". Checked against `main`'s `app.js` (2026-12-20): the first and last fail there |
 | `approve` | the Inbox item shows the whole command; Approve → COMPLETED; the item then reads Approved with a grey bar and leaves the Approvals filter; opening the task marks all its items read |
 | `question` | an agent question shows option buttons (single-select replaces, multi-select keeps both); Send stays off until both are answered; the agent receives the answers → COMPLETED |
-| `reply` | a waiting task's Inbox item shows the agent's last reply; a quick-reply chip is sent and the agent's next reply appears |
+| `reply` | a waiting task's Inbox item shows the agent's last reply; a typed reply is sent and the agent's next reply appears |
 | `changes` | a task's Changes (own repository, edited after start): lock files listed last and folded; a file's diff has no git header, line numbers as `git diff` gives them over two hunks, one hunk row each; an untracked file shows "New file" and "No newline at end of file"; "Next file" closes the current file and opens the next, unfolding the generated group; the redraw guard (`checksBusy`) sees an open diff |
-| `new-task` | the form (mock agent, own directory, worktree) makes one task on a double tap; the sheet shows the isolated worktree, Checks (pass, fail with exit code and output, unknown) and Changes |
+| `task-sheet` | the sheet draws the buttons hostd sends, in its order (no Run check for a task without a registered repository), and a reply box only when a reply can be sent; after Mark done the ended task offers resume and archive. A tap on a task card opens its sheet even when the task list is redrawn between the press and the release |
+| `verify` | a waiting task in its own worktree of the sandbox repository (registered as `demo-service`, verify command configured): the sheet offers Run check; tapped, it reads "Check running…" and is disabled until the `check.recorded` event redraws the sheet with a ✓ row marked "run by hostd" and the button back, with no reload; a run started through the API meanwhile makes the next tap a 409 shown as hostd's own message. With a `FAIL` file in the worktree (mock `checks` scenario) the hostd row is ✗ with exit 3 and its tail is the file's text, without Open Terminal, while the agent's own failure is marked "reported by agent" and keeps Open Terminal |
+| `resources` | after a headless mock run the Mock card comes before the host card with its 5h window (88% left, reset time and countdown, `role="meter"`), the weekly window past its reset shown as "reset, no reading yet" without a percentage, the three tiles and no breakdown below them (no task count, model split or top tasks); the period switch asks for `period=7d` and is remembered after a reload. With `/usage/agents` answered by the test: a Claude card with no limits and an empty period ("No Claude usage today.", "Show 7 days", no tiles), a Codex card with red (6% left) and amber (27% left) windows and `1.3M` output |
+| `new-task` | the form (mock agent, registered repository, worktree) makes one task on a double tap; the sheet shows the isolated worktree, Checks (pass, fail with exit code and output, unknown) and Changes; the folded "Model and effort" section offers the agent's efforts, and a task created with a model and an effort shows both in Technical details; acceptance criteria typed one per line are stored and shown in a folded block as text (a criterion holding HTML is not rendered) |
 
 Each spec was checked once against the bug it guards (2026-12-09). The fixes `a2d2016`, `cfa5915`
 and `8d1d487` no longer revert cleanly (the code moved on, `cfa5915`'s logic is now on the server),
@@ -101,6 +113,12 @@ so the matching lines of today's `app.js` were removed instead: without the disa
 approval"; without the read-all on opening a task `approve` kept 1 unread item. Not covered: the
 45 s launch timeout of `a2d2016` (the sandbox's remote is local, so the fetch is never slow).
 
+`task-sheet` once failed in CI with the sheet never opening after the card was clicked. Cause: a task
+list redraw (the Work tab loading the list, or an event) that lands between the press and the release
+replaces the card, so the click reaches neither card and the tap is lost. The app now holds a redraw
+while a press on the list lasts. The tap spec fails without that hold (2026-12-20, sheet stays hidden),
+and the original spec passed 20 times in a row with `--repeat-each=20` after the fix.
+
 ## Real Claude Code (opt-in, uses your Claude account)
 ```bash
 GOTOOLCHAIN=local go test -tags realagent -run RealClaude -v ./tests/
@@ -108,14 +126,33 @@ GOTOOLCHAIN=local go test -tags realagent -run RealClaude -v ./tests/
 Starts Claude Code in a sandbox with `claude_permission_mode: manual`, accepts the
 workspace-trust prompt through the terminal API (↓, Enter), waits for the structured
 approval of `touch hook-check-<n>.txt` (a new name each run), approves it via the API and checks the file appears; then
-checks the Stop hook moves the task to WAITING_FOR_INPUT; then runs a headless task and checks
-provider-reported usage and cost are stored.
+checks the Stop hook moves the task to WAITING_FOR_INPUT; then asks Claude to put one
+single-choice question ("Red" or "Blue") through `AskUserQuestion`, checks it arrives as a question
+request, that a plain approve is refused (409), answers "Blue" through
+`POST /api/v1/approvals/{id}/answer` as the phone's question card does, and checks Claude's next
+reply (the Inbox item's detail) carries "Blue" and the request ends `answered`; then runs a
+headless task and checks provider-reported usage and cost are stored.
 
-Last run on the build host 2026-12-09 (Claude Code 2.1.334, after the phase 7 refactor): **passed**
-in 21 s — approval `Bash "touch hook-check-<n>.txt"` (risk medium) delivered and executed; task
-reached WAITING_FOR_INPUT with a provider session id; headless usage recorded with cost from the
-stream-json result (2 in / 331 out tokens, $0.28 reported by Claude: most of it is the cache write
-of the session's context).
+Last run on the build host 2026-12-20 (Claude Code 2.1.334): **passed** in 74 s — approval
+`Bash "touch hook-check-<n>.txt"` (risk medium) delivered and executed; task reached
+WAITING_FOR_INPUT with a provider session id; question "Which colour should the check use?"
+answered "Blue" over the API and Claude replied `CHOSEN: Blue`; headless usage recorded with cost
+from the stream-json result (2 in / 439 out tokens, $0.30 reported by Claude: most of it is the
+cache write of the session's context).
+
+## When a phone check is still needed
+The phone's flows (connect, approve, answer a question, quick reply, new task) are covered by the
+browser suite against the mock agent, and the same hook contract with the real agent by
+`RealClaude` and `RealCodex`. A change therefore needs no phone check unless it touches what only
+an iPhone can show:
+
+- Web Push or the service worker (`internal/notification` push code, `apps/mobile/web/sw.js`);
+- Home Screen install and standalone mode (`apps/mobile/web/manifest.json`, the `apple-*` tags in `index.html`, icons);
+- how the phone reaches the host (Tailscale, TLS, `bind_address`, `app_url`).
+
+For those, use the [Web Push checks](#web-push-checks) and the iPhone checklist. After
+`deploy/launchd-agent.sh install`, the script itself confirms the deployed hostd was built from
+the checkout's commit and answers `/health` ([install](install.md#keep-it-running)).
 
 ## Real Codex CLI (opt-in, uses your Codex login)
 ```bash
@@ -153,7 +190,7 @@ Side effect: the test build's hook trust is stored in `~/.codex/config.toml`, so
 task started by your own hostd asks for "Hooks need review" once more.
 
 ## Not verified here
-- Worktree lifecycle on a real repository (a real Claude task on `be-paylater` with that repository's
+- Worktree lifecycle on a real repository (a real Claude task on `repo-a` with that repository's
   own `.worktreeinclude`): pending, it needs the user's file. The self-test and unit tests use
   sandbox repositories only. See the [roadmap](project-roadmap.md).
 - FortiClient VPN, LAN-from-phone and Tailscale connectivity: configuration paths are
@@ -177,7 +214,7 @@ forced service worker registration failure shows the error card. Not run: a real
 `/sw.js`, an OS-level notification click, and every iOS-only path (Home Screen install,
 standalone mode, the Settings denied text).
 
-Device checklist on the iPhone (pending; the record is in the [roadmap](project-roadmap.md), item T):
+Device checklist on the iPhone (pending; the record is in the [done list](project-roadmap-done.md), item T):
 1. Enable on the host, build, `deploy/launchd-agent.sh install`; back up the database first.
    Migration `0005` applies on start.
 2. Home Screen app: Turn on, then Send test. If Apple rejects the subject (`BadJwtToken`), set
@@ -216,7 +253,19 @@ again. On the phone, check:
 | 5 | after the commit and the re-run | the newest `go test ./...` row is not stale |
 | 6 | a task that ran no checks | "No check result recorded" |
 
-These show what the agent reported, not what the code does.
+Rows marked "reported by agent" show what the agent reported, not what the code does. Rows marked
+"run by hostd" are the repository's verify command, which hostd ran itself when Run check was tapped.
+
+Run check on the iPhone (pending), with a task created with a registered repository whose
+`workspace.repositories.<name>.verify` is set, in a worktree:
+
+| # | Check | Expected |
+|---|---|---|
+| 7 | the task waits for input or has ended | Run check is among the buttons; a task without a registered repository or without a configured command has none |
+| 8 | tap Run check | the button reads "Check running…" and is greyed out until the result arrives; no reload needed |
+| 9 | the command passes | a ✓ row marked "run by hostd" appears; Run check is back |
+| 10 | the command fails (break a test in the worktree) | a ✗ row marked "run by hostd" with the exit code; tapping it shows the output tail and no Open Terminal |
+| 11 | start a run from another device, then tap Run check on a sheet opened before it | a toast with hostd's message ("a verify run is in progress…"), then the button greyed out until the run ends |
 
 ## Manual end-to-end checklist
 1. Start hostd, open the web app, paste the bootstrap token → connection dot turns green.

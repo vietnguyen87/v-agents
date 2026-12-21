@@ -37,6 +37,7 @@ var adapters = map[string]string{
 	"internal/notification/webhook": "Teams webhook sender (HTTP)",
 	"internal/sysmetrics":           "host CPU/memory/disk reader (gopsutil)",
 	"internal/gitexec":              "hardened git runner (exec)",
+	"internal/checkexec":            "verify command runner (exec, process groups)",
 }
 
 // forbidden third-party and standard library imports (exact or as a path prefix) for

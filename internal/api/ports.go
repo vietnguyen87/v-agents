@@ -41,10 +41,12 @@ type Tasks interface {
 	Diff(ctx context.Context, id string) (task.TaskDiff, error)
 	DiffFile(ctx context.Context, id, path, actor string) (task.FileDiff, error)
 	Checks(ctx context.Context, id string) (task.CheckList, error)
+	Verify(ctx context.Context, id, actor string) (task.VerifyRun, error)
+	VerifyAction(ctx context.Context, t domain.Task) task.VerifyAction
 	WorktreePreview(ctx context.Context, id string) (workspace.Preview, error)
 	RemoveWorktree(ctx context.Context, id, actor, lossHash string) (task.TaskResult, error)
 	HandleHook(ctx context.Context, provider, hookEvent, taskID, token string, body []byte) (agent.HookDecision, error)
-	DefaultBaseRef() string
+	DefaultBaseRef(repoName string) string
 	DefaultIsolation(repoName string) string
 	MaxConcurrent() int
 }
@@ -108,10 +110,11 @@ type Monitor interface {
 	SetThresholds(th resource.Thresholds) error
 }
 
-// Usage serves agent usage and cost.
+// Usage serves agent usage, cost and plan limits.
 type Usage interface {
 	Summary(ctx context.Context, since time.Time) ([]usage.ProviderTotal, error)
 	ForTask(ctx context.Context, taskID string) ([]domain.AgentUsage, error)
+	Cards(ctx context.Context, period usage.Period, now time.Time, agents []usage.AgentInfo) (usage.Cards, error)
 }
 
 // Commands serves the command endpoints.
