@@ -440,6 +440,14 @@ of the agent's latest response); D, E and I are built and tested together.
  it reads the usage (measured: still 09:41 at 13:00 on 2026-12-21 with a session open), so a
  Claude reading can be hours old; the card says how old. Revisit the token route if, after a
  week, Claude's "As of" is usually over an hour old when the app is opened.
+ **Straight from the agents (2026-12-21, user: "nothing limited by the app"):** that gap closed
+ without touching tokens. Every 5 minutes hostd runs `claude -p /usage` (a local command: no
+ model turn, no transcript; Claude Code fetches with its own sign-in and rewrites the cache) and
+ asks `codex app-server` for `account/rateLimits/read`; Claude sessions outside hostd can also
+ report through `hostd statusline --limits-file`. The token tiles now sum every Claude
+ transcript and Codex rollout on the Mac by day, and the card dropped its breakdown (model
+ split, top tasks, task count) at the user's request. Not shown: Codex usage from other
+ surfaces (`account/usage/read` has it as daily account totals); add if asked.
  On a Claude Max or ChatGPT plan the
  limit, not the cost, is what stops work. Show % used and time to reset (5-hour and weekly
  windows) for Claude and Codex in the Resources tab, and the reset time in item A's
