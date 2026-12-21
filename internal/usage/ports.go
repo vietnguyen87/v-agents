@@ -22,8 +22,6 @@ type Repository interface {
 	// WithoutModel returns rows with no model and no reported cost whose agent session
 	// has a provider session id, in insertion order.
 	WithoutModel(ctx context.Context) ([]PendingModel, error)
-	// TaskTitles returns the title of each listed task that exists, archived ones included.
-	TaskTitles(ctx context.Context, ids []string) (map[string]string, error)
 	// ActiveTasks counts the running and waiting tasks of each provider.
 	ActiveTasks(ctx context.Context) (map[string]int, error)
 }

@@ -60,6 +60,8 @@ agents:
   plan_limit_refresh_minutes: 5    # ask `claude -p /usage` and `codex app-server` for the account's 5-hour and weekly
                                    # limits this often (no model turn, no tokens; each CLI keeps its own sign-in).
                                    # 0 = off: only readings that sessions leave on disk. 2–1440
+  usage_from_all_sessions: true    # agent cards sum every Claude/Codex session on this Mac (terminal, IDE, hostd tasks)
+                                   # from their transcripts/rollouts, by day; false = hostd's tasks only
 
 tmux:
   path: tmux

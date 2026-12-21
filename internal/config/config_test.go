@@ -235,8 +235,8 @@ func TestClaudeStatuslineCommand(t *testing.T) {
 // nothing new).
 func TestPlanLimitRefreshMinutes(t *testing.T) {
 	cfg, err := Load("")
-	if err != nil || cfg.Agents.PlanLimitRefreshMinutes != 5 {
-		t.Fatalf("default %d %v, want 5", cfg.Agents.PlanLimitRefreshMinutes, err)
+	if err != nil || cfg.Agents.PlanLimitRefreshMinutes != 5 || !cfg.Agents.UsageFromAllSessions {
+		t.Fatalf("default %d %v %v, want 5 and usage from all sessions", cfg.Agents.PlanLimitRefreshMinutes, cfg.Agents.UsageFromAllSessions, err)
 	}
 	dir := t.TempDir()
 	for _, c := range []struct {

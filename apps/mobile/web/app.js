@@ -1039,14 +1039,13 @@ function loadResources() { loadAgentCards(); loadHost(); }
 
 // Agent cards: drawn from GET /usage/agents as the host sends them, one card per installed
 // agent and no provider name in this file. Sections without data are left out; nothing is
-// estimated. The period is remembered on this device, an open Details per card in memory.
+// estimated. The period is remembered on this device.
 const PERIOD_NEXT = { today: '7d', '7d': 'all' };
 const PERIOD_WORDS = { today: ['today', 'today'], '7d': ['in 7 days', '7 days'], all: ['yet', 'all'] };
 let agentPeriod = store.get('agentPeriod', 'today');
 const isPeriod = (p) => Object.hasOwn(PERIOD_WORDS, p);
 if (!isPeriod(agentPeriod)) agentPeriod = 'today';
 let agentCards = null; let agentCardsReq = 0; let usageReload = 0;
-const agentOpen = new Set();
 const fmtCount = (n) => {
   if (n < 1000) return String(n);
   const [d, u] = n < 999_500 ? [1e3, 'K'] : [1e6, 'M']; const v = n / d; // 999,999 is "1M", not "1000K"
@@ -1063,8 +1062,6 @@ const spanText = (ms) => {
   return d ? `${d}d ${h}h` : h ? `${h}h ${m % 60}m` : `${m}m`;
 };
 const windowText = (min, name) => (!min ? name : min === 10080 ? 'Week' : min % 1440 === 0 ? `${min / 1440}d` : min % 60 === 0 ? `${min / 60}h` : `${min}m`);
-// modelText drops the agent's own name from a model ("claude-opus-5-5" → "opus-5-5") when a name is left.
-const modelText = (model, provider) => { const rest = model.startsWith(`${provider}-`) ? model.slice(provider.length + 1) : ''; return /[a-z]/i.test(rest) ? rest : model; };
 
 function limitRowHtml(l, now, name) {
   const win = esc(windowText(l.window_minutes, l.window)); const reset = new Date(l.resets_at);
@@ -1092,24 +1089,12 @@ function agentCardHtml(a, period, now) {
     html += `<div class="limits">${a.limits.map((l) => limitRowHtml(l, now, name)).join('')}
       <div class="meta">As of ${whenText(seen, now)} (${spanText(now - seen)} ago), from ${esc(name)}.</div></div>`;
   }
-  if (!t.tasks) {
+  if (!t.output_tokens && !t.input_tokens && !t.cache_read_tokens && !t.cache_creation_tokens) {
     const next = PERIOD_NEXT[period];
-    return `${html}<div class="empty-period"><span>No ${esc(name)} sessions ${PERIOD_WORDS[period][0]}.</span>${next ? `<button class="btn small" data-period="${next}">Show ${PERIOD_WORDS[next][1]}</button>` : ''}</div>`;
+    return `${html}<div class="empty-period"><span>No ${esc(name)} usage ${PERIOD_WORDS[period][0]}.</span>${next ? `<button class="btn small" data-period="${next}">Show ${PERIOD_WORDS[next][1]}</button>` : ''}</div>`;
   }
   const tile = (num, lbl) => `<div class="tile"><div class="num">${num}</div><div class="lbl">${lbl}</div></div>`;
-  html += `<div class="tiles">${tile(fmtCount(t.output_tokens), 'Output')}${tile(fmtCount(t.input_tokens), 'Input, uncached')}${tile(t.cache_hit_percent == null ? '—' : `${Math.round(t.cache_hit_percent)}%`, 'Cache hit')}</div>`;
-  const pct = (n) => (t.output_tokens ? Math.round(n / t.output_tokens * 100) : 0);
-  const models = a.by_model.map((m, i) => ({ ...m, short: modelText(m.model, a.provider), c: `c${Math.min(i, 3)}` }));
-  const tasks = `${t.tasks} task${t.tasks === 1 ? '' : 's'}`;
-  const open = agentOpen.has(a.provider);
-  if (open) {
-    html += `<div><div class="sub">Output by model · from the transcripts</div>
-      <div class="stack" role="img" aria-label="${esc(models.map((m) => `${m.short} ${pct(m.output_tokens)} percent`).join(', '))}">${models.map((m) => `<i class="${m.c}" data-w="${pct(m.output_tokens)}"></i>`).join('')}</div>
-      <div class="legend">${models.map((m) => `<span><i class="${m.c}" aria-hidden="true"></i><b>${esc(m.short)}</b> ${fmtCount(m.output_tokens)} · ${pct(m.output_tokens)}%</span>`).join('')}</div></div>
-      ${a.top_tasks.length ? `<div><div class="sub">Top tasks by output</div>${a.top_tasks.map((x) => `<button class="top-task" data-open-task="${esc(x.task_id)}"><span class="t">${esc(x.title || short(x.task_id))}</span><span class="meta">${fmtCount(x.output_tokens)}</span><span aria-hidden="true">›</span></button>`).join('')}</div>` : ''}`;
-  }
-  const sum = open ? `${tasks} ${PERIOD_WORDS[period][0]}` : [...models.slice(0, 2).map((m) => `<b>${esc(m.short)}</b> ${pct(m.output_tokens)}%`), tasks].join(' · ');
-  return `${html}<button class="details-toggle" data-agent="${esc(a.provider)}" aria-expanded="${open}"><span class="sum">${sum}</span><span class="go">${open ? 'Hide details ▴' : 'Details ▾'}</span></button>`;
+  return `${html}<div class="tiles">${tile(fmtCount(t.output_tokens), 'Output')}${tile(fmtCount(t.input_tokens), 'Input, uncached')}${tile(t.cache_hit_percent == null ? '—' : `${Math.round(t.cache_hit_percent)}%`, 'Cache hit')}</div>`;
 }
 
 function drawAgentCards() {
@@ -1820,12 +1805,6 @@ document.addEventListener('click', async (e) => {
   if (S.focusTask && e.target.closest('#inboxList')) S.focusTask = null; // the user took over
   const tab = e.target.closest('#tabbar button'); if (tab) { showTab(tab.dataset.tab); return; }
   const per = e.target.closest('#agentPeriod button, #agentCards [data-period]'); if (per) { setAgentPeriod(per.dataset.p || per.dataset.period); return; }
-  const tog = e.target.closest('#agentCards .details-toggle');
-  if (tog) {
-    const p = tog.dataset.agent; if (!agentOpen.delete(p)) agentOpen.add(p);
-    drawAgentCards(); $(`#agentCards .details-toggle[data-agent="${CSS.escape(p)}"]`)?.focus(); return;
-  }
-  const topTask = e.target.closest('#agentCards [data-open-task]'); if (topTask) { openTask(topTask.dataset.openTask); return; }
   const tf = e.target.closest('#taskFilter button');
   if (tf) { S.taskFilter = tf.dataset.f; $$('#taskFilter button').forEach((b) => b.classList.toggle('on', b === tf)); loadTasks(); return; }
   const inf = e.target.closest('#inboxFilter button');

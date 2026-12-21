@@ -23,6 +23,7 @@ type Tracker struct {
 	lastLimit map[string]limitWrite // provider -> last reading RecordLimits wrote
 
 	onLimits func(ctx context.Context, provider string) // nil: nobody is told
+	sessions map[string]map[string]sessionFile          // provider -> session file -> its days (ScanSessions)
 }
 
 // limitWrite is a reading RecordLimits wrote: its numbers and when.
@@ -35,7 +36,7 @@ type limitWrite struct {
 const limitRewrite = time.Minute
 
 func NewTracker(repo Repository, limits LimitStore, now domain.Clock) *Tracker {
-	return &Tracker{repo: repo, limits: limits, now: now, lastLimit: map[string]limitWrite{}}
+	return &Tracker{repo: repo, limits: limits, now: now, lastLimit: map[string]limitWrite{}, sessions: map[string]map[string]sessionFile{}}
 }
 
 // OnLimitsChanged sets f to run after RecordLimits stored a provider's limits with a new

@@ -298,6 +298,11 @@ func (a *App) Serve(ctx context.Context) error {
 		})
 	}
 	every(time.Minute, "reading the agents' plan limits", a.Usage.RecordLocalLimits)
+	if a.Cfg.Agents.UsageFromAllSessions {
+		every(time.Minute, "reading the agents' session files", func(ctx context.Context, ps []agent.Provider) error {
+			return a.Usage.ScanSessions(ctx, ps, time.Local)
+		})
+	}
 	if m := a.Cfg.Agents.PlanLimitRefreshMinutes; m > 0 {
 		every(time.Duration(m)*time.Minute, "asking the agents for their plan limits", a.Usage.RecordFetchedLimits)
 	}

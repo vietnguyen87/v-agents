@@ -528,6 +528,11 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
   reader above then takes; a result that shows a model turn turns the refresh off until restart)
   and `codex app-server` → `account/rateLimits/read` (Codex's IDE protocol; observed now).
   hostd never reads or refreshes either agent's tokens.
+- The agent cards' token tiles cover the whole Mac (`agents.usage_from_all_sessions`, default on,
+  off in the sandbox): every minute hostd lists Claude's transcripts and Codex's rollouts and
+  re-reads only files whose time or size changed (the first pass reads all of them, ~2 s for
+  ~900 MB), splitting each file's tokens by host-local day. The days live in memory only;
+  task rows (`agent_usage`) still back each task's own usage and the `GET /usage` totals.
 - Task diffs: tasks without a worktree work in the repository itself, so their diff includes
   changes made outside the task. A single line longer than 256 KB is dropped when a patch is
   cut. Files inside a nested git repository are not listed. Redaction turns a multi-line private

@@ -19,7 +19,6 @@ type memRepo struct {
 	since    time.Time
 	err      error
 	pending  []PendingModel
-	titles   map[string]string
 	active   map[string]int
 	replaces int
 }
@@ -67,16 +66,6 @@ func (m *memRepo) ForTask(_ context.Context, taskID string) ([]domain.AgentUsage
 }
 
 func (m *memRepo) WithoutModel(context.Context) ([]PendingModel, error) { return m.pending, m.err }
-
-func (m *memRepo) TaskTitles(_ context.Context, ids []string) (map[string]string, error) {
-	out := map[string]string{}
-	for _, id := range ids {
-		if v, ok := m.titles[id]; ok {
-			out[id] = v
-		}
-	}
-	return out, m.err
-}
 
 func (m *memRepo) ActiveTasks(context.Context) (map[string]int, error) { return m.active, m.err }
 

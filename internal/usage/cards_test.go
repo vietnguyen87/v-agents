@@ -36,7 +36,7 @@ func TestCardsPeriodStart(t *testing.T) {
 		want time.Time
 	}{
 		{PeriodToday, time.Date(2026, 12, 19, 17, 0, 0, 0, time.UTC)},
-		{Period7Days, now.Add(-7 * 24 * time.Hour)},
+		{Period7Days, time.Date(2026, 12, 13, 17, 0, 0, 0, time.UTC)}, // midnight of 14/12, six days before today
 		{PeriodAll, time.Time{}},
 	} {
 		repo := &memRepo{}
@@ -56,21 +56,18 @@ func TestCardsPeriodStart(t *testing.T) {
 	}
 }
 
-// One card per installed agent in the given order; an agent with no rows has zero totals;
-// rows of an agent that is not installed are not shown. by_model groups by the stored
-// model ("" → "unknown") ordered by output; top_tasks holds the three largest tasks.
+// One card per installed agent in the given order; an agent never scanned sums hostd's task
+// rows (zero with none); rows of an agent that is not installed are not shown; limits are the
+// stored windows, stale once their reset passed.
 func TestCardsBuildsOneCardPerAgent(t *testing.T) {
 	now := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 	repo := &memRepo{
 		rows: []domain.AgentUsage{
 			{TaskID: "a", Provider: "claude", SessionID: "s1", Model: "claude-opus-5-5", InputTokens: 1000, OutputTokens: 20, CacheReadTokens: 900000, CacheCreationTokens: 30000},
 			{TaskID: "a", Provider: "claude", SessionID: "s1", Model: "claude-sonnet-5-5", InputTokens: 200, OutputTokens: 10},
-			{TaskID: "b", Provider: "claude", SessionID: "s2", OutputTokens: 5},
-			{TaskID: "c", Provider: "claude", SessionID: "s3", Model: "claude-opus-5-5", OutputTokens: 40},
-			{TaskID: "d", Provider: "claude", SessionID: "s4", Model: "claude-opus-5-5", OutputTokens: 1},
+			{TaskID: "b", Provider: "claude", SessionID: "s2", OutputTokens: 46},
 			{TaskID: "e", Provider: "gemini", SessionID: "s5", OutputTokens: 99},
 		},
-		titles: map[string]string{"a": "Task A", "b": "Task B"},
 		active: map[string]int{"claude": 2, "gemini": 1},
 	}
 	lim := &memLimits{saved: map[string][]domain.PlanLimit{"codex": {
@@ -90,40 +87,29 @@ func TestCardsBuildsOneCardPerAgent(t *testing.T) {
 		t.Errorf("claude header = %+v", c)
 	}
 	tot := c.Totals
-	if tot.Tasks != 4 || tot.InputTokens != 1200 || tot.OutputTokens != 76 || tot.CacheReadTokens != 900000 || tot.CacheCreationTokens != 30000 {
+	if tot.InputTokens != 1200 || tot.OutputTokens != 76 || tot.CacheReadTokens != 900000 || tot.CacheCreationTokens != 30000 {
 		t.Errorf("claude totals = %+v", tot)
 	}
 	if tot.CacheHitPercent == nil || *tot.CacheHitPercent != 96.6 {
 		t.Errorf("cache hit = %v, want 96.6 (900000 of 931200 input)", tot.CacheHitPercent)
 	}
-	wantModels := []ModelShare{{"claude-opus-5-5", 61, 3}, {"claude-sonnet-5-5", 10, 1}, {"unknown", 5, 1}}
-	if len(c.ByModel) != 3 || c.ByModel[0] != wantModels[0] || c.ByModel[1] != wantModels[1] || c.ByModel[2] != wantModels[2] {
-		t.Errorf("by model = %+v\nwant       %+v", c.ByModel, wantModels)
-	}
-	wantTop := []TopTask{{"c", "", 40}, {"a", "Task A", 30}, {"b", "Task B", 5}}
-	if len(c.TopTasks) != 3 || c.TopTasks[0] != wantTop[0] || c.TopTasks[1] != wantTop[1] || c.TopTasks[2] != wantTop[2] {
-		t.Errorf("top tasks = %+v\nwant        %+v", c.TopTasks, wantTop)
-	}
-
 	x := got.Agents[1]
-	if x.Totals.Tasks != 0 || x.Totals.CacheHitPercent != nil || x.Totals.ReportedCostUSD != nil || x.RunningTasks != 0 {
+	if x.Totals.OutputTokens != 0 || x.Totals.CacheHitPercent != nil || x.RunningTasks != 0 {
 		t.Errorf("codex totals = %+v, want zero with no cache hit figure", x.Totals)
-	}
-	if x.ByModel == nil || x.TopTasks == nil || len(x.ByModel)+len(x.TopTasks) != 0 {
-		t.Errorf("codex lists = %v %v, want empty (encoded as [])", x.ByModel, x.TopTasks)
 	}
 	if len(x.Limits) != 2 || x.Limits[0].Window != "primary" || x.Limits[0].Stale || !x.Limits[1].Stale || x.Limits[1].UsedPercent != 2 {
 		t.Errorf("codex limits = %+v, want primary fresh and secondary stale (its reset has passed)", x.Limits)
 	}
-
 	raw, _ := json.Marshal(got)
-	for _, k := range []string{`"period":"all"`, `"agents":[`, `"running_tasks":2`, `"cache_hit_percent":96.6`, `"by_model":[`, `"top_tasks":[`,
-		`"cost_complete":false`, `"reported_cost_usd":null`, `"window_minutes":300`, `"stale":true`, `"resets_at":"`, `"observed_at":"`, `"task_id":"c"`} {
+	for _, k := range []string{`"period":"all"`, `"agents":[`, `"running_tasks":2`, `"cache_hit_percent":96.6`,
+		`"window_minutes":300`, `"stale":true`, `"resets_at":"`, `"observed_at":"`} {
 		if !strings.Contains(string(raw), k) {
 			t.Errorf("JSON lacks %s: %s", k, raw)
 		}
 	}
-	if strings.Contains(string(raw), `"since"`) {
-		t.Errorf("period all must have no since: %s", raw)
+	for _, k := range []string{`"since"`, `"by_model"`, `"top_tasks"`, `"tasks"`} {
+		if strings.Contains(string(raw), k) {
+			t.Errorf("JSON holds %s: %s", k, raw)
+		}
 	}
 }

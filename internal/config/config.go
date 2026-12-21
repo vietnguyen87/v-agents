@@ -201,6 +201,10 @@ type AgentsConfig struct {
 	// limits (`claude -p /usage`, `codex app-server`), so the cards hold after a reset with no
 	// session since; 0 turns it off and leaves only the readings sessions leave on disk.
 	PlanLimitRefreshMinutes int `yaml:"plan_limit_refresh_minutes"`
+	// UsageFromAllSessions makes the agent cards sum every session the agents keep on disk
+	// (Claude's transcripts, Codex's rollouts: terminal, IDE and hostd's tasks), read every
+	// minute; false sums hostd's own tasks only.
+	UsageFromAllSessions bool `yaml:"usage_from_all_sessions"`
 }
 
 type TmuxConfig struct {
@@ -296,6 +300,7 @@ func Default() Config {
 			ClaudePermissionMode:    "default",
 			StallAlertMinutes:       5,
 			PlanLimitRefreshMinutes: 5,
+			UsageFromAllSessions:    true,
 		},
 		Tmux:      TmuxConfig{Path: "tmux", SocketName: "personal-ai-workspace", SessionPrefix: "pa-", Width: 120, Height: 40, HistoryLimit: 10000},
 		Resources: ResourceConfig{SampleIntervalSeconds: 15, CPUPercentThreshold: 90, MemoryPercentThreshold: 90, DiskPercentThreshold: 90, AlertCooldownSeconds: 600, MetricRetentionHours: 72},
