@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -368,5 +369,37 @@ func TestRecordLimitsSkipsAnUnchangedReadingWithinAMinute(t *testing.T) {
 	}
 	if err := tr.RecordLimits(ctx, "claude", nil); err != nil || lim.saves != 3 {
 		t.Fatalf("an empty reading wrote: %d, %v", lim.saves, err)
+	}
+}
+
+// limitReader is a provider that keeps plan limits on disk.
+type limitReader struct {
+	agent.Provider
+	id     string
+	limits []agent.Limit
+	err    error
+}
+
+func (l limitReader) ID() string                          { return l.id }
+func (l limitReader) LocalLimits() ([]agent.Limit, error) { return l.limits, l.err }
+
+// Each reader's limits are kept under its provider; a provider that is no reader is
+// skipped, and one reader's error neither stops the others nor goes unreported.
+func TestRecordLocalLimits(t *testing.T) {
+	ctx := context.Background()
+	lim := &memLimits{}
+	tr := NewTracker(&memRepo{}, lim, fixed)
+	reading := []agent.Limit{{Window: "five_hour", UsedPercent: 2, WindowMinutes: 300, ResetsAt: at.Add(time.Hour), ObservedAt: at}}
+	err := tr.RecordLocalLimits(ctx, []agent.Provider{
+		limitReader{id: "broken", err: errors.New("permission denied")},
+		fakeProvider{},
+		limitReader{id: "claude", limits: reading},
+	})
+	if err == nil || !strings.Contains(err.Error(), "broken: permission denied") {
+		t.Fatalf("err = %v; want the broken reader's error", err)
+	}
+	want := []domain.PlanLimit{domain.PlanLimit(reading[0])}
+	if !slices.Equal(lim.saved["claude"], want) || len(lim.saved) != 1 {
+		t.Fatalf("saved %+v, want claude's reading only", lim.saved)
 	}
 }

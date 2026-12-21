@@ -171,21 +171,30 @@ func fileURLPath(s string) string {
 	return u.Path
 }
 
-// openRollout opens a rollout path from a hook payload only when it is a regular
-// rollout-*.jsonl file under $CODEX_HOME/sessions (default ~/.codex/sessions), never
-// blocking on a FIFO and never following a final symlink.
-func openRollout(path string) (*os.File, error) {
+// sessionsRoot is $CODEX_HOME/sessions (default ~/.codex/sessions) with symlinks resolved.
+func sessionsRoot() (string, error) {
 	home := os.Getenv("CODEX_HOME")
 	if home == "" {
 		h, err := os.UserHomeDir()
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		home = filepath.Join(h, ".codex")
 	}
 	root, err := filepath.EvalSymlinks(filepath.Join(home, "sessions"))
 	if err != nil {
-		return nil, errors.New("codex sessions directory not found")
+		return "", errors.New("codex sessions directory not found")
+	}
+	return root, nil
+}
+
+// openRollout opens a rollout path from a hook payload only when it is a regular
+// rollout-*.jsonl file under $CODEX_HOME/sessions (default ~/.codex/sessions), never
+// blocking on a FIFO and never following a final symlink.
+func openRollout(path string) (*os.File, error) {
+	root, err := sessionsRoot()
+	if err != nil {
+		return nil, err
 	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {

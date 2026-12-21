@@ -319,6 +319,9 @@ what the Resources tab's agent cards draw, already summed:
 - `limits`: the newest plan-limit reading of each window, whatever the period, shortest window
   first. Window names are the agent's own (Codex: `primary`, `secondary`). `stale`: `resets_at`
   has passed, so `used_percent` no longer holds. An agent that never reported limits has `[]`.
+  Readings come from hostd's tasks and, every minute, from the agents' own files on the Mac
+  (Claude Code's cached usage, the newest Codex rollout), whichever is newer; `observed_at` is
+  when the agent took the reading, so an old cache shows as old.
 - Numbers are only what the agents reported: nothing is estimated.
 
 `GET /api/v1/tasks/{id}` `usage` holds one row per session and model (`model`, `""` when the

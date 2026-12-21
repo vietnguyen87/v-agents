@@ -432,7 +432,14 @@ of the agent's latest response); D, E and I are built and tested together.
  (limits with reset time and countdown, a stale window hatched, today / 7 days / all tokens,
  output by model, top tasks). Claude's 5-hour and weekly readings come from Claude Code's status
  line in hostd's tasks (`hostd statusline`, which then prints the owner's own line); Claude's
- per-model weekly window is not in the status line, and sessions opened outside hostd report none.
+ per-model weekly window is not in the status line.
+ **Before any task (2026-12-21):** hostd also reads, every minute, the usage Claude Code caches
+ in `~/.claude.json` and the newest Codex rollout, so the cards show limits with no hostd task
+ run. Chosen over calling the usage APIs with the sign-in tokens (always fresh, but it reads the
+ Keychain and could rotate Claude Code's token). Limit: Claude Code refreshes its cache only when
+ it reads the usage (measured: still 09:41 at 13:00 on 2026-12-21 with a session open), so a
+ Claude reading can be hours old; the card says how old. Revisit the token route if, after a
+ week, Claude's "As of" is usually over an hour old when the app is opened.
  On a Claude Max or ChatGPT plan the
  limit, not the cost, is what stops work. Show % used and time to reset (5-hour and weekly
  windows) for Claude and Codex in the Resources tab, and the reset time in item A's

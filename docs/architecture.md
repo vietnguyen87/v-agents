@@ -510,6 +510,13 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
   kept are split by model once at start when the session's Claude transcript still holds exactly
   their numbers; the others stay `unknown`. Plan limits are kept per provider and window in
   `application_settings` (`usage.limits.<provider>`), newest reading wins.
+- Plan limits are also read every minute from what the agents keep on disk, so they show before
+  any task runs (read only, no network, no sign-in token): Claude Code's last fetched usage in
+  `~/.claude.json` (`cachedUsageUtilization`, only when it belongs to the signed-in account;
+  observed at its `fetchedAtMs`, which Claude Code refreshes when it reads the usage, not on
+  every request) and the newest Codex rollout under `$CODEX_HOME/sessions`. Both are internal
+  formats (Claude Code 2.1.334, codex-cli 0.177.3): an unknown shape gives no reading, not an
+  error. The in-process sandbox reads them too, into its own temporary database.
 - Task diffs: tasks without a worktree work in the repository itself, so their diff includes
   changes made outside the task. A single line longer than 256 KB is dropped when a patch is
   cut. Files inside a nested git repository are not listed. Redaction turns a multi-line private

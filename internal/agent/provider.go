@@ -170,6 +170,13 @@ type TranscriptCommandReader interface {
 	TranscriptCommandRuns(path string, from int64) ([]CommandRun, int64, error)
 }
 
+// LimitReader is implemented by providers whose agent keeps its latest plan-limit reading
+// on disk outside hostd's tasks, so the limits are known before any task runs. A reader
+// that finds no reading, or a format it does not know, returns nil without an error.
+type LimitReader interface {
+	LocalLimits() ([]Limit, error)
+}
+
 // Registry holds the configured providers.
 type Registry struct {
 	mu        sync.RWMutex
@@ -204,6 +211,18 @@ func (r *Registry) Get(id string) (Provider, error) {
 	return p, nil
 }
 
+// All returns every registered provider, sorted by ID.
+func (r *Registry) All() []Provider {
+	r.mu.RLock()
+	ps := make([]Provider, 0, len(r.providers))
+	for _, p := range r.providers {
+		ps = append(ps, p)
+	}
+	r.mu.RUnlock()
+	sort.Slice(ps, func(i, j int) bool { return ps[i].ID() < ps[j].ID() })
+	return ps
+}
+
 // Status describes a provider for clients.
 type Status struct {
 	Capabilities
@@ -228,13 +247,7 @@ func (r *Registry) Detect(p Provider) (bool, string) {
 
 // List returns every provider with availability, sorted by ID.
 func (r *Registry) List() []Status {
-	r.mu.RLock()
-	ps := make([]Provider, 0, len(r.providers))
-	for _, p := range r.providers {
-		ps = append(ps, p)
-	}
-	r.mu.RUnlock()
-	sort.Slice(ps, func(i, j int) bool { return ps[i].ID() < ps[j].ID() })
+	ps := r.All()
 	out := make([]Status, 0, len(ps))
 	for _, p := range ps {
 		ok, ver := r.Detect(p)
