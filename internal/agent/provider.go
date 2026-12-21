@@ -7,6 +7,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -31,7 +32,11 @@ type Capabilities struct {
 	TerminalApproval     bool     `json:"terminal_approval"`
 	UsageTokens          bool     `json:"usage_tokens"`
 	UsageCost            bool     `json:"usage_cost"`
-	Notes                []string `json:"notes"`
+	// Model: a task may name the model the agent runs (passed to the CLI as given).
+	Model bool `json:"model"`
+	// Efforts are the reasoning-effort values a task may choose; empty: the provider takes none.
+	Efforts []string `json:"efforts"`
+	Notes   []string `json:"notes"`
 }
 
 // LaunchRequest is everything a provider needs to build its command line.
@@ -44,8 +49,15 @@ type LaunchRequest struct {
 	ResumeSessionID string // provider session to resume, empty for a new session
 	// HookCommand returns a shell command line that forwards a provider hook event
 	// for this task to the daemon.
-	HookCommand     func(event string) string
-	ApprovalTimeout time.Duration
+	HookCommand func(event string) string
+	// StatusLineCommand is the shell command line of hostd's status line (`hostd statusline`),
+	// for agents that run a status line command; "" sets none.
+	StatusLineCommand string
+	ApprovalTimeout   time.Duration
+	// Model and Effort are the task's choices; "" keeps the agent's own default. Each is
+	// passed to the CLI as one argv element.
+	Model  string
+	Effort string
 }
 
 // Launch is the command the session manager runs inside a tmux pane.
@@ -58,6 +70,7 @@ type Launch struct {
 }
 
 // Usage is provider-reported consumption. Nil CostUSD means the provider gave no cost.
+// InputTokens never includes cached input: that is CacheReadTokens.
 type Usage struct {
 	InputTokens         int64
 	OutputTokens        int64
@@ -65,6 +78,39 @@ type Usage struct {
 	CacheCreationTokens int64
 	CostUSD             *float64
 	Source              string
+	// SourceFile names the transcript or rollout file the counters were read from, when they
+	// are cumulative for that file (a resumed session reads the same file again); "" when
+	// they cover one run only.
+	SourceFile string
+	// ByModel splits the counters above by the model the agent named in its transcript;
+	// empty when the source names none. When set, the counters are its sums.
+	ByModel []ModelUsage
+	// Limits are the plan-limit windows the agent reported with this reading, account-wide.
+	Limits []Limit
+}
+
+// ModelUsage is one model's share of a session's usage.
+type ModelUsage struct {
+	Model               string
+	InputTokens         int64
+	OutputTokens        int64
+	CacheReadTokens     int64
+	CacheCreationTokens int64
+}
+
+// Limit is one plan-limit window as the agent reported it.
+type Limit struct {
+	Window        string // the agent's own name for it, such as "primary"
+	UsedPercent   float64
+	WindowMinutes int
+	ResetsAt      time.Time
+	ObservedAt    time.Time // when the agent wrote the reading
+}
+
+// TranscriptLocator is implemented by providers that can find a session's transcript
+// from the provider's session id, for sessions whose transcript path no hook reported.
+type TranscriptLocator interface {
+	TranscriptFor(providerSessionID string) (string, bool)
 }
 
 // UsageSource points at provider artifacts that may contain usage data.
@@ -125,6 +171,21 @@ type TranscriptCommandReader interface {
 	TranscriptCommandRuns(path string, from int64) ([]CommandRun, int64, error)
 }
 
+// LimitReader is implemented by providers whose agent keeps its latest plan-limit reading
+// on disk outside hostd's tasks, so the limits are known before any task runs. A reader
+// that finds no reading, or a format it does not know, returns nil without an error.
+type LimitReader interface {
+	LocalLimits() ([]Limit, error)
+}
+
+// LimitFetcher is implemented by providers whose agent CLI can be asked for the account's
+// current plan limits, so the limits hold even when no session ran since a reset. The CLI
+// keeps its own sign-in: hostd never reads or refreshes the agent's tokens. No reading, or
+// an answer in a shape it does not know, is nil without an error.
+type LimitFetcher interface {
+	FetchLimits(ctx context.Context) ([]Limit, error)
+}
+
 // Registry holds the configured providers.
 type Registry struct {
 	mu        sync.RWMutex
@@ -159,6 +220,18 @@ func (r *Registry) Get(id string) (Provider, error) {
 	return p, nil
 }
 
+// All returns every registered provider, sorted by ID.
+func (r *Registry) All() []Provider {
+	r.mu.RLock()
+	ps := make([]Provider, 0, len(r.providers))
+	for _, p := range r.providers {
+		ps = append(ps, p)
+	}
+	r.mu.RUnlock()
+	sort.Slice(ps, func(i, j int) bool { return ps[i].ID() < ps[j].ID() })
+	return ps
+}
+
 // Status describes a provider for clients.
 type Status struct {
 	Capabilities
@@ -183,13 +256,7 @@ func (r *Registry) Detect(p Provider) (bool, string) {
 
 // List returns every provider with availability, sorted by ID.
 func (r *Registry) List() []Status {
-	r.mu.RLock()
-	ps := make([]Provider, 0, len(r.providers))
-	for _, p := range r.providers {
-		ps = append(ps, p)
-	}
-	r.mu.RUnlock()
-	sort.Slice(ps, func(i, j int) bool { return ps[i].ID() < ps[j].ID() })
+	ps := r.All()
 	out := make([]Status, 0, len(ps))
 	for _, p := range ps {
 		ok, ver := r.Detect(p)
@@ -202,6 +269,16 @@ func (r *Registry) List() []Status {
 func SupportsMode(p Provider, mode string) bool {
 	for _, m := range p.Capabilities().Modes {
 		if m == mode {
+			return true
+		}
+	}
+	return false
+}
+
+// TakesEffort reports whether effort is one of the values the capabilities list.
+func (c Capabilities) TakesEffort(effort string) bool {
+	for _, e := range c.Efforts {
+		if e == effort {
 			return true
 		}
 	}

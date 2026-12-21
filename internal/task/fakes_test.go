@@ -528,8 +528,22 @@ func (a memAudit) Record(ctx context.Context, actor, action, target, detail stri
 
 // recUsage implements UsageRecorder.
 type recUsage struct {
-	mu   sync.Mutex
-	runs []string // "task session in/out"
+	mu     sync.Mutex
+	runs   []string // "task session in/out"
+	limits map[string][]agent.Limit
+}
+
+func (u *recUsage) RecordLimits(_ context.Context, provider string, l []agent.Limit) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if len(l) == 0 {
+		return nil
+	}
+	if u.limits == nil {
+		u.limits = map[string][]agent.Limit{}
+	}
+	u.limits[provider] = l
+	return nil
 }
 
 func (u *recUsage) Record(_ context.Context, taskID, _, sessionID string, x *agent.Usage) error {
@@ -699,13 +713,15 @@ type fakeProvider struct {
 	launchErr error
 	usage     *agent.Usage
 	launches  []agent.LaunchRequest
+	model     bool     // takes a model
+	efforts   []string // effort values it takes
 }
 
 func (p *fakeProvider) ID() string { return p.id }
 
 func (p *fakeProvider) Capabilities() agent.Capabilities {
 	return agent.Capabilities{Provider: p.id, DisplayName: "Fake " + p.id, Resume: p.resume,
-		Modes: []string{agent.ModeInteractive, agent.ModeHeadless}}
+		Modes: []string{agent.ModeInteractive, agent.ModeHeadless}, Model: p.model, Efforts: p.efforts}
 }
 
 func (p *fakeProvider) Detect() (bool, string) { return true, "test" }
@@ -919,6 +935,7 @@ func newTestManager(t *testing.T, edit ...func(*Deps, *Options)) *Manager {
 func worldOf(m *Manager) *world                 { return m.d.Tasks.(memTasks).w }
 func busOf(m *Manager) *event.Bus               { return m.d.Events.(*event.Bus) }
 func runnerOf(m *Manager) *fakeRunner           { return m.d.Runner.(*fakeRunner) }
+func usageOf(m *Manager) *recUsage              { return m.d.Usage.(*recUsage) }
 func approvalsOf(m *Manager) *approval.Manager  { return m.d.Approvals.(*approval.Manager) }
 func inboxOf(m *Manager) *recInbox              { return m.d.Inbox.(*recInbox) }
 func wsOf(m *Manager) *workspace.Manager        { return m.d.Workspace.(*workspace.Manager) }

@@ -29,19 +29,20 @@ dedicated tmux server (`tmux -L personal-ai-workspace`).
 
 | Package | Role (spec §8) |
 |---|---|
-| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, archive and worktree removal (`worktree.go`), monitor loop (with the hourly auto-archive of idle finished tasks), restart recovery, hook handling, check result recording (`checks.go`). Reaches the workspace through one `Workspace` port composed of `Repos`, `GitFacts`, `StartPoints`, `Diffs` and `Worktrees` (`ports.go`) |
+| `task` | Task Manager: lifecycle state machine, launch, queue, cancel, mark done, resume, archive and worktree removal (`worktree.go`), monitor loop (with the hourly auto-archive of idle finished tasks), restart recovery, hook handling, check result recording (`checks.go`), verify runs (`verify.go`, through the `CheckRunner` port). Reaches the workspace through one `Workspace` port composed of `Repos`, `GitFacts`, `StartPoints`, `Diffs` and `Worktrees` (`ports.go`) |
 | `check` | Check classifier: recognises test, build and lint commands in a shell line, and whether their exit status is the check's (`classify.go`) |
 | `session` | Session Manager: tmux wrapper (dedicated socket), in-pane launcher (`run-agent`) |
 | `agent` + `agent/claude`, `agent/codex`, `agent/mock`, `agent/clibin` | Agent Adapter Registry and adapters; capabilities are explicit. `agent/clibin` runs a CLI's `--version` for the claude and codex adapters' `Detect` |
-| `workspace` | Context Manager: repositories (registry through `RepositoryStore`), git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly, category guidance, the hand-off instruction appended to every first prompt (format only, never parsed); read-only task diffs (`diff.go`). It decides which git commands run; `GitRunner` (`ports.go`) runs them |
+| `workspace` | Context Manager: repositories (registry through `RepositoryStore`), git worktrees (`workspace.go`), `.worktreeinclude` copy (`include.go`), worktree removal preview and restore (`cleanup.go`), prompt assembly (title, description, numbered acceptance criteria), category guidance, the hand-off instruction appended to every first prompt (format only, never parsed; one more line asks about each criterion when there are any); read-only task diffs (`diff.go`). It decides which git commands run; `GitRunner` (`ports.go`) runs them |
 | `gitexec` | The hardened git runner: implements `workspace.GitRunner` with real git processes (see [Git runner](#worktree-lifecycle)) |
+| `checkexec` | The verify command runner: implements `task.CheckRunner` with `/bin/sh -c` in a process group of its own, a timeout, an output cap and an allowlisted environment (see [Check results](#check-results)) |
 | `command` | Tool Registry: typed parameter schemas, read/write permission, handlers, EN/VI intent parser, confirmation tokens. Reaches storage and other modules through `command/ports.go` (`HistoryRepository`, `Events`, `Auditor`, narrow `Tasks`, `Usage`, `Host`, `Repositories`) |
 | `approval` | Permission Manager: risk classification (`risk.go`), requests, validation, expiry, in-memory waiters and delivery to waiting provider hooks. Storage through `approval.Repository` (`ports.go`; SQLite adapter `storage/sqlite/approval_repo.go`); time from `domain.Clock` |
 | `event` | Event Manager: persisted in-process bus with global cursor and per-session order |
 | `notification` | Rules only: Inbox entries derived from important events (`inbox.go`), whether an Inbox item is still open and how it ended (`item_state.go`; `api` only loads the approvals, tasks and latest seqs it needs), the Inbox view the phone draws as-is: filters, folding per task, card buttons and whether a card takes a reply (`view.go`, `GET /inbox`), subscription rules (`subscriptions.go`), the alert loop (`alerts.go`) and message composition (`compose.go`). Delivery is behind `notification.Sender`: Web Push to subscribed phones (`notification/webpush/`, which also holds the VAPID key), Teams webhook as fallback (`notification/webhook/`) |
 | `resource` | Resource Monitor: thresholds, alert cooldown, history retention. Reads the host through `resource.Sampler`, storage through `MetricRepository` (`ports.go`) |
 | `sysmetrics` | Host sampler: CPU, memory, disk and load via gopsutil; implements `resource.Sampler`. Also `HostInfo` (`ssh-keygen` fingerprints of the SSH host keys) for `api.HostInfo` |
-| `usage` | Usage Tracker: provider-reported tokens/cost only; storage through `usage.Repository` (`ports.go`) |
+| `usage` | Usage Tracker: provider-reported tokens/cost per session and model, the newest plan-limit readings, and the agent cards (`cards.go`, `GET /usage/agents`); storage through `usage.Repository` and `usage.LimitStore` (`ports.go`) |
 | `power` | Keeps the Mac awake (`caffeinate`) while tasks are active |
 | `security` | Tokens, lockout, audit log, log redaction, filesystem boundaries; storage through `TokenRepository` and `AuditRepository` (`ports.go`) |
 | `storage/sqlite` | SQLite open/migrate/backup/restore, the private row structs (`rows.go`) and one repository per module port (`*_repo.go`, `event_store.go`), `TxRunner` (`tx.go`) |
@@ -68,7 +69,7 @@ flowchart TB
   subgraph outbound[Outbound adapters]
     sqlite["storage/sqlite"]
     session["session (tmux)"]
-    gitexec["gitexec"]
+    gitexec["gitexec · checkexec"]
     agents["agent/claude · codex · mock · clibin"]
     senders["notification/webpush · webhook"]
     sys["power · sysmetrics"]
@@ -141,8 +142,14 @@ Fakes for the ports make the module testable without SQLite, tmux or git.
    Codex CLI gets the same hooks per launch as `-c hooks.<Event>=[…]` overrides (SessionStart,
    UserPromptSubmit, PostToolUse, PermissionRequest, Stop, SessionEnd; no Notification event).
    `~/.codex/config.toml` is never edited.
+   A task's optional model and effort go on every launch and resume: Claude `--model` and
+   `--effort`; Codex `-m` (after the subcommand) and `-c model_reasoning_effort="…"` beside the
+   approval policy. hostd checks the effort against the provider's list and the shape of both
+   values (no leading `-`, spaces or control characters); whether the model exists is up to
+   the agent.
 4. The monitor loop (2 s) checks each active session: dead pane → COMPLETED/FAILED by exit
-   code; missing session → FAILED (lost) + `session.disconnected`.
+   code; missing session → FAILED (lost) + `session.disconnected`; a running interactive task
+   quiet for `agents.stall_alert_minutes` → `agent.stalled` alert, state unchanged.
 
 A quick reply (`POST /tasks/{id}/reply`) moves a waiting task to RUNNING under the transition
 lock before typing it, so a second reply from any phone is refused and every Inbox closes the
@@ -250,8 +257,10 @@ for approval.
 
 ## Check results
 
-Test, build and lint runs come from what the agent reports, so they are recorded, not verified
-(see [security](security.md#observed-check-results)).
+A check run has a `source`. Most come from what the agent reports (`agent`), so they are recorded, not
+verified (see [security](security.md#observed-check-results)). A verify run (`hostd`) is the repository's
+configured command, which hostd runs itself, so its result does not depend on the agent's report (see
+**Verify runs** below).
 
 **Sources**
 
@@ -259,6 +268,7 @@ Test, build and lint runs come from what the agent reports, so they are recorded
 |---|---|---|
 | Claude Code | `PostToolUse`, `PostToolUseFailure` | the Bash call in the hook payload: exit 0 (`PostToolUse`); `Exit code N` or `is_interrupt` (`PostToolUseFailure`) |
 | Codex CLI | `PostToolUse`, `Stop` | new lines of the rollout file named by the hook's `transcript_path` (see below) |
+| hostd (`source: hostd`) | `POST /api/v1/tasks/{id}/verify` | the exit status, duration and output of `workspace.repositories.<name>.verify.command`, run by hostd |
 
 Not recorded: Claude calls that were denied, blocked or timed out, and calls with `run_in_background`.
 `PostToolUseFailure` also moves the task, as `PostToolUse` does: an interrupt in the terminal of an
@@ -272,21 +282,32 @@ interactive Claude task with no approval pending sets WAITING_FOR_INPUT; any oth
 | build | `go build`, npm/pnpm/yarn `build` script, `make build`, `cargo build`, `tsc`, Maven and Gradle build goals |
 | lint | `go vet`, npm/pnpm/yarn `lint` script, `golangci-lint` |
 
+For tasks created with a registered repository, `workspace.repositories.<name>.checks`
+adds up to 10 entries, each with a `command` (1–200 characters) and a `kind` (`test`, `build` or
+`lint`). Built-ins take priority, then the first matching entry wins. After the usual prefix
+stripping (for example, `env CI=yes`), the command must match exactly or be followed by a space
+and arguments. A leading `./` on either side is ignored. For example, `scripts/gate.sh` matches
+`./scripts/gate.sh full` but neither `scripts/gate.sh-old` nor `bash scripts/gate.sh`.
+
 Only the last recognised command in a line is taken. Its result is `pass` or `fail` only when it is the
 line's last statement, not piped or backgrounded, preceded only by `cd …` or plain env assignments joined
 by `&&` or newlines, and no loop or conditional appears anywhere. Otherwise the result is `unknown`, and
 `exit_code` is null. When a `cd` precedes the check, a non-zero status is also `unknown`: it may be the
 `cd`'s, with the check never run (a passing status is still `pass`). An interrupted run is `interrupted`
 whatever the shape. Env prefixes and redirections
-are dropped from the stored text. A command not on this list is not recorded at all.
+are dropped from the stored text. Unrecognised commands are omitted.
 
-**Storage** (`check_runs`, `migrations/0008_check_runs.sql`)
+**Storage** (`check_runs`, `migrations/0008_check_runs.sql`; `source` from `0011_check_run_source.sql`)
 - One row per provider item, so a run read again from a transcript is not stored twice. At most 50 rows per
-  task; the oldest are dropped.
+  task; the oldest are dropped. `source` is `agent` for these rows and for every row stored before
+  migration `0011`; `hostd` for verify runs, whose `ref` is `hostd:<run id>` and `session_id` empty.
+- The check list keeps the newest run per `source`, `kind` and `check`, so a hostd run and an agent run of
+  the same command are separate entries.
 - Output tail only for `fail` and `interrupted`: `security.Redact`, last 2,000 characters.
 - A Codex run whose `cwd` is outside the task's work tree is not stored. The Claude reader sets no `cwd`, so
   this check does not apply to Claude runs.
-- Each stored row publishes `check.recorded` (info). It creates no Inbox item and no push.
+- Each stored row publishes `check.recorded` (info), with `source` in its payload. It creates no Inbox item
+  and no push.
 
 **Codex rollout read** (`internal/agent/codex/rollout.go`)
 - Path: `transcript_path` comes from the agent's hook payload, so it is checked. It must resolve (symlinks
@@ -318,6 +339,38 @@ are dropped from the stored text. A command not on this list is not recorded at 
   when it differs.
 - Limits: 3 s in all (the hook client waits 5 s); more than 2,000 changed paths gives no fingerprint; a file
   over 1 MB counts by size and mtime.
+
+**Verify runs** (`internal/task/verify.go`, adapter `internal/checkexec`)
+- `POST /api/v1/tasks/{id}/verify` (see [API](api.md#verify)). Allowed when no agent turn can be running
+  (WAITING_FOR_INPUT, COMPLETED, FAILED, CANCELLED), the task was created with a registered repository that
+  has `workspace.repositories.<name>.verify`, its work tree is live (the working directory exists in a git
+  repository; a worktree hostd removed is not), and no run of the task is in progress (in memory, under the
+  task manager's lock). Otherwise `ErrInvalidState` (409). The command comes from the configuration only.
+- Before the command starts, hostd takes the work tree's HEAD and fingerprint, as for a Claude run. The
+  command runs at the top of the work tree through the `task.CheckRunner` port: `/bin/sh -c`, its own process
+  group, stdin from `/dev/null`, the allowlisted environment, the last 64 KB of stdout and stderr kept. It does
+  not use tmux or the `SessionRunner` (the monitor reads a task's tmux session as the agent's), does not type
+  into the agent's session, and does not go through the hook endpoint.
+- When it ends: exit 0 → `pass`, else `fail` with the exit code (128 + n for a signal it did not get from
+  hostd). At `timeout_seconds` the whole group is killed: `interrupted`, no exit code. After a normal exit the
+  group is killed too, so a background process the command started does not outlive it. `fail` and
+  `interrupted` keep the redacted last 2,000 characters of output; an interrupted run's last line says why.
+- The task sheet offers the run as its `verify` action ("Run check"), from the same rules
+  (`Lifecycle.VerifyAction`), and as a disabled "Check running…" while a run is in progress. Only a
+  worktree being changed is left out there: reading it waits for the launch lock, so the tap gets the `409`.
+  The web app marks each check row "run by hostd" or "reported by agent" and redraws the sheet when the
+  run's `check.recorded` arrives.
+- While a run is in progress, removing the task's worktree (archive with removal, `worktree/remove`, the
+  auto-archive) is refused. The agent is not held back: a reply or resume may start a turn, and the
+  fingerprint then marks the result stale.
+- hostd stopping: `Manager.Run` returns only after it has killed each running group and stored the run as
+  `interrupted` (`app.Serve` waits for it before closing the database). A hostd that could not do that
+  (killed, crashed, power loss) left `<tasks dir>/<task id>/verify.json`, written when the command started
+  with the run's facts and the group's id and leader start time. The next hostd settles it in `RecoverVerifies`,
+  which `app.Serve` calls only once it has bound its port (the port is the single-instance lock: a second
+  hostd started by mistake fails to bind and leaves the running one's commands alone). It kills the group if
+  its leader is still that process (same id and start time; a reused id has another start time), stores the
+  run as `interrupted`, audits `task.verify_interrupted` and removes the file.
 
 ## Task changes
 
@@ -440,9 +493,46 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
   2 minutes after launch (or while one is announced). The task moves to WAITING_FOR_APPROVAL
   with an `agent.permission_requested` event (payload `terminal_prompt`, no approval id, so the
   Inbox offers Open terminal), and back to RUNNING when the screen clears or a hook arrives.
-  This is the only screen reading; task state otherwise comes from hooks.
-- Interactive Codex sessions report no token usage or cost; headless `codex exec` reports
-  tokens only.
+  It is the only screen reading that changes task state; task state otherwise comes from hooks.
+- Quiet task alert (`agents.stall_alert_minutes`, `internal/task/stall.go`): an interactive
+  RUNNING task with no hook for that long (counted from hostd's start at the earliest) has its
+  visible pane captured on each poll and compared, as a SHA-256 hash kept in memory, with the
+  previous capture. The same screen twice publishes one `agent.stalled` (Inbox item with Open
+  terminal, alerted like waiting for input) and leaves the state alone. A new hook (it moves
+  `last_activity_at`) or a changed screen that then stays for the quiet time arms it again.
+- Interactive Codex sessions report tokens, the model and the plan limits through the rollout
+  file their hooks name (the last `token_count` event, read from the file's last 4 MB, verified
+  with codex-cli 0.177.3); headless `codex exec` reports tokens only. Codex reports no cost.
+- Usage is stored per task session and model (`agent_usage.model`), with the transcript or
+  rollout file the cumulative counts came from (`agent_usage.source_file`, empty for headless
+  runs): a resumed session's rows replace the rows of earlier sessions of the task that read the
+  same file, so a resume is not counted twice. Rows stored before models were
+  kept are split by model once at start when the session's Claude transcript still holds exactly
+  their numbers; the others stay `unknown`. Plan limits are kept per provider and window in
+  `application_settings` (`usage.limits.<provider>`), newest reading wins.
+- Plan limits are also read every minute from what the agents keep on disk, so they show before
+  any task runs (read only, no network, no sign-in token): Claude Code's last fetched usage in
+  `~/.claude.json` (`cachedUsageUtilization`, only when it belongs to the signed-in account;
+  observed at its `fetchedAtMs`, which Claude Code refreshes when it reads the usage, not on
+  every request), the status line file of Claude sessions hostd did not start
+  (`<data_dir>/claude-statusline-limits.json`, written by `hostd statusline --limits-file` after
+  each reply when it is the owner's global status line) and the newest Codex rollout under
+  `$CODEX_HOME/sessions`. Each window keeps the newest reading across sources. These are internal
+  formats (Claude Code 2.1.334, codex-cli 0.177.3): an unknown shape gives no reading, not an
+  error. The in-process sandbox reads them too, into its own temporary database.
+- Every `agents.plan_limit_refresh_minutes` (default 5, 0 = off; off in the sandbox) hostd also
+  asks the agents' CLIs for the account's current limits, so a window that reset with no session
+  since still shows: `claude -p /usage --no-session-persistence --restricted --strict-mcp-config`
+  in `<data_dir>/usage-probe` (a local command: no model turn, no transcript, no user hooks;
+  Claude Code fetches the usage with its own sign-in and rewrites `~/.claude.json`, which the
+  reader above then takes; a result that shows a model turn turns the refresh off until restart)
+  and `codex app-server` → `account/rateLimits/read` (Codex's IDE protocol; observed now).
+  hostd never reads or refreshes either agent's tokens.
+- The agent cards' token tiles cover the whole Mac (`agents.usage_from_all_sessions`, default on,
+  off in the sandbox): every minute hostd lists Claude's transcripts and Codex's rollouts and
+  re-reads only files whose time or size changed (the first pass reads all of them, ~2 s for
+  ~900 MB), splitting each file's tokens by host-local day. The days live in memory only;
+  task rows (`agent_usage`) still back each task's own usage and the `GET /usage` totals.
 - Task diffs: tasks without a worktree work in the repository itself, so their diff includes
   changes made outside the task. A single line longer than 256 KB is dropped when a patch is
   cut. Files inside a nested git repository are not listed. Redaction turns a multi-line private
@@ -456,6 +546,6 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
 - Codex hooks run only after the one-time "Hooks need review" trust (see
   [install.md](install.md#codex-cli-optional)); until then the startup-screen check above is
   what alerts you. Headless `codex exec` skips untrusted hooks silently.
-- Check results are what the agent reported. Only the built-in commands are recorded. Codex results are
+- Check results are what the agent reported. They cover built-in and repository-defined commands. Codex results are
   best effort: they never carry staleness (`stale` is `null`), and about one Codex command in nine has no
   rollout item and is missing (see [Check results](#check-results)).

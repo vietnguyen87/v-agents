@@ -94,7 +94,7 @@ func newGoldenServerConfig(t *testing.T, tmuxScript string, webInput bool) golde
 	bus := testBus(db, log)
 	inbox := testInbox(db, log)
 	approvals := testApprovals(db)
-	use := usage.NewTracker(sqlite.NewUsageRepo(db), domain.SystemClock)
+	use := usage.NewTracker(sqlite.NewUsageRepo(db), sqlite.NewLimitRepo(db), domain.SystemClock)
 	audit := security.NewAuditor(sqlite.NewAuditRepo(db), domain.SystemClock, log)
 	tokens := security.NewTokenStore(sqlite.NewTokenRepo(db), domain.SystemClock, 5, time.Minute)
 	ws := workspace.NewManager(sqlite.NewRepositoryRepo(db), security.NewPathGuard([]string{"/golden/repos"}), gitexec.New(), "/golden/worktrees")

@@ -23,6 +23,7 @@ import (
 	"github.com/vietnguyen87/v-agents/internal/power"
 	"github.com/vietnguyen87/v-agents/internal/resource"
 	"github.com/vietnguyen87/v-agents/internal/task"
+	"github.com/vietnguyen87/v-agents/internal/usage"
 )
 
 func (s *Server) health(c *gin.Context) {
@@ -121,18 +122,20 @@ func (s *Server) listRepos(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	// Each repository carries the isolation a task gets when it does not choose, so the
-	// new-task form can preselect it.
+	// Each repository carries the isolation a task gets when it does not choose, and where
+	// its new worktree starts when the task names no start point ("": the main checkout's
+	// HEAD), so the new-task form can show them.
 	type repoView struct {
 		repositoryDTO
 		Isolation string `json:"isolation"`
+		BaseRef   string `json:"base_ref"`
 	}
 	out := make([]repoView, len(repos))
 	for i, r := range repos {
-		out[i] = repoView{toRepositoryDTO(r), s.d.Tasks.DefaultIsolation(r.Name)}
+		out[i] = repoView{toRepositoryDTO(r), s.d.Tasks.DefaultIsolation(r.Name), s.d.Tasks.DefaultBaseRef(r.Name)}
 	}
 	c.JSON(http.StatusOK, gin.H{"repositories": out, "allowed_roots": s.d.Workspace.Guard().Roots(),
-		"default_isolation": s.d.Tasks.DefaultIsolation(""), "default_base_ref": s.d.Tasks.DefaultBaseRef()})
+		"default_isolation": s.d.Tasks.DefaultIsolation(""), "default_base_ref": s.d.Tasks.DefaultBaseRef("")})
 }
 
 func (s *Server) addRepo(c *gin.Context) {
@@ -212,7 +215,7 @@ func (s *Server) getTask(c *gin.Context) {
 	events, _ := s.d.Bus.List(c.Request.Context(), event.Query{TaskID: t.ID, Limit: 200, Latest: true})
 	// The sheet shows these buttons and offers a reply box only when can_reply.
 	resp := gin.H{"task": toTaskDTONamed(t, s.repositories(c.Request.Context())),
-		"actions": task.Actions(t, worktreeLive(t)), "can_reply": canReply(t, s.d.Config.Terminal.WebInputEnabled), "notifications": mapAll(notes, toNotificationDTO), "approvals": mapAll(approvals, toApprovalDTO),
+		"actions": task.Actions(t, worktreeLive(t), s.d.Tasks.VerifyAction(c.Request.Context(), t)), "can_reply": canReply(t, s.d.Config.Terminal.WebInputEnabled), "notifications": mapAll(notes, toNotificationDTO), "approvals": mapAll(approvals, toApprovalDTO),
 		"usage": mapAll(use, toAgentUsageDTO), "events": mapAll(events, toEventDTO)}
 	if t.SessionID != "" {
 		if live, err := s.d.Tasks.LiveSession(c.Request.Context(), t.SessionID); err == nil {
@@ -249,6 +252,30 @@ func (s *Server) taskChecks(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, toCheckListDTO(l))
+}
+
+// verifyTask starts the task's repository's verify command, which hostd runs itself in the
+// task's work tree. The command comes from the configuration only: a body that names one, or
+// anything else, is refused.
+func (s *Server) verifyTask(c *gin.Context) {
+	var body map[string]json.RawMessage
+	if !optionalJSON(c, &body) {
+		return
+	}
+	if _, ok := body["command"]; ok {
+		fail(c, errors.New("verify runs the command set in the repository's configuration; a request cannot choose it"))
+		return
+	}
+	if len(body) > 0 {
+		fail(c, errors.New("verify takes no parameters"))
+		return
+	}
+	run, err := s.d.Tasks.Verify(writeCtx(c), c.Param("id"), actor(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, toVerifyRunDTO(run))
 }
 
 func (s *Server) taskAction(c *gin.Context, fn func(ctx context.Context, id, actor string) (domain.Task, error)) {
@@ -705,6 +732,28 @@ func (s *Server) usageSummary(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"providers": totals,
 		"note": "Only provider-reported numbers are shown. Costs are not estimated when a provider does not report them."})
+}
+
+// usageAgents serves one card per installed agent, in registry order, summing the period
+// asked for (?period=today|7d|all, default today; "today" starts at the host's midnight).
+func (s *Server) usageAgents(c *gin.Context) {
+	period, ok := usage.ParsePeriod(c.Query("period"))
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "period must be today, 7d or all"})
+		return
+	}
+	var agents []usage.AgentInfo
+	for _, p := range s.d.Providers.List() { // detection is cached by the registry
+		if p.Available {
+			agents = append(agents, usage.AgentInfo{Provider: p.Provider, Version: p.Version})
+		}
+	}
+	cards, err := s.d.Usage.Cards(c.Request.Context(), period, time.Now(), agents)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, cards)
 }
 
 func (s *Server) auditLog(c *gin.Context) {

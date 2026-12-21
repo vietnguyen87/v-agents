@@ -30,6 +30,8 @@ type TaskDTO struct {
 	Category          string            `json:"category"`
 	Mode              string            `json:"mode"`
 	Isolation         string            `json:"isolation"`
+	Model             string            `json:"model"`  // "" = the agent's default
+	Effort            string            `json:"effort"` // "" = the agent's default
 	Status            domain.TaskStatus `json:"status"`
 	StatusReason      string            `json:"status_reason"`
 	Progress          *float64          `json:"progress"`
@@ -44,6 +46,10 @@ type TaskDTO struct {
 	LastActivityAt    time.Time         `json:"last_activity_at"`
 	// WorktreeLive: the task has a worktree hostd has not removed.
 	WorktreeLive bool `json:"worktree_live"`
+
+	// Always an array: [] when the task has none.
+	AcceptanceCriteria []string `json:"acceptance_criteria"`
+
 	// RepoName is where the task works, for people (domain.RepoName). Set on the task list
 	// and the task detail, which know the registered repositories.
 	RepoName string `json:"repo_name,omitempty"`
@@ -55,10 +61,10 @@ func toTaskDTO(t domain.Task) TaskDTO {
 		ID: t.ID, Title: t.Title, Description: t.Description, RepositoryID: t.RepositoryID, RepoPath: t.RepoPath,
 		WorkingDir: t.WorkingDir, Branch: t.Branch, WorktreePath: t.WorktreePath, WorktreeRemovedAt: t.WorktreeRemovedAt,
 		BaseCommit: t.BaseCommit, BaseRef: t.BaseRef, Provider: t.Provider, Category: t.Category, Mode: t.Mode,
-		Isolation: t.Isolation, Status: t.Status, StatusReason: t.StatusReason, Progress: t.Progress,
+		Isolation: t.Isolation, Model: t.Model, Effort: t.Effort, Status: t.Status, StatusReason: t.StatusReason, Progress: t.Progress,
 		SessionID: t.SessionID, ProviderSessionID: t.ProviderSessionID, Archived: t.Archived, ExitCode: t.ExitCode,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt,
-		LastActivityAt: t.LastActivityAt, WorktreeLive: worktreeLive(t),
+		LastActivityAt: t.LastActivityAt, WorktreeLive: worktreeLive(t), AcceptanceCriteria: nonNilStrings(t.AcceptanceCriteria),
 	}
 }
 
@@ -149,6 +155,7 @@ func toSessionStatusDTO(s task.SessionStatus) sessionStatusDTO {
 // checkRunDTO is a recorded check run as GET /tasks/{id}/checks shows it: no task id,
 // provider item ref, fingerprint, recorded head or provider.
 type checkRunDTO struct {
+	Source     string    `json:"source"` // agent (reported by the agent) | hostd (run by hostd)
 	SessionID  string    `json:"session_id"`
 	Kind       string    `json:"kind"`
 	CheckText  string    `json:"check"`
@@ -161,16 +168,44 @@ type checkRunDTO struct {
 }
 
 type checkListDTO struct {
-	SessionID   string        `json:"session_id"`
-	SessionLive bool          `json:"session_live"`
-	Checks      []checkRunDTO `json:"checks"`
+	SessionID   string           `json:"session_id"`
+	SessionLive bool             `json:"session_live"`
+	Checks      []checkRunDTO    `json:"checks"`
+	Verify      *verifyStatusDTO `json:"verify"` // null: the task's repository has no verify command
+}
+
+// verifyStatusDTO is the verify command POST /tasks/{id}/verify runs for the task.
+type verifyStatusDTO struct {
+	CheckText string `json:"check"`
+	Running   bool   `json:"running"`
 }
 
 func toCheckListDTO(l task.CheckList) checkListDTO {
-	return checkListDTO{SessionID: l.SessionID, SessionLive: l.SessionLive, Checks: mapAll(l.Checks, func(c task.CheckResult) checkRunDTO {
-		return checkRunDTO{SessionID: c.SessionID, Kind: c.Kind, CheckText: c.CheckText, Result: c.Result, ExitCode: c.ExitCode,
+	out := checkListDTO{SessionID: l.SessionID, SessionLive: l.SessionLive, Checks: mapAll(l.Checks, func(c task.CheckResult) checkRunDTO {
+		return checkRunDTO{Source: c.Source, SessionID: c.SessionID, Kind: c.Kind, CheckText: c.CheckText, Result: c.Result, ExitCode: c.ExitCode,
 			OutputTail: c.OutputTail, DurationMs: c.DurationMs, ObservedAt: c.ObservedAt, Stale: c.Stale}
 	})}
+	if l.Verify != nil {
+		out.Verify = &verifyStatusDTO{CheckText: l.Verify.CheckText, Running: l.Verify.Running}
+	}
+	return out
+}
+
+// verifyRunDTO is the run POST /tasks/{id}/verify started; its result arrives as a
+// check.recorded event and in GET /tasks/{id}/checks.
+type verifyRunDTO struct {
+	ID             string    `json:"id"`
+	TaskID         string    `json:"task_id"`
+	Source         string    `json:"source"`
+	Kind           string    `json:"kind"`
+	CheckText      string    `json:"check"`
+	TimeoutSeconds int64     `json:"timeout_seconds"`
+	StartedAt      time.Time `json:"started_at"`
+}
+
+func toVerifyRunDTO(r task.VerifyRun) verifyRunDTO {
+	return verifyRunDTO{ID: r.ID, TaskID: r.TaskID, Source: domain.CheckSourceHostd, Kind: r.Kind, CheckText: r.CheckText,
+		TimeoutSeconds: int64(r.Timeout / time.Second), StartedAt: r.StartedAt}
 }
 
 // commandDataDTO maps the domain values that commands return in Result.Data to their
@@ -282,6 +317,7 @@ type AgentUsageDTO struct {
 	TaskID              string    `json:"task_id"`
 	Provider            string    `json:"provider"`
 	SessionID           string    `json:"session_id"`
+	Model               string    `json:"model"` // "" when the source named none
 	InputTokens         int64     `json:"input_tokens"`
 	OutputTokens        int64     `json:"output_tokens"`
 	CacheReadTokens     int64     `json:"cache_read_tokens"`
@@ -294,7 +330,7 @@ type AgentUsageDTO struct {
 
 func toAgentUsageDTO(u domain.AgentUsage) AgentUsageDTO {
 	return AgentUsageDTO{
-		ID: u.ID, TaskID: u.TaskID, Provider: u.Provider, SessionID: u.SessionID, InputTokens: u.InputTokens,
+		ID: u.ID, TaskID: u.TaskID, Provider: u.Provider, SessionID: u.SessionID, Model: u.Model, InputTokens: u.InputTokens,
 		OutputTokens: u.OutputTokens, CacheReadTokens: u.CacheReadTokens, CacheCreationTokens: u.CacheCreationTokens,
 		CostUSD: u.CostUSD, Source: u.Source, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 	}
@@ -354,4 +390,12 @@ func mapAll[T, D any](xs []T, f func(T) D) []D {
 		out[i] = f(x)
 	}
 	return out
+}
+
+// nonNilStrings returns s, or an empty slice for nil, so the JSON is [] rather than null.
+func nonNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }

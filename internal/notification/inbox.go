@@ -32,6 +32,7 @@ var notifiable = map[string][]Action{
 	event.AgentCompleted:      {{ID: "open_task", Label: "Open task"}},
 	event.AgentFailed:         {{ID: "open_task", Label: "Open task"}, {ID: "open_terminal", Label: "Open terminal"}},
 	event.AgentWaitingInput:   {{ID: "open_terminal", Label: "Open terminal"}, {ID: "open_task", Label: "Open task"}, {ID: "complete", Label: "Mark done"}},
+	event.AgentStalled:        {{ID: "open_terminal", Label: "Open terminal"}},
 	event.AgentPermission:     {{ID: "approve", Label: "Approve"}, {ID: "reject", Label: "Reject"}, {ID: "open_terminal", Label: "Open terminal"}},
 	event.AgentApproval:       {{ID: "approve", Label: "Approve"}, {ID: "reject", Label: "Reject"}, {ID: "open_terminal", Label: "Open terminal"}},
 	event.SessionDisconnected: {{ID: "open_task", Label: "Open task"}},

@@ -31,14 +31,33 @@ const (
 // `CommandExecution`. No item can be matched to the hook that triggered the read, so no
 // run has MatchesHook set.
 func (p *Provider) TranscriptCommandRuns(path string, from int64) ([]agent.CommandRun, int64, error) {
-	f, err := openRollout(path)
+	var runs []agent.CommandRun
+	next, err := scanRollout(path, from, func(line []byte) {
+		if !bytes.Contains(line, []byte(`"CommandExecution"`)) {
+			return
+		}
+		if r, ok := rolloutRun(line); ok {
+			runs = append(runs, r)
+		}
+	})
 	if err != nil {
 		return nil, from, err
+	}
+	return runs, next, nil
+}
+
+// scanRollout calls fn with every whole line of at most maxRolloutLine bytes read from
+// offset from (-1: unknown, read only the file's last maxRolloutRead bytes) and returns the
+// offset to continue from. The path goes through openRollout's guard.
+func scanRollout(path string, from int64, fn func(line []byte)) (int64, error) {
+	f, err := openRollout(path)
+	if err != nil {
+		return from, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return nil, from, err
+		return from, err
 	}
 	size := st.Size()
 	start, align := from, false
@@ -51,18 +70,17 @@ func (p *Provider) TranscriptCommandRuns(path string, from int64) ([]agent.Comma
 	buf := make([]byte, min(maxRolloutRead, size-start))
 	n, err := f.ReadAt(buf, start)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, from, err
+		return from, err
 	}
 	buf = buf[:n]
 	pos := 0
 	if align { // started mid-file: skip to the next whole line
 		i := bytes.IndexByte(buf, '\n')
 		if i < 0 {
-			return nil, start + int64(len(buf)), nil
+			return start + int64(len(buf)), nil
 		}
 		pos = i + 1
 	}
-	var runs []agent.CommandRun
 	for {
 		i := bytes.IndexByte(buf[pos:], '\n')
 		if i < 0 {
@@ -73,14 +91,11 @@ func (p *Provider) TranscriptCommandRuns(path string, from int64) ([]agent.Comma
 		}
 		line := buf[pos : pos+i]
 		pos += i + 1
-		if len(line) > maxRolloutLine || !bytes.Contains(line, []byte(`"CommandExecution"`)) {
-			continue
-		}
-		if r, ok := rolloutRun(line); ok {
-			runs = append(runs, r)
+		if len(line) <= maxRolloutLine {
+			fn(line)
 		}
 	}
-	return runs, start + int64(pos), nil
+	return start + int64(pos), nil
 }
 
 type rolloutLine struct {
@@ -156,21 +171,30 @@ func fileURLPath(s string) string {
 	return u.Path
 }
 
-// openRollout opens a rollout path from a hook payload only when it is a regular
-// rollout-*.jsonl file under $CODEX_HOME/sessions (default ~/.codex/sessions), never
-// blocking on a FIFO and never following a final symlink.
-func openRollout(path string) (*os.File, error) {
+// sessionsRoot is $CODEX_HOME/sessions (default ~/.codex/sessions) with symlinks resolved.
+func sessionsRoot() (string, error) {
 	home := os.Getenv("CODEX_HOME")
 	if home == "" {
 		h, err := os.UserHomeDir()
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		home = filepath.Join(h, ".codex")
 	}
 	root, err := filepath.EvalSymlinks(filepath.Join(home, "sessions"))
 	if err != nil {
-		return nil, errors.New("codex sessions directory not found")
+		return "", errors.New("codex sessions directory not found")
+	}
+	return root, nil
+}
+
+// openRollout opens a rollout path from a hook payload only when it is a regular
+// rollout-*.jsonl file under $CODEX_HOME/sessions (default ~/.codex/sessions), never
+// blocking on a FIFO and never following a final symlink.
+func openRollout(path string) (*os.File, error) {
+	root, err := sessionsRoot()
+	if err != nil {
+		return nil, err
 	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {

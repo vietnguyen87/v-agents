@@ -48,6 +48,8 @@ type taskRow struct {
 	Category          string
 	Mode              string
 	Isolation         string
+	Model             string // model the agent runs; "" = the agent's default
+	Effort            string // reasoning effort; "" = the agent's default
 	Status            domain.TaskStatus
 	StatusReason      string
 	Progress          *float64
@@ -61,6 +63,9 @@ type taskRow struct {
 	StartedAt         *time.Time
 	FinishedAt        *time.Time
 	LastActivityAt    time.Time
+
+	// Stored as a JSON array; "" (tasks recorded before it existed, or none) reads as nil.
+	AcceptanceCriteria []string `gorm:"serializer:json;not null"`
 }
 
 func (taskRow) TableName() string { return "tasks" }
@@ -170,6 +175,8 @@ type agentUsageRow struct {
 	TaskID              string
 	Provider            string
 	SessionID           string
+	Model               string
+	SourceFile          string
 	InputTokens         int64
 	OutputTokens        int64
 	CacheReadTokens     int64
@@ -218,11 +225,12 @@ type auditLogRow struct {
 
 func (auditLogRow) TableName() string { return "audit_logs" }
 
-// checkRunRow is one test, build or lint command an agent ran, as its hooks or transcript
-// reported it. Results are recorded, not verified: the agent could forge them.
+// checkRunRow is one test, build or lint run in a task's work tree, reported by the agent
+// (source agent) or run by hostd itself (source hostd).
 type checkRunRow struct {
 	ID           string `gorm:"primaryKey"`
 	TaskID       string
+	Source       string
 	SessionID    string
 	Provider     string
 	Ref          string

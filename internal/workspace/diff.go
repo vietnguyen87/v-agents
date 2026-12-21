@@ -31,12 +31,16 @@ var ErrNotInChanges = errors.New("file is not among the task's changes")
 
 // FileChange is one changed file between a base commit and the working tree.
 type FileChange struct {
-	Path      string `json:"path"`
-	OldPath   string `json:"old_path,omitempty"`
-	Status    string `json:"status"` // added, modified, deleted, renamed, copied, type_changed, untracked
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
-	Binary    bool   `json:"binary"`
+	Path    string `json:"path"`
+	Guarded bool   `json:"guarded,omitempty"`
+	// GuardedKind is set with Guarded: "removed" when existing lines were removed or
+	// changed (or the file was deleted, renamed, retyped or is binary), else "added_only".
+	GuardedKind string `json:"guarded_kind,omitempty"`
+	OldPath     string `json:"old_path,omitempty"`
+	Status      string `json:"status"` // added, modified, deleted, renamed, copied, type_changed, untracked
+	Additions   int    `json:"additions"`
+	Deletions   int    `json:"deletions"`
+	Binary      bool   `json:"binary"`
 	// Truncated marks an untracked file larger than MaxPatchBytes: its line count covers
 	// only that much, as does its patch.
 	Truncated bool `json:"truncated,omitempty"`

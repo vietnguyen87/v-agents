@@ -11,9 +11,13 @@ package claude
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -21,9 +25,20 @@ import (
 	"github.com/vietnguyen87/v-agents/internal/agent/clibin"
 )
 
+// Efforts are the levels `claude --help` lists for --effort (Claude Code 2.1.334).
+var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
+
 type Provider struct {
 	Path           string
 	PermissionMode string // passed through; "default" or "" keeps Claude's defaults
+	// StatusLineFile is where `hostd statusline --limits-file` writes the plan limits of Claude
+	// sessions hostd did not start; LocalLimits reads it. "": not read.
+	StatusLineFile string
+	// UsageProbeDir is the empty working directory FetchLimits runs `claude -p /usage` in.
+	// "": FetchLimits does nothing.
+	UsageProbeDir string
+
+	usageSpent atomic.Bool // set when /usage ran a model turn: no further fetch
 }
 
 func (p *Provider) ID() string { return "claude" }
@@ -38,6 +53,8 @@ func (p *Provider) Capabilities() agent.Capabilities {
 		TerminalApproval:     true,
 		UsageTokens:          true,
 		UsageCost:            true,
+		Model:                true,
+		Efforts:              Efforts,
 		Notes: []string{
 			"Structured events come from Claude Code hooks registered per task with --settings.",
 			"Approvals and questions use the PermissionRequest hook; Claude's own prompt stays answerable in the terminal meanwhile, and the first answer wins.",
@@ -94,7 +111,13 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 		}
 		hooks[ev] = []hookMatcher{m}
 	}
-	settings, err := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
+	conf := map[string]any{"hooks": hooks}
+	if req.StatusLineCommand != "" {
+		// Replaces the owner's own status line in this session only; hostd's command runs the
+		// owner's line itself (agents.claude_statusline_command) after taking the plan limits.
+		conf["statusLine"] = map[string]any{"type": "command", "command": req.StatusLineCommand}
+	}
+	settings, err := json.MarshalIndent(conf, "", "  ")
 	if err != nil {
 		return agent.Launch{}, err
 	}
@@ -114,6 +137,12 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 	argv = append(argv, "--settings", settingsPath)
 	if pm := strings.TrimSpace(p.PermissionMode); pm != "" && pm != "default" {
 		argv = append(argv, "--permission-mode", pm)
+	}
+	if req.Model != "" {
+		argv = append(argv, "--model", req.Model)
+	}
+	if req.Effort != "" {
+		argv = append(argv, "--effort", req.Effort)
 	}
 	if strings.TrimSpace(req.Prompt) != "" {
 		argv = append(argv, "--", req.Prompt)
@@ -170,7 +199,7 @@ func resultUsage(path string) *agent.Usage {
 }
 
 func transcriptUsage(path string) (*agent.Usage, error) {
-	perMessage := map[string]map[string]any{}
+	perMessage := map[string]messageUsage{}
 	err := agent.ScanJSONLines(path, func(m map[string]any) {
 		if agent.Str(m, "type") != "assistant" {
 			return
@@ -184,7 +213,11 @@ func transcriptUsage(path string) (*agent.Usage, error) {
 		if id == "" {
 			id = agent.Str(m, "uuid")
 		}
-		perMessage[id] = u // streamed chunks repeat a message id; keep the latest
+		model := agent.Str(msg, "model")
+		if model == syntheticModel {
+			return
+		}
+		perMessage[id] = messageUsage{model, u} // streamed chunks repeat a message id; keep the latest
 	})
 	if err != nil {
 		return nil, err
@@ -192,14 +225,57 @@ func transcriptUsage(path string) (*agent.Usage, error) {
 	if len(perMessage) == 0 {
 		return nil, nil
 	}
-	res := &agent.Usage{Source: "claude transcript"}
-	for _, u := range perMessage {
-		res.InputTokens += agent.Num(u, "input_tokens")
-		res.OutputTokens += agent.Num(u, "output_tokens")
-		res.CacheReadTokens += agent.Num(u, "cache_read_input_tokens")
-		res.CacheCreationTokens += agent.Num(u, "cache_creation_input_tokens")
+	byModel := map[string]*agent.ModelUsage{}
+	for _, mu := range perMessage {
+		m := byModel[mu.model]
+		if m == nil {
+			m = &agent.ModelUsage{Model: mu.model}
+			byModel[mu.model] = m
+		}
+		m.InputTokens += agent.Num(mu.usage, "input_tokens")
+		m.OutputTokens += agent.Num(mu.usage, "output_tokens")
+		m.CacheReadTokens += agent.Num(mu.usage, "cache_read_input_tokens")
+		m.CacheCreationTokens += agent.Num(mu.usage, "cache_creation_input_tokens")
+	}
+	res := &agent.Usage{Source: "claude transcript", SourceFile: filepath.Base(path)} // a resume appends to the same file
+	for _, name := range slices.Sorted(maps.Keys(byModel)) {
+		m := *byModel[name]
+		res.ByModel = append(res.ByModel, m)
+		res.InputTokens += m.InputTokens
+		res.OutputTokens += m.OutputTokens
+		res.CacheReadTokens += m.CacheReadTokens
+		res.CacheCreationTokens += m.CacheCreationTokens
 	}
 	return res, nil
+}
+
+// syntheticModel marks messages Claude Code writes itself (such as an API error notice);
+// they are no model's output.
+const syntheticModel = "<synthetic>"
+
+type messageUsage struct {
+	model string
+	usage map[string]any
+}
+
+// sessionIDPattern is the shape of a Claude session id, which names its transcript file.
+var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,127}$`)
+
+// TranscriptFor finds the transcript of a session from its id:
+// ~/.claude/projects/<project>/<id>.jsonl, when exactly one project holds it.
+func (p *Provider) TranscriptFor(providerSessionID string) (string, bool) {
+	if !sessionIDPattern.MatchString(providerSessionID) {
+		return "", false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	matches, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", providerSessionID+".jsonl"))
+	if len(matches) != 1 {
+		return "", false
+	}
+	return matches[0], true
 }
 
 // validTranscript only accepts .jsonl files under ~/.claude, since the path arrives

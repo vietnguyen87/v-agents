@@ -2,7 +2,7 @@
 
 ## Requirements
 - macOS or Linux, your normal user account (hostd refuses to run as root)
-- Go 1.25+ (build only), git, tmux 3.0+
+- Go 1.26.12+ (build only), git, tmux 3.0+
 - Claude Code (`claude`) logged in, for real agent tasks; Codex CLI optional (verified with
   codex-cli 0.172.0, see [Codex CLI](#codex-cli-optional); the last-reply capture and phone
   quick reply were checked with 0.173.0)
@@ -130,9 +130,22 @@ be reachable: on a corporate network (for example a company GitLab) turn the VPN
   the agent makes every fetch fail, and each task then starts from the local copy with a warning.
 - A repository without `origin/master` starts from the main checkout's HEAD, with a
   `base_ref_missing` warning.
+- A repository whose default branch is not `master` can have its own start point:
+  `workspace.repositories.<registered-name>.base_ref` (for example `origin/main`). It replaces
+  `default_base_ref` for tasks created in that repository, follows the same rules (fetched first,
+  local copy with a warning when the fetch fails, HEAD with a `base_ref_missing` warning when the ref
+  does not exist) and is checked at start: an invalid value, or `<remote>/HEAD`, stops hostd with an
+  error naming the repository.
 - In the new-task form, **Branch from** (under *Advanced options*, worktree only) starts a task
-  elsewhere: a local branch, an `origin/…` branch or a commit. The form shows title, instructions
-  and repository up front and remembers the previous task's agent, category, mode and repository.
+  elsewhere: a local branch, an `origin/…` branch or a commit. Left empty, its placeholder shows where
+  the chosen repository starts. The order is **Branch from**, then the repository's `base_ref`, then
+  `default_base_ref`. The form shows title, instructions and repository up front and remembers the
+  previous task's agent, category, mode and repository. With no repository registered, the form
+  says so and points to **Register repository…**.
+- The new-task form's *Working directory* field, its "— use a directory —" choice and the
+  *Start immediately* checkbox were removed from the app on 2026-12-20: every task was created
+  with a registered repository and started at once. The form always starts the task. The API
+  still accepts `working_dir` and `start` (see [api.md](api.md)).
 
 ```yaml
 workspace:
@@ -142,6 +155,7 @@ workspace:
   repositories:
     <registered-name>:
       isolation: auto           # this repository keeps the first task in the main checkout
+      base_ref: origin/main     # this repository's new worktrees start from origin/main
 ```
 
 Once an hour hostd archives finished tasks (completed, failed or cancelled) that have had no
@@ -149,6 +163,31 @@ activity for `auto_archive_after_days` days, as the user `system` in the audit l
 task's worktree only when that deletes nothing; a task whose worktree has uncommitted work, files
 found only there, or a pending approval is left as it is, with no Inbox entry. Resume brings an
 archived task and its worktree back.
+
+## Claude plan limits in every session (optional)
+hostd's own Claude tasks report the 5-hour and weekly limits through their status line. To get
+them from every Claude Code session on this Mac (terminal, IDE), make `hostd statusline` your
+global status line and keep your own line behind it:
+
+1. In `~/.personal-ai-workspace/config.yaml`, name your current status line command (from
+   `~/.claude/settings.json`) so hostd's tasks keep showing it:
+   ```yaml
+   agents:
+     claude_statusline_command: node ~/.claude/statusline.cjs
+   ```
+2. In `~/.claude/settings.json`, replace the `statusLine` command (use your hostd path and
+   data directory):
+   ```json
+   "statusLine": {
+     "type": "command",
+     "command": "~/.personal-ai-workspace/bin/hostd statusline --limits-file ~/.personal-ai-workspace/claude-statusline-limits.json --run 'node ~/.claude/statusline.cjs'",
+     "padding": 0
+   }
+   ```
+Your line prints as before. After each Claude reply the line writes only the two windows'
+numbers to that file; hostd reads it every minute, so the phone's Claude card is at most about a
+minute behind. Use on claude.ai counts in the windows but shows only with the next Claude Code
+reply.
 
 ## Codex CLI (optional)
 - Log in to `codex` as usual. hostd registers its hooks for each Codex launch, so no Codex
@@ -181,6 +220,12 @@ deploy/launchd-agent.sh uninstall
 read `~/Documents`, `~/Desktop` or `~/Downloads`), stops a hostd started by hand (only the
 listening daemon, never the agents), and writes `~/Library/LaunchAgents/com.personal-ai-workspace.hostd.plist`
 with `RunAtLoad` and `KeepAlive`. Output goes to `~/.personal-ai-workspace/hostd.log`.
+
+`install` refuses a `bin/hostd` built from another commit than the checkout's `HEAD` (rebuild
+with `go build -o bin/hostd ./cmd/hostd`), and warns when the build includes uncommitted
+changes. After starting it waits up to 20 s for the new hostd to answer `/health`; if it does
+not, it prints the last log lines and exits 1, since launchd would otherwise keep restarting a
+binary that fails on start.
 
 Agents get the PATH of the terminal where you ran `install`, so they find the same commands you do
 (tmux, git, claude, codex, and the go, npm, cargo, … their builds and tests need). Only absolute paths to

@@ -66,6 +66,7 @@ body.swipe-settle .sheet { transition: transform .22s cubic-bezier(.2, .8, .2, 1
 .list { display: flex; flex-direction: column; gap: 10px; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin-bottom: 10px; }
 .card h3 { margin: 0 0 8px; font-size: 15px; }
+.card.desc { white-space: pre-wrap; overflow-wrap: anywhere; }
 .task { cursor: pointer; }
 .task .row1 { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
 .task .title { font-weight: 600; }
@@ -130,6 +131,30 @@ code, .mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; over
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 14px; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
 .spark { width: 100%; height: 60px; display: block; margin-top: 8px; }
+.more { border-top: 1px solid var(--border); margin-top: 10px; }
+.more summary { min-height: 44px; display: flex; align-items: center; color: var(--accent); font-size: 13px; cursor: pointer; }
+
+/* Resources: one card per agent (limits, period numbers, details). */
+.agent-card { display: flex; flex-direction: column; gap: 12px; padding-bottom: 4px; }
+.agent-head { display: flex; align-items: center; gap: 8px; }
+.agent-head h2 { margin: 0; font-size: 17px; font-weight: 650; }
+.live-state { margin-left: auto; font-size: 13px; color: var(--muted); }
+.live-state.on { color: var(--green); }
+.limits { display: flex; flex-direction: column; gap: 10px; }
+.limit-row .lbl { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; }
+.limit-row .lbl b { font-weight: 650; }
+.limit-row .lbl.muted { color: var(--muted); font-weight: 400; }
+.limit-row .bar { height: 8px; }
+.bar.stale { background: repeating-linear-gradient(135deg, #2f3a52 0 6px, #232c41 6px 12px); }
+.agent-card .meta { font-size: 12px; }
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.tile { background: var(--surface2); border-radius: 10px; padding: 10px; min-width: 0; }
+.tile .num { font-size: 22px; font-weight: 650; line-height: 1.15; }
+.tile .lbl { font-size: 12px; color: var(--muted); margin-top: 2px; }
+@media (max-width: 340px) { .tiles { grid-template-columns: 1fr; } }
+.empty-period { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px;
+  border: 1px dashed var(--border); border-radius: 10px; color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+.sub { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 td, th { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--border); }
 th { color: var(--muted); font-weight: 500; }
@@ -163,7 +188,6 @@ th { color: var(--muted); font-weight: 500; }
 .note .earlier .lastmsg.clamp { -webkit-line-clamp: 3; }
 .linkbtn { border: 0; background: none; color: var(--accent); padding: 4px 0; font-size: 13px; cursor: pointer; }
 .note .reply, .lastreply .reply { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
-.note .reply .chips, .lastreply .reply .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 /* Inbox actions are the ones used most, often one-handed: full touch-size targets. */
 /* Agent question: options as full-width buttons, the picked ones highlighted. */
 .question fieldset { border: 0; padding: 0; margin: 10px 0 14px; min-width: 0; }
@@ -175,7 +199,8 @@ th { color: var(--muted); font-weight: 500; }
 .question input { width: 100%; box-sizing: border-box; }
 .question .acts { display: flex; gap: 6px; flex-wrap: wrap; }
 .question .acts .btn { min-height: 44px; }
-.note .btn.small, .lastreply .btn.small { min-height: 44px; padding: 8px 14px; font-size: 14px; }
+.note .btn.small, .lastreply .btn.small, .empty-period .btn.small { min-height: 44px; padding: 8px 14px; font-size: 14px; }
+#agentPeriod button { min-height: 44px; padding: 8px 14px; }
 
 .tabbar { position: fixed; bottom: 0; left: 0; right: 0; height: calc(var(--tabbar) + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom); display: flex; background: rgba(15,20,32,.97); border-top: 1px solid var(--border); z-index: 10; }
@@ -200,9 +225,11 @@ th { color: var(--muted); font-weight: 500; }
 .row > .field { flex: 1; min-width: 130px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
 .check { display: flex; gap: 8px; align-items: center; font-size: 14px; margin-bottom: 10px; }
-.adv { margin-bottom: 10px; }
-.adv summary { cursor: pointer; color: var(--accent); font-size: 14px; padding: 12px 0; list-style-position: inside; }
-.adv[open] summary { margin-bottom: 4px; }
+.adv, .agentopts { margin-bottom: 10px; }
+.adv summary, .agentopts summary { cursor: pointer; color: var(--accent); font-size: 14px; padding: 12px 0; list-style-position: inside; }
+.adv[open] summary, .agentopts[open] summary { margin-bottom: 4px; }
+.criteria ol { margin: 0; padding-left: 34px; font-size: 14px; }
+.criteria li { margin: 2px 0; overflow-wrap: anywhere; }
 .diag { list-style: none; padding: 0; margin: 8px 0; }
 .diag li { padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
 .diag .ok { color: var(--green); } .diag .bad { color: var(--red); } .diag .na { color: var(--muted); }
@@ -216,7 +243,7 @@ th { color: var(--muted); font-weight: 500; }
 .fst { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); width: 1.1em; flex: none; }
 .fpath { flex: 1; min-width: 0; overflow-wrap: anywhere; font: 13px ui-monospace, Menlo, monospace; }
 .fnum { font-size: 12px; white-space: nowrap; flex: none; }
-.d-add { color: var(--green); } .d-del { color: var(--red); } .warn { color: var(--amber); }
+.d-add { color: var(--green); } .d-del { color: var(--red); } .warn { color: var(--amber); } .warn-soft { color: var(--amber); font-size: .85em; opacity: .85; }
 /* An open file keeps its row on top of the sheet (the scroller) while its diff scrolls by. */
 #changes .filebtn[data-act="difffile"][aria-expanded="true"] { position: sticky; top: 0; z-index: 1; background: var(--bg); }
 .filebtn.gen .fpath { font: 13px system-ui, sans-serif; color: var(--muted); }
@@ -238,6 +265,7 @@ th { color: var(--muted); font-weight: 500; }
 .cst.pass { color: var(--green); } .cst.fail { color: var(--red); }
 .cname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 13px ui-monospace, Menlo, monospace; }
 .cmeta { flex-basis: 100%; padding-left: calc(1.1em + 8px); color: var(--muted); font-size: 12px; }
+.csrc.hostd { color: var(--text); font-weight: 600; } /* run by hostd: verified, not reported */
 .checkrow .chev { flex: none; color: var(--muted); transition: transform .15s; }
 .checkrow.open .chev { transform: rotate(90deg); }
 .checktail { padding: 0 2px 10px; } .checktail .btn { margin-top: 8px; }

@@ -193,3 +193,113 @@ func TestCreateBranchFrom(t *testing.T) {
 		}
 	}
 }
+
+// launchInRepo registers clone as repository name (once) and launches a CREATED worktree
+// task chosen from that repository, with branchFrom as the task's own start point.
+func launchInRepo(t *testing.T, m *Manager, id, name, clone, branchFrom string) domain.Task {
+	t.Helper()
+	repo, err := wsOf(m).FindRepository(context.Background(), name)
+	if err != nil {
+		if repo, err = wsOf(m).AddRepository(context.Background(), name, clone); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addWorktreeTask(t, m, id, clone, domain.StatusCreated)
+	worldOf(m).editTask(id, func(t *domain.Task) { t.RepositoryID, t.BaseRef = repo.ID, branchFrom })
+	m.Start(context.Background(), id, "tester")
+	got, _ := m.Get(context.Background(), id)
+	return got
+}
+
+func TestDefaultBaseRefPerRepository(t *testing.T) {
+	m, _, _ := newWorktreeManager(t, t.TempDir())
+	m.opt.DefaultBaseRef = "origin/master"
+	m.opt.RepoBaseRef = map[string]string{"svc": "origin/main"}
+	for repo, want := range map[string]string{"svc": "origin/main", "web": "origin/master", "": "origin/master"} {
+		if got := m.DefaultBaseRef(repo); got != want {
+			t.Errorf("DefaultBaseRef(%q) = %q, want %q", repo, got, want)
+		}
+	}
+	m.opt.DefaultBaseRef = ""
+	if got := m.DefaultBaseRef("web"); got != "" {
+		t.Errorf("no default and no override: %q, want \"\" (HEAD)", got)
+	}
+}
+
+func TestStartPointPrecedence(t *testing.T) {
+	clone, fresh, feature := featureClone(t)
+	m, bus, _ := newWorktreeManager(t, filepath.Dir(clone))
+	m.opt.DefaultBaseRef = "origin/master"
+	m.opt.RepoBaseRef = map[string]string{"svc": "feat/mine"}
+
+	// 1. The task's branch_from wins over the repository's base_ref.
+	got := launchInRepo(t, m, "prec-1-task", "svc", clone, "origin/master")
+	if headOf(t, got.WorktreePath) != fresh || got.BaseRef != "origin/master" {
+		t.Fatalf("task's branch_from: worktree at %s (base_ref %q), want %s", headOf(t, got.WorktreePath), got.BaseRef, fresh)
+	}
+	// 2. Without one, the repository's base_ref wins over default_base_ref.
+	got = launchInRepo(t, m, "prec-2-repo", "svc", clone, "")
+	if headOf(t, got.WorktreePath) != feature {
+		t.Fatalf("repository's base_ref: worktree at %s, want feat/mine %s", headOf(t, got.WorktreePath), feature)
+	}
+	if got.BaseRef != "" {
+		t.Fatalf("the task's base_ref is what the user asked for, not the repository's: %q", got.BaseRef)
+	}
+	// 3. A repository without base_ref uses default_base_ref.
+	m.opt.RepoBaseRef = map[string]string{"other": "feat/mine"}
+	got = launchInRepo(t, m, "prec-3-default", "svc", clone, "")
+	if headOf(t, got.WorktreePath) != fresh {
+		t.Fatalf("default_base_ref: worktree at %s, want origin/master %s", headOf(t, got.WorktreePath), fresh)
+	}
+	for _, id := range []string{"prec-1-task", "prec-2-repo", "prec-3-default"} {
+		if w := eventsOf(t, bus, event.WorktreeWarning, id); len(w) != 0 {
+			t.Fatalf("%s: unexpected warning %+v", id, w)
+		}
+	}
+}
+
+func TestRepositoryBaseRefIsFetchedFirst(t *testing.T) {
+	clone, fresh, _ := featureClone(t)
+	m, bus, _ := newWorktreeManager(t, filepath.Dir(clone))
+	m.opt.RepoBaseRef = map[string]string{"svc": "origin/master"} // no default_base_ref: HEAD
+	got := launchInRepo(t, m, "repo-fetch-1", "svc", clone, "")
+	if got.WorktreePath == "" || headOf(t, got.WorktreePath) != fresh {
+		t.Fatalf("want a worktree at the freshly fetched origin/master %s: %+v", fresh, got)
+	}
+	if w := eventsOf(t, bus, event.WorktreeWarning, "repo-fetch-1"); len(w) != 0 {
+		t.Fatalf("unexpected warning %+v", w)
+	}
+}
+
+func TestRepositoryBaseRefFetchFailureUsesTheLocalRef(t *testing.T) {
+	clone, _, _ := featureClone(t)
+	local := gitT(t, clone, "rev-parse", "origin/master")
+	gitT(t, clone, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
+	m, bus, _ := newWorktreeManager(t, filepath.Dir(clone))
+	m.opt.DefaultBaseRef = "feat/mine"
+	m.opt.RepoBaseRef = map[string]string{"svc": "origin/master"}
+	got := launchInRepo(t, m, "repo-nofetch-1", "svc", clone, "")
+	if got.WorktreePath == "" || headOf(t, got.WorktreePath) != local {
+		t.Fatalf("want a worktree at the local origin/master %s: %+v", local, got)
+	}
+	ev := eventsOf(t, bus, event.WorktreeWarning, "repo-nofetch-1")
+	if len(ev) != 1 || !strings.Contains(ev[0].Payload, `"kind":"base_fetch"`) {
+		t.Fatalf("want one base_fetch warning: %+v", ev)
+	}
+}
+
+func TestMissingRepositoryBaseRefStartsFromHeadWithAWarning(t *testing.T) {
+	clone, _, feature := featureClone(t)
+	m, bus, _ := newWorktreeManager(t, filepath.Dir(clone))
+	m.opt.DefaultBaseRef = "origin/master"
+	m.opt.RepoBaseRef = map[string]string{"svc": "origin/nope"}
+	got := launchInRepo(t, m, "repo-noref-1", "svc", clone, "")
+	// The launch itself fails later in this harness (no tmux); it must not fail on the start point.
+	if strings.Contains(got.StatusReason, "start point") || got.WorktreePath == "" || headOf(t, got.WorktreePath) != feature {
+		t.Fatalf("want a worktree at the main checkout's HEAD %s, not a failed launch: %+v", feature, got)
+	}
+	ev := eventsOf(t, bus, event.WorktreeWarning, "repo-noref-1")
+	if len(ev) != 1 || !strings.Contains(ev[0].Payload, `"kind":"base_ref_missing"`) || !strings.Contains(ev[0].Message, "origin/nope") {
+		t.Fatalf("want one base_ref_missing warning naming origin/nope: %+v", ev)
+	}
+}

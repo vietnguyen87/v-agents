@@ -50,6 +50,11 @@ function wsURL(p, path = '/api/v1/events/stream') {
 }
 
 class ApiError extends Error { constructor(msg, status, kind, data) { super(msg); this.status = status; this.kind = kind; this.data = data; } }
+// A proxy in front of hostd (tailscale serve, a reverse proxy) answers 502, 503 or 504 itself
+// when hostd is stopped or restarting. hostd's own errors always carry a JSON {error}, so a
+// gateway status without one means the network works and hostd does not.
+const GATEWAY_DOWN = new Set([502, 503, 504]);
+const hostDownMessage = (status) => `hostd is not responding (HTTP ${status} from the proxy in front of it). The network reaches the Mac, but hostd is stopped or restarting; launchd starts it again within about 10 s. If it stays down, read hostd's log on the Mac (by default ~/.personal-ai-workspace/hostd.log).`;
 
 async function api(path, opts = {}, profile = activeProfile()) {
   const ctl = new AbortController();
@@ -71,6 +76,7 @@ async function api(path, opts = {}, profile = activeProfile()) {
   let data = null;
   try { data = await res.json(); } catch { /* empty body */ }
   if (!res.ok) {
+    if (GATEWAY_DOWN.has(res.status) && !(data && data.error)) throw new ApiError(hostDownMessage(res.status), res.status, 'host_down');
     const kind = res.status === 401 ? 'auth' : res.status === 429 ? 'locked' : 'http';
     throw new ApiError((data && data.error) || `HTTP ${res.status}`, res.status, kind, data);
   }
@@ -176,7 +182,21 @@ function renderSummary() {
     ? `<button type="button" class="summary needs" data-act="inbox">${esc(text)}</button>`
     : `<div class="summary">${esc(text)}</div>`;
 }
+// A redraw of the task list between a press and its release swallows the tap: the press
+// was on a card that is gone, so the click reaches neither it nor its replacement, and the
+// task sheet does not open. While a press on the list lasts, a redraw waits; it runs after
+// the release, once the tap's click has been handled.
+const listPress = { down: false, pending: false };
+$('#taskList').addEventListener('pointerdown', () => { listPress.down = true; });
+function releaseTaskList() {
+  if (!listPress.down) return;
+  listPress.down = false;
+  if (listPress.pending) { listPress.pending = false; setTimeout(renderTasks); }
+}
+document.addEventListener('pointerup', releaseTaskList);
+document.addEventListener('pointercancel', releaseTaskList);
 function renderTasks() {
+  if (listPress.down) { listPress.pending = true; return; }
   renderSummary();
   if (!S.tasks.length) {
     $('#taskList').innerHTML = `<div class="empty">No ${S.taskFilter === 'all' ? '' : S.taskFilter} tasks.<br>Create one with “+ Task”.</div>`;
@@ -201,11 +221,13 @@ function renderTasks() {
 }
 
 // Task sheet buttons by the id hostd sends: the click handler each uses and its style.
-// Resume and Restart both resume; Archive asks about a live worktree first. Unknown ids are
-// not drawn.
+// Resume and Restart both resume; Archive asks about a live worktree first; Run check asks
+// hostd to run the repository's verify command. Unknown ids are not drawn; a disabled one
+// (a check already running) is drawn greyed out.
 const TASK_ACTIONS = {
   start: { act: 'start', cls: 'primary' },
   complete: { act: 'complete', cls: 'ok' },
+  verify: { act: 'verify' },
   cancel: { act: 'cancel', cls: 'danger' },
   resume: { act: 'resume' },
   restart: { act: 'resume' },
@@ -218,7 +240,7 @@ function taskActionHTML(a, t) {
   if (!h) return '';
   const target = h.act === 'openterm' ? `data-session="${esc(t.session_id)}"` : `data-id="${esc(t.id)}"`;
   const extra = (h.act === 'archive' && t.worktree_live ? ' data-wt="1"' : '') + (h.act === 'wtsheet' ? ' data-mode="remove"' : '');
-  return `<button class="${h.cls ? `btn ${h.cls}` : 'btn'}" data-act="${h.act}" ${target}${extra}>${esc(a.label)}</button>`;
+  return `<button class="${h.cls ? `btn ${h.cls}` : 'btn'}" data-act="${h.act}" ${target}${extra}${a.disabled ? ' disabled' : ''}>${esc(a.label)}</button>`;
 }
 // Timeline of the task sheet, newest first, with a date line where the day changes.
 // usage.updated repeats the Usage row and agent.waiting_for_input always comes with the
@@ -273,7 +295,7 @@ async function openTask(id) {
   const live = d.session && d.session.alive;
   const pending = (d.approvals || []).filter((a) => a.status === 'pending');
   if (gen !== sheetGen || req !== taskReq) return; // closed, another sheet opened, or a newer load started
-  const usage = (d.usage || []).map((u) => `${u.input_tokens} in / ${u.output_tokens} out tokens${u.cost_usd != null ? ` · $${u.cost_usd.toFixed(4)}` : ''} <span class="meta">(${esc(u.source)})</span>`).join('<br>') || '<span class="meta">Not reported by the provider</span>';
+  const usage = (d.usage || []).map((u) => `${u.model ? `${esc(u.model)}: ` : ''}${u.input_tokens} in / ${u.output_tokens} out tokens${u.cost_usd != null ? ` · $${u.cost_usd.toFixed(4)}` : ''} <span class="meta">(${esc(u.source)})</span>`).join('<br>') || '<span class="meta">Not reported by the provider</span>';
   // What the user acts on comes first: pending approvals (they block the agent), then the
   // agent's last reply (notifications are newest first) with a reply box while it waits,
   // then the actions. IDs, paths, sessions, usage and the timeline sit under "Technical
@@ -283,6 +305,8 @@ async function openTask(id) {
   // RUNNING there, so a second Send is refused).
   const canReply = !!d.can_reply;
   const techOpen = sheetShows(key) && !!$('#sheetContent details.tech[open]');
+  const criteriaOpen = sheetShows(key) && !!$('#sheetContent details.criteria[open]');
+  const criteria = t.acceptance_criteria || [];
   openSheet(t.title, `
     ${statusPill(t.status)}
     ${t.status_reason ? `<div class="meta">${esc(t.status_reason)}</div>` : ''}
@@ -292,12 +316,16 @@ async function openTask(id) {
       ${canReply ? replyFormHTML(t.id) : ''}</div>` : ''}
     <div class="actions">${(d.actions || []).map((a) => taskActionHTML(a, t)).join('')}</div>
     ${t.working_dir ? `<h3>Checks</h3><div id="checks" data-task="${esc(t.id)}"><div class="meta">Loading…</div></div>
-    <h3>Changes</h3><div id="changes" data-task="${esc(t.id)}" data-ref="${esc(t.base_ref || '')}"><div class="meta">Loading…</div></div>` : ''}
-    ${t.description ? `<h3>Description</h3><div class="card">${esc(t.description)}</div>` : ''}
+    <div id="guardedSummary" class="meta warn" hidden></div><h3>Changes</h3><div id="changes" data-task="${esc(t.id)}" data-ref="${esc(t.base_ref || '')}"><div class="meta">Loading…</div></div>` : ''}
+    ${t.description ? `<h3>Description</h3><div class="card desc">${esc(t.description)}</div>` : ''}
+    ${criteria.length ? `<details class="adv criteria"${criteriaOpen ? ' open' : ''}><summary>Acceptance criteria (${criteria.length})</summary>
+      <ol class="card">${criteria.map((c) => `<li>${esc(c)}</li>`).join('')}</ol></details>` : ''}
     <details class="adv tech"${techOpen ? ' open' : ''}><summary>Technical details</summary>
     <dl class="kv card">
       <dt>Task ID</dt><dd class="mono">${esc(t.id)}</dd>
       <dt>Agent</dt><dd>${esc(t.provider)} (${esc(t.mode)})</dd>
+      <dt>Model</dt><dd class="mono">${esc(t.model || 'agent default')}</dd>
+      <dt>Effort</dt><dd>${esc(t.effort || 'agent default')}</dd>
       <dt>Directory</dt><dd class="mono">${esc(t.working_dir)}</dd>
       <dt>Branch</dt><dd>${esc(t.branch || '—')}${t.worktree_path ? (t.worktree_removed_at ? ' (worktree removed)' : ' (isolated worktree)') : ''}</dd>
       <dt>Session</dt><dd class="mono">${esc(t.session_id ? short(t.session_id) : '—')} ${d.session ? (live ? '· live' : d.session.exists ? '· agent exited' : '· ended') : ''}</dd>
@@ -382,9 +410,9 @@ async function worktreeAction(id, path, body, mode) {
   }
 }
 
-// Test, build and lint commands the agent ran, as its hooks or transcript reported them
-// (recorded, not verified). checksReq numbers loads so an older response never replaces
-// a newer one.
+// Test, build and lint runs in the task's work tree: those the agent ran, as its hooks or
+// transcript reported them (recorded, not verified), and the verify runs hostd ran itself.
+// Each row says which. checksReq numbers loads so an older response never replaces a newer one.
 const CHECK_ICON = { pass: '✓', fail: '✗', unknown: '•', interrupted: '⏹' };
 let checksReq = 0;
 async function loadChecks(id) {
@@ -398,8 +426,9 @@ async function loadChecks(id) {
   box.innerHTML = `<ul class="files checks">${d.checks.map((c) => checkRowHTML(c, d)).join('')}</ul>`;
 }
 
+const CHECK_SOURCE = { hostd: 'run by hostd', agent: 'reported by agent' };
 function checkRowHTML(c, d) {
-  const meta = [ago(c.observed_at)];
+  const meta = [`<span class="csrc ${esc(c.source)}">${esc(CHECK_SOURCE[c.source] || c.source)}</span>`, ago(c.observed_at)];
   if (c.result === 'fail') meta.push(`exit ${esc(c.exit_code)}`);
   if (c.result === 'unknown') meta.push('result unknown');
   if (c.result === 'interrupted') meta.push('interrupted');
@@ -410,10 +439,27 @@ function checkRowHTML(c, d) {
     <span class="cname" title="${esc(c.check)}">${esc(c.check)}</span>${expands ? '<span class="chev">▸</span>' : ''}
     <span class="cmeta">${meta.join(' · ')}</span>`;
   if (!expands) return `<li><div class="filebtn checkrow">${head}</div></li>`;
-  const term = c.session_id && c.session_id === d.session_id && d.session_live
+  // A hostd run happened in no session: there is no terminal to open.
+  const term = c.source !== 'hostd' && c.session_id && c.session_id === d.session_id && d.session_live
     ? `<button class="btn" data-act="openterm" data-session="${esc(c.session_id)}">Open Terminal</button>` : '';
   return `<li><button class="filebtn checkrow" data-act="checktail">${head}</button>
     <div class="checktail hidden"><div class="output">${esc(c.output_tail || 'No output recorded.')}</div>${term}</div></li>`;
+}
+
+// Run check: hostd runs the repository's verify command in the task's work tree. The button
+// stays disabled until the result arrives as a check.recorded event, which redraws the sheet.
+// A refusal (409: an agent turn started, a run already going, the worktree changing) shows
+// hostd's own message, and the sheet is redrawn with the buttons hostd offers now.
+async function runCheck(btn) {
+  const id = btn.dataset.id;
+  btn.disabled = true; btn.textContent = 'Check running…';
+  try {
+    const r = await api(`/api/v1/tasks/${id}/verify`, { method: 'POST' });
+    toast(`Check started: ${r.check}`);
+  } catch (err) {
+    toast(err.message, 'error');
+    if (sheetShows(`task:${id}`)) openTask(id);
+  }
 }
 
 // An open check output or file diff would close on a redraw of its block.
@@ -433,13 +479,18 @@ async function loadChanges(id) {
   const box = $('#changes');
   if (!box || box.dataset.task !== id) return; // the sheet moved on to another task
   if (d.error) { box.innerHTML = `<div class="meta">${esc(d.error)}</div>`; return; }
+  const summary = $('#guardedSummary');
+  summary.hidden = !d.guarded_count;
+  summary.textContent = d.guarded_count
+    ? `${d.guarded_count} guarded file${d.guarded_count === 1 ? '' : 's'} changed${d.guarded_removed_count ? `, ${d.guarded_removed_count} with removed lines` : ''}`
+    : '';
   const sum = (fs) => `<span class="d-add">+${fs.reduce((n, f) => n + f.additions, 0)}</span> <span class="d-del">−${fs.reduce((n, f) => n + f.deletions, 0)}</span>`;
   const count = d.files.length ? `${d.files.length} file${d.files.length === 1 ? '' : 's'} · ${sum(d.files)}` : 'No changes';
   const gen = d.files.filter((f) => isGenerated(f.path));
   const row = (f, cls = '') => `<li${cls}>
       <button class="filebtn" data-act="difffile" data-id="${esc(id)}" data-path="${esc(f.path)}" aria-expanded="false">
         <span class="fst" title="${esc(f.status)}">${FILE_STATUS[f.status] || '?'}</span>
-        <span class="fpath">${esc(f.old_path ? `${f.old_path} → ${f.path}` : f.path)}</span>
+        <span class="fpath">${f.guarded ? (f.guarded_kind === 'added_only' ? '<span class="warn-soft">Guarded</span> ' : '<strong class="warn">Guarded</strong> ') : ''}${esc(f.old_path ? `${f.old_path} → ${f.path}` : f.path)}</span>
         <span class="fnum">${f.binary ? 'binary' : `<span class="d-add">+${f.truncated ? '≥' : ''}${f.additions}</span> <span class="d-del">−${f.deletions}</span>`}</span>
       </button><div class="patch hidden"></div></li>`;
   box.innerHTML = `
@@ -671,13 +722,16 @@ async function newTaskForm() {
   const cats = ['coding', 'code_review', 'testing', 'debugging', 'research', 'design', 'documentation', 'operations'];
   // Instructions and repository up front; the title defaults to the first line of the
   // instructions (titleFrom). The rest sits under "Advanced options", preset from the
-  // previous task. Without a repository a directory is needed, so the
-  // advanced part opens whenever "use a directory" is selected.
+  // previous task. A task is created with a registered repository; with none registered the
+  // form says so and offers "Register repository…".
   const last = store.get('taskDefaults', {});
   openSheet('New task', `
     <form id="taskForm">
       <div class="field"><label>Instructions</label><textarea name="description" required placeholder="What should the agent do?"></textarea></div>
-      <div class="field"><label>Repository</label><select name="repository_id">${S.repos.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}<option value="">— use a directory —</option></select></div>
+      <div class="field"><label>Acceptance criteria (optional, one per line)</label><textarea name="acceptance_criteria" rows="3" placeholder="What must be true when the task is done?"></textarea></div>
+      ${S.repos.length
+        ? `<div class="field"><label>Repository</label><select name="repository_id">${S.repos.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></div>`
+        : '<div class="field"><input type="hidden" name="repository_id" value=""><div class="meta norepo">No repository is registered yet. Tap “Register repository…” below, then create the task.</div></div>'}
       <details class="adv"><summary>Advanced options</summary>
         <div class="field"><label>Title (optional)</label><input name="title" maxlength="200" placeholder="First line of the instructions"></div>
         <div class="row">
@@ -685,13 +739,17 @@ async function newTaskForm() {
           <div class="field"><label>Category</label><select name="category">${cats.map((c) => `<option value="${c}">${c.replace('_', ' ')}</option>`).join('')}</select></div>
         </div>
         <div class="field"><label>Mode</label><select name="mode"><option value="interactive">interactive (terminal)</option><option value="headless">headless (structured)</option></select></div>
-        <div class="field"><label>Working directory (when no repository is chosen)</label><input name="working_dir" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(S.roots[0] || '/path/to/repo')}"></div>
         <div class="field"><label>Isolation</label><select name="isolation"><option value="auto">auto — git worktree when the repo is busy</option><option value="worktree">always a new git worktree</option><option value="none">none</option></select></div>
         <div class="field"><label>Branch from (new worktree only)</label><input name="branch_from" maxlength="200" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(S.defaultBaseRef || 'main checkout HEAD')}"></div>
         <div class="meta">Allowed roots: ${S.roots.length ? S.roots.map(esc).join(', ') : 'none configured (set workspace.allowed_repository_paths)'}</div>
       </details>
-      <label class="check"><input type="checkbox" name="start" checked> Start immediately</label>
-      <div class="actions"><button class="btn primary">Create task</button><button type="button" class="btn" data-act="addrepo">Register repository…</button></div>
+      <details class="agentopts"><summary>Model and effort (optional)</summary>
+        <div class="row">
+          <div class="field"><label>Model</label><input name="model" maxlength="100" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="agent default"></div>
+          <div class="field"><label>Effort</label><select name="effort"></select></div>
+        </div>
+      </details>
+      <div class="actions"><button class="btn primary"${S.repos.length ? '' : ' disabled'}>Create task</button><button type="button" class="btn" data-act="addrepo">Register repository…</button></div>
     </form>`);
   const form = $('#taskForm');
   // Restore a remembered choice only while it is still offered (and, for agents, installed).
@@ -705,27 +763,46 @@ async function newTaskForm() {
     if (first) form.elements.provider.value = first.provider;
   }
   pick('category', last.category); pick('mode', last.mode); pick('repository_id', last.repository_id);
-  if (!form.elements.repository_id.value) $('.adv', form).open = true;
+  syncAgentOpts();
+  form.elements.provider.addEventListener('change', syncAgentOpts);
   const iso = form.elements.isolation;
   syncIsolation();
   form.elements.repository_id.addEventListener('change', (e) => {
-    if (!iso.dataset.touched) syncIsolation();
-    if (!e.target.value) { $('.adv', form).open = true; form.elements.working_dir.focus(); }
+    if (!iso.dataset.touched) syncIsolation(); else syncBranchFrom();
   });
   iso.addEventListener('change', () => { iso.dataset.touched = '1'; syncBranchFrom(); });
 }
 
+// The model and effort fields offer only what the chosen agent takes (its capabilities); a
+// disabled field is not sent, and the section hides when the agent takes neither.
+function syncAgentOpts() {
+  const form = $('#taskForm');
+  const p = S.providers.find((x) => x.provider === form.elements.provider.value) || {};
+  const efforts = p.efforts || [];
+  const model = form.elements.model, effort = form.elements.effort;
+  const keep = effort.value;
+  effort.innerHTML = `<option value="">agent default</option>${efforts.map((e) => `<option value="${esc(e)}">${esc(e)}</option>`).join('')}`;
+  if (efforts.includes(keep)) effort.value = keep;
+  model.disabled = !p.model; model.closest('.field').classList.toggle('hidden', !p.model);
+  effort.disabled = !efforts.length; effort.closest('.field').classList.toggle('hidden', !efforts.length);
+  $('.agentopts', form).classList.toggle('hidden', !p.model && !efforts.length);
+}
+
 // Preselect the chosen repository's isolation (its config override or the default) until
-// the user picks one. With a plain directory, auto: it may not be a git repository, and
-// the server refuses an explicit worktree there.
+// the user picks one; auto when there is no repository.
 function syncIsolation() {
   const repo = S.repos.find((x) => x.id === $('#taskForm [name=repository_id]').value);
   $('#taskForm [name=isolation]').value = repo ? (repo.isolation || S.defaultIsolation) : 'auto';
   syncBranchFrom();
 }
-// "Branch from" only applies to a new worktree; a disabled field is not sent.
+// "Branch from" only applies to a new worktree; a disabled field is not sent. Its
+// placeholder is where the worktree starts when left empty: the chosen repository's start
+// point (its config override or the default).
 function syncBranchFrom() {
-  $('#taskForm [name=branch_from]').disabled = $('#taskForm [name=isolation]').value !== 'worktree';
+  const field = $('#taskForm [name=branch_from]');
+  const repo = S.repos.find((x) => x.id === $('#taskForm [name=repository_id]').value);
+  field.placeholder = (repo ? repo.base_ref : S.defaultBaseRef) || 'main checkout HEAD';
+  field.disabled = $('#taskForm [name=isolation]').value !== 'worktree';
 }
 
 // Starting a task can wait for its worktree's start point to be fetched (up to 30 s when
@@ -748,9 +825,12 @@ function titleFrom(text) {
 async function submitTask(form) {
   const f = new FormData(form);
   const body = Object.fromEntries(f.entries());
-  body.start = f.get('start') === 'on';
+  body.start = true;
   if (!String(body.title || '').trim()) body.title = titleFrom(body.description);
   if (!body.title) { toast('Write what the agent should do first', 'error'); form.elements.description.focus(); return; }
+  // One criterion per non-empty line; hostd checks the count and length.
+  const criteria = String(body.acceptance_criteria || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (criteria.length) body.acceptance_criteria = criteria; else delete body.acceptance_criteria;
   // One request at a time: a second tap while the first is still fetching makes a duplicate task.
   const btn = form.querySelector('button.primary');
   const label = btn.textContent;
@@ -881,7 +961,8 @@ async function refreshTerm(first) {
     if (d.live) { const st = await api(`/api/v1/sessions/${S.session}`).catch(() => null); alive = !!(st && st.alive); }
     paintTerm(d.output.replace(/\n+$/, ''), d.live, alive, first);
   } catch (e) {
-    setTermStatus(e.kind === 'network' || e.kind === 'timeout' ? 'Disconnected · retrying' : e.message, 'err');
+    setTermStatus(e.kind === 'host_down' ? 'hostd not responding · retrying'
+      : e.kind === 'network' || e.kind === 'timeout' ? 'Disconnected · retrying' : e.message, 'err');
   }
 }
 async function sendTerm(text, keys) {
@@ -954,12 +1035,107 @@ function ansiToHtml(text) {
 }
 
 // ---------------------------------------------------------------- resources
-async function loadResources() {
+function loadResources() { loadAgentCards(); loadHost(); }
+
+// Agent cards: drawn from GET /usage/agents as the host sends them, one card per installed
+// agent and no provider name in this file. Sections without data are left out; nothing is
+// estimated. The period is remembered on this device.
+const PERIOD_NEXT = { today: '7d', '7d': 'all' };
+const PERIOD_WORDS = { today: ['today', 'today'], '7d': ['in 7 days', '7 days'], all: ['yet', 'all'] };
+let agentPeriod = store.get('agentPeriod', 'today');
+const isPeriod = (p) => Object.hasOwn(PERIOD_WORDS, p);
+if (!isPeriod(agentPeriod)) agentPeriod = 'today';
+let agentCards = null; let agentCardsReq = 0; let usageReload = 0;
+const fmtCount = (n) => {
+  if (n < 1000) return String(n);
+  const [d, u] = n < 999_500 ? [1e3, 'K'] : [1e6, 'M']; const v = n / d; // 999,999 is "1M", not "1000K"
+  return `${v < 100 ? +v.toFixed(1) : Math.round(v)}${u}`;
+};
+const pad2 = (n) => String(n).padStart(2, '0');
+const hhmm = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+// whenText: clock time in this device's zone, with the day when it is not today ("Sun 27/12 07:58").
+const whenText = (d, now) => (d.toDateString() === now.toDateString() ? hhmm(d) : `${DOW[d.getDay()]} ${pad2(d.getDate())}/${pad2(d.getMonth() + 1)} ${hhmm(d)}`);
+// spanText: a duration as "2h 14m", "3d 4h" or "31m".
+const spanText = (ms) => {
+  const m = Math.max(0, Math.round(ms / 60000)); const d = Math.floor(m / 1440); const h = Math.floor(m % 1440 / 60);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m % 60}m` : `${m}m`;
+};
+const windowText = (min, name) => (!min ? name : min === 10080 ? 'Week' : min % 1440 === 0 ? `${min / 1440}d` : min % 60 === 0 ? `${min / 60}h` : `${min}m`);
+
+function limitRowHtml(l, now, name) {
+  const win = esc(windowText(l.window_minutes, l.window)); const reset = new Date(l.resets_at);
+  // Stale also when the reset passed after the cards were loaded (the phone was asleep). The
+  // old percentage no longer holds and none is guessed: the next session of the agent, in a
+  // hostd task or not, brings the new window's reading.
+  if (l.stale || reset <= now) {
+    return `<div class="limit-row"><div class="lbl muted"><span>${win}</span><span>reset, no reading yet</span></div>
+      <div class="bar stale" role="img" aria-label="${esc(name)} ${win} window: reset at ${whenText(reset, now)}, no reading yet"></div>
+      <div class="meta">Reset at ${whenText(reset, now)}${reset.toDateString() === now.toDateString() ? ' today' : ''} · updates with the next ${esc(name)} session</div></div>`;
+  }
+  const left = Math.max(0, Math.min(100, Math.round(100 - l.used_percent)));
+  return `<div class="limit-row"><div class="lbl"><span>${win}</span><b>${left}% left</b></div>
+    <div class="bar" role="meter" aria-label="${esc(name)} ${win} window, ${left} percent left" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${left}" aria-valuetext="${left}% left"><i class="${left <= 10 ? 'hot' : left <= 30 ? 'warn' : ''}" data-w="${left}"></i></div>
+    <div class="meta">Resets ${whenText(reset, now)} · in ${spanText(reset - now)}</div></div>`;
+}
+
+function agentCardHtml(a, period, now) {
+  const name = a.provider.charAt(0).toUpperCase() + a.provider.slice(1);
+  const t = a.totals;
+  let html = `<div class="agent-head"><h2>${esc(name)}</h2>${a.version ? `<span class="pill">${esc(a.version)}</span>` : ''}
+    <span class="live-state${a.running_tasks ? ' on' : ''}">${a.running_tasks ? `${a.running_tasks} active` : 'idle'}</span></div>`;
+  if (a.limits.length) {
+    const seen = new Date(Math.max(...a.limits.map((l) => new Date(l.observed_at).getTime())));
+    html += `<div class="limits">${a.limits.map((l) => limitRowHtml(l, now, name)).join('')}
+      <div class="meta">As of ${whenText(seen, now)} (${spanText(now - seen)} ago), from ${esc(name)}.</div></div>`;
+  }
+  if (!t.output_tokens && !t.input_tokens && !t.cache_read_tokens && !t.cache_creation_tokens) {
+    const next = PERIOD_NEXT[period];
+    return `${html}<div class="empty-period"><span>No ${esc(name)} usage ${PERIOD_WORDS[period][0]}.</span>${next ? `<button class="btn small" data-period="${next}">Show ${PERIOD_WORDS[next][1]}</button>` : ''}</div>`;
+  }
+  const tile = (num, lbl) => `<div class="tile"><div class="num">${num}</div><div class="lbl">${lbl}</div></div>`;
+  return `${html}<div class="tiles">${tile(fmtCount(t.output_tokens), 'Output')}${tile(fmtCount(t.input_tokens), 'Input, uncached')}${tile(t.cache_hit_percent == null ? '—' : `${Math.round(t.cache_hit_percent)}%`, 'Cache hit')}</div>`;
+}
+
+function drawAgentCards() {
+  if (!agentCards) return;
+  const now = new Date();
+  $('#agentCards').innerHTML = agentCards.agents.map((a) => `<section class="card agent-card" data-agent="${esc(a.provider)}" aria-label="${esc(a.provider)}">${agentCardHtml(a, agentCards.period, now)}</section>`).join('');
+  applyWidths($('#agentCards'));
+}
+
+async function loadAgentCards() {
+  $$('#agentPeriod button').forEach((b) => { b.classList.toggle('on', b.dataset.p === agentPeriod); b.setAttribute('aria-pressed', String(b.dataset.p === agentPeriod)); });
+  const req = ++agentCardsReq;
+  try {
+    const d = await api(`/api/v1/usage/agents?period=${encodeURIComponent(agentPeriod)}`);
+    if (req !== agentCardsReq) return; // a newer period was asked for meanwhile
+    agentCards = d; drawAgentCards();
+  } catch (e) { if (req === agentCardsReq) renderError('#agentCards', e); }
+}
+
+function setAgentPeriod(p) {
+  if (!isPeriod(p)) return;
+  agentPeriod = p;
+  try { store.set('agentPeriod', p); } catch { /* storage off: the choice lasts this visit */ }
+  loadAgentCards();
+}
+
+async function loadHost() {
   try {
     const [st, rs] = await Promise.all([api('/api/v1/host/status'), api('/api/v1/host/resources?hours=1')]);
     const c = rs.current;
     const hbAge = (Date.now() - new Date(st.last_heartbeat).getTime()) / 1000;
+    const g = (name, val, th, detail) => `<div class="gauge"><div class="lbl"><span>${name}</span><span>${val.toFixed(1)}% ${detail ? '· ' + detail : ''}</span></div>
+      <div class="bar"><i class="${val >= th && th > 0 ? 'hot' : val >= th * 0.8 ? 'warn' : ''}" data-w="${val}"></i>${th > 0 ? `<b data-l="${th}"></b>` : ''}</div></div>`;
+    const wasOpen = $('#hostCard details.more')?.open;
     $('#hostCard').innerHTML = `<h3>${esc(st.hostname)} <span class="pill ${hbAge < 60 ? 'live' : 'ended'}">${hbAge < 60 ? 'online' : 'stale'}</span></h3>
+      ${g('CPU', c.cpu_percent, c.thresholds.cpu_percent, `load ${c.load1.toFixed(2)}`)}
+      ${g('Memory', c.mem_percent, c.thresholds.memory_percent, `${fmtBytes(c.mem_used_bytes)} / ${fmtBytes(c.mem_total_bytes)}`)}
+      ${g('Disk', c.disk_percent, c.thresholds.disk_percent, `${fmtBytes(c.disk_used_bytes)} / ${fmtBytes(c.disk_total_bytes)}`)}
+      ${spark(rs.history || [])}
+      <div class="meta">Last hour · CPU (blue) and memory (purple)</div>
+      <details class="more"${wasOpen ? ' open' : ''}><summary>Details</summary>
       <dl class="kv"><dt>Last heartbeat</dt><dd>${ago(st.last_heartbeat)}</dd>
       <dt>Uptime</dt><dd>${Math.floor(st.uptime_seconds / 3600)}h ${Math.floor(st.uptime_seconds % 3600 / 60)}m</dd>
       <dt>Agent sessions</dt><dd>${st.active_sessions} live</dd>
@@ -968,21 +1144,8 @@ async function loadResources() {
       <dt>Sleep</dt><dd>${!st.keep_awake?.enabled ? 'not managed' : st.keep_awake.active ? 'kept awake (tasks active)' : 'allowed (no active tasks)'}</dd>
       <dt>tmux</dt><dd>${st.tmux.available ? esc(st.tmux.version) : '<span class="bad">not installed</span>'}</dd>
       <dt>Listening</dt><dd>${esc(st.bind_address)}${st.tls ? ' · TLS' : ''}${st.loopback_only ? ' · localhost only' : ''}</dd>
-      <dt>Platform</dt><dd>${esc(c.os)}/${esc(c.arch)} · ${c.cpu_cores} cores</dd></dl>`;
-    const g = (name, val, th, detail) => `<div class="gauge"><div class="lbl"><span>${name}</span><span>${val.toFixed(1)}% ${detail ? '· ' + detail : ''}</span></div>
-      <div class="bar"><i class="${val >= th && th > 0 ? 'hot' : val >= th * 0.8 ? 'warn' : ''}" data-w="${val}"></i>${th > 0 ? `<b data-l="${th}"></b>` : ''}</div></div>`;
-    $('#gauges').innerHTML = `<h3>Host resources</h3>
-      ${g('CPU', c.cpu_percent, c.thresholds.cpu_percent, `load ${c.load1.toFixed(2)}`)}
-      ${g('Memory', c.mem_percent, c.thresholds.memory_percent, `${fmtBytes(c.mem_used_bytes)} / ${fmtBytes(c.mem_total_bytes)}`)}
-      ${g('Disk', c.disk_percent, c.thresholds.disk_percent, `${fmtBytes(c.disk_used_bytes)} / ${fmtBytes(c.disk_total_bytes)}`)}
-      ${spark(rs.history || [])}
-      <div class="meta">Last hour · CPU (blue) and memory (purple)</div>`;
-    applyWidths($('#gauges')); applyLefts($('#gauges'));
-    const u = rs.usage || [];
-    $('#usageCard').innerHTML = `<h3>Agent usage (provider-reported)</h3>${u.length ? `<table><tr><th>Agent</th><th>Tasks</th><th>Tokens in/out</th><th>Cost</th></tr>
-      ${u.map((x) => `<tr><td>${esc(x.provider)}</td><td>${x.tasks}</td><td>${x.input_tokens.toLocaleString()} / ${x.output_tokens.toLocaleString()}</td>
-      <td>${x.reported_cost_usd != null ? '$' + x.reported_cost_usd.toFixed(4) + (x.cost_complete ? '' : ' (partial)') : '<span class="meta">not reported</span>'}</td></tr>`).join('')}</table>`
-      : '<div class="meta">No usage reported yet. Costs are never estimated.</div>'}`;
+      <dt>Platform</dt><dd>${esc(c.os)}/${esc(c.arch)} · ${c.cpu_cores} cores</dd></dl></details>`;
+    applyWidths($('#hostCard')); applyLefts($('#hostCard'));
     $('#thresholdCard').innerHTML = `<h3>Alert thresholds</h3>
       <form id="thForm" class="row">
         <div class="field"><label>CPU %</label><input name="cpu_percent" type="number" min="0" max="100" value="${c.thresholds.cpu_percent}"></div>
@@ -1152,7 +1315,7 @@ async function readCard(card) {
 // Inbox items say what happened in words, never as an event type.
 const NOTE_LABEL = { 'agent.waiting_for_input': 'Needs reply', 'agent.permission_requested': 'Needs approval',
   'agent.approval_requested': 'Needs approval', 'approval.decided': 'Approval answered', 'agent.failed': 'Failed',
-  'agent.completed': 'Done', 'worktree.warning': 'Worktree warning', 'host.threshold_exceeded': 'Host alert' };
+  'agent.completed': 'Done', 'agent.stalled': 'No activity', 'worktree.warning': 'Worktree warning', 'host.threshold_exceeded': 'Host alert' };
 const noteLabel = (type) => NOTE_LABEL[type] || type.replace(/[._]/g, ' ');
 // How an item that needed the user ended (`outcome` from the server); such items get a grey bar.
 const OUTCOME_LABEL = { approved: 'Approved', rejected: 'Rejected', expired: 'Expired', cancelled: 'Cancelled',
@@ -1177,12 +1340,10 @@ function lastMessageHTML(text, lines = 6) {
   const long = text.split('\n').length > lines || text.length > lines * 60;
   return `<div class="lastmsg${long ? ' clamp' : ''}">${esc(text)}</div>${long ? '<button type="button" class="linkbtn" data-more>Show all</button>' : ''}`;
 }
-const REPLY_CHIPS = ['Continue', 'Yes, go ahead', 'Run the tests'];
 // Asked before "Mark done" on the task screen and in the Inbox: it closes the agent session.
 const CONFIRM_COMPLETE = 'Mark this task done and close its agent session?';
 function replyFormHTML(taskId) {
   return `<form class="reply" data-reply="${esc(taskId)}">
-    <div class="chips">${REPLY_CHIPS.map((c) => `<button type="button" class="btn small" data-chip="${esc(c)}">${esc(c)}</button>`).join('')}</div>
     <div class="termform"><input name="text" maxlength="2000" placeholder="Reply to the agent" autocomplete="off" enterkeyhint="send">
     <button class="btn primary small" type="submit">Send</button></div></form>`;
 }
@@ -1247,7 +1408,15 @@ function connectEvents() {
     else if (msg.type === 'event') onEvent(msg.event, ws, p);
     else if (msg.type === 'heartbeat') setConn('on', p.name);
   };
-  ws.onclose = () => { setConn('off', `${p.name} · reconnecting`); scheduleReconnect(); };
+  ws.onclose = () => { setConn('off', `${p.name} · reconnecting`); scheduleReconnect(); explainDrop(p, ws); };
+}
+// explainDrop asks /health why the event stream closed, so the top bar can say that hostd is
+// down while the network still reaches the Mac. Any other outcome keeps "reconnecting"; a
+// newer connection attempt (or another profile) owns the label by then.
+async function explainDrop(p, ws) {
+  try { await api('/health', { timeout: 4 }, p); } catch (e) {
+    if (e.kind === 'host_down' && S.ws === ws && activeProfile().id === p.id) setConn('off', `${p.name} · hostd not responding`);
+  }
 }
 // hostd's build (version + web app hash) per profile, from the first stream hello since
 // this page loaded. Another build means hostd was redeployed or rolled back (a hostd older
@@ -1291,6 +1460,11 @@ let refreshTimer = null, refreshMaxSeq = 0;
 // They come about once per agent turn; each redraw reloads the Changes list (an open file
 // diff closes). Tool events are left out, as they would redraw many times per turn.
 const SHEET_REFRESH = new Set(['task.status_changed', 'agent.waiting_for_input', 'agent.permission_requested', 'agent.approval_requested']);
+// An event's payload is a JSON string; an unreadable one reads as empty.
+function eventPayload(ev) {
+  if (ev.payload && typeof ev.payload === 'object') return ev.payload;
+  try { return JSON.parse(ev.payload || '{}') || {}; } catch { return {}; }
+}
 function onEvent(ev, ws, p) {
   const cur = store.get(cursorKey(p), 0);
   if (ev.seq <= cur || S.seen.has(ev.id)) return; // duplicate (replay overlap)
@@ -1300,8 +1474,14 @@ function onEvent(ev, ws, p) {
   const live = Date.now() - new Date(ev.created_at).getTime() < 60000;
   if (live && (ev.severity !== 'info' || ['agent.completed', 'agent.waiting_for_input'].includes(ev.type))) toast(ev.message, ev.severity);
   if (ev.task_id && SHEET_REFRESH.has(ev.type) && sheetShows(`task:${ev.task_id}`)) S.sheetStale = ev.task_id;
-  // A recorded check reloads only the checks block, never the whole sheet or the file list.
-  if (ev.type === 'check.recorded' && ev.task_id && sheetShows(`task:${ev.task_id}`)) S.checksStale = ev.task_id;
+  // New usage redraws the agent cards while Resources is open: one load per 2 s, no polling.
+  if (ev.type === 'usage.updated' && S.tab === 'resources') { clearTimeout(usageReload); usageReload = setTimeout(() => { if (S.tab === 'resources') loadAgentCards(); }, 2000); }
+  // A recorded check reloads only the checks block, never the whole sheet or the file list;
+  // a hostd run's result also ends its run, so the sheet's Run check button comes back.
+  if (ev.type === 'check.recorded' && ev.task_id && sheetShows(`task:${ev.task_id}`)) {
+    if (eventPayload(ev).source === 'hostd') S.sheetStale = ev.task_id;
+    else S.checksStale = ev.task_id;
+  }
   refreshMaxSeq = Math.max(refreshMaxSeq, ev.seq);
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
@@ -1624,6 +1804,7 @@ async function testProfile(id) {
 document.addEventListener('click', async (e) => {
   if (S.focusTask && e.target.closest('#inboxList')) S.focusTask = null; // the user took over
   const tab = e.target.closest('#tabbar button'); if (tab) { showTab(tab.dataset.tab); return; }
+  const per = e.target.closest('#agentPeriod button, #agentCards [data-period]'); if (per) { setAgentPeriod(per.dataset.p || per.dataset.period); return; }
   const tf = e.target.closest('#taskFilter button');
   if (tf) { S.taskFilter = tf.dataset.f; $$('#taskFilter button').forEach((b) => b.classList.toggle('on', b === tf)); loadTasks(); return; }
   const inf = e.target.closest('#inboxFilter button');
@@ -1661,8 +1842,6 @@ document.addEventListener('click', async (e) => {
   const opt = e.target.closest('form[data-question] [data-opt]'); if (opt) { pickOption(opt); return; }
   const qrej = e.target.closest('form[data-question] [data-qreject]');
   if (qrej) { const f = qrej.closest('form'); await decide(f.dataset.question, f.dataset.task, false); delete S.qdrafts[f.dataset.question]; afterQuestion(f); return; }
-  const chip = e.target.closest('[data-chip]');
-  if (chip) { const f = chip.closest('form'); f.elements.text.value = chip.dataset.chip; S.drafts[f.dataset.reply] = chip.dataset.chip; f.elements.text.focus(); return; }
   const more = e.target.closest('[data-more]');
   if (more) { const clamped = more.previousElementSibling.classList.toggle('clamp'); more.textContent = clamped ? 'Show all' : 'Show less'; return; }
   const earlier = e.target.closest('[data-earlier]');
@@ -1693,6 +1872,7 @@ document.addEventListener('click', async (e) => {
         toast(`Task ${d.act} requested`); openTask(d.id); loadTasks();
       } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
       break;
+    case 'verify': runCheck(btn); break;
     case 'wtsheet': worktreeSheet(d.id, d.mode); break;
     case 'wtarchive': worktreeAction(d.id, 'archive', d.remove === '1' ? { remove_worktree: true, loss_hash: d.hash } : d.keep ? { keep_worktree: true } : {}, 'archive'); break;
     case 'wtremove': worktreeAction(d.id, 'worktree/remove', { loss_hash: d.hash }, 'remove'); break;
@@ -1876,6 +2056,8 @@ document.addEventListener('touchcancel', () => { if (swipe && swipe.locked) swip
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && (!S.ws || S.ws.readyState > 1)) { S.wsBackoff = 1000; connectEvents(); }
   if (!document.hidden && S.tab === 'terminal' && S.session) startTerm();
+  // Countdowns and stale windows are worked out from the clock: redraw, no request.
+  if (!document.hidden && S.tab === 'resources') drawAgentCards();
 });
 
 // routeFromHash reads the URL fragment once and removes it: a one-time #token= link (e.g.

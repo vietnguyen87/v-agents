@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/vietnguyen87/v-agents/internal/agent"
+	"github.com/vietnguyen87/v-agents/internal/check"
 	"github.com/vietnguyen87/v-agents/internal/domain"
 	"github.com/vietnguyen87/v-agents/internal/event"
 )
@@ -37,21 +38,34 @@ var (
 
 // Options configures the manager.
 type Options struct {
-	MaxConcurrent   int
-	TasksDir        string
-	SessionPrefix   string
-	HostdPath       string // executable used as the in-pane launcher and hook forwarder
-	HookURL         string // loopback base URL hooks post to
-	DefaultProvider string
-	PollInterval    time.Duration
-	// DefaultBaseRef is where a new worktree starts when the task names none ("": HEAD).
-	DefaultBaseRef string
+	MaxConcurrent int
+	TasksDir      string
+	SessionPrefix string
+	HostdPath     string // executable used as the in-pane launcher and hook forwarder
+	// ClaudeStatuslineCommand is the owner's own Claude status line command, run by hostd's
+	// status line in hostd's Claude tasks (agents.claude_statusline_command; "" prints none).
+	ClaudeStatuslineCommand string
+	HookURL                 string // loopback base URL hooks post to
+	DefaultProvider         string
+	PollInterval            time.Duration
+	// DefaultBaseRef is where a new worktree starts when the task names none ("": HEAD);
+	// RepoBaseRef overrides it per registered repository name.
+	DefaultBaseRef   string
+	RepoBaseRef      map[string]string
+	RepoGuardedPaths map[string][]string
+	RepoChecks       map[string][]check.Rule
+	// RepoVerify is the verify command hostd runs on request, per registered repository
+	// name; it comes from the configuration only.
+	RepoVerify map[string]VerifySettings
 	// DefaultIsolation applies when a task does not choose ("": auto); RepoIsolation
 	// overrides it per registered repository name.
 	DefaultIsolation string
 	RepoIsolation    map[string]string
 	// AutoArchiveAfter archives finished tasks idle this long (0: off); see Monitor.autoArchive.
 	AutoArchiveAfter time.Duration
+	// StallAfter alerts once about a running interactive task quiet this long (0: off); see
+	// Monitor.watchStall.
+	StallAfter time.Duration
 }
 
 // Deps are the manager's collaborators, all behind ports.
@@ -70,6 +84,9 @@ type Deps struct {
 	Usage     UsageRecorder
 	Inbox     Inbox
 	Log       *slog.Logger
+
+	// CheckRunner runs repositories' verify commands (POST /tasks/{id}/verify).
+	CheckRunner CheckRunner
 }
 
 // shared is what the three parts of the manager share: its collaborators and options,
@@ -84,6 +101,10 @@ type shared struct {
 	transcripts sync.Map // task ID -> provider transcript path reported by hooks
 	hooked      sync.Map // session ID -> true once any hook arrived from that session
 	prompts     sync.Map // session ID -> kind of the startup prompt currently announced
+	stalls      sync.Map // session ID -> stallWatch of a session quiet past Options.StallAfter
+	startedAt   time.Time
+
+	verify verifyRuns // verify commands hostd is running
 }
 
 // Manager is the task module's entry point. Its three parts share one lock:
@@ -103,7 +124,8 @@ func NewManager(d Deps, opt Options) *Manager {
 	if d.Now == nil {
 		d.Now = domain.SystemClock
 	}
-	sh := &shared{d: d, opt: opt}
+	sh := &shared{d: d, opt: opt, startedAt: d.Now()}
+	sh.verify.ctx, sh.verify.stop = context.WithCancel(context.Background())
 	lc := &Lifecycle{shared: sh}
 	mon := &Monitor{shared: sh, lc: lc}
 	lc.monitor = mon
@@ -115,14 +137,23 @@ func (m *Manager) HandleHook(ctx context.Context, provider, hookEvent, taskID, t
 	return m.hooks.HandleHook(ctx, provider, hookEvent, taskID, token, body)
 }
 
-// Run polls agent sessions until ctx ends (see Monitor.Run).
-func (m *Manager) Run(ctx context.Context) { m.monitor.Run(ctx) }
+// Run polls agent sessions until ctx ends (see Monitor.Run). It then kills the verify
+// commands still running and returns once they are stored as interrupted.
+func (m *Manager) Run(ctx context.Context) {
+	m.monitor.Run(ctx)
+	m.stopVerifies()
+}
 
 // Poll checks every active task's session once.
 func (m *Manager) Poll(ctx context.Context) { m.monitor.Poll(ctx) }
 
 // Recover reconciles stored tasks with the terminal sessions after a daemon restart.
 func (m *Manager) Recover(ctx context.Context) RecoveryReport { return m.monitor.Recover(ctx) }
+
+// RecoverVerifies settles the verify runs an earlier hostd left unfinished: it kills what is
+// left of each and stores it as interrupted. Call it only once this hostd holds its listening
+// port: a second hostd started by mistake must not kill the running one's verify commands.
+func (m *Manager) RecoverVerifies(ctx context.Context) { m.recoverVerifies(ctx) }
 
 // Get loads a task. A missing task is ErrNotFound; any other store failure is logged and
 // returned as ErrUnavailable, so a locked database is not reported as a deleted task.
@@ -200,6 +231,7 @@ func (sh *shared) transitionLocked(ctx context.Context, t *domain.Task, to domai
 	if moves && tr.Finished != nil {
 		sh.hooked.Delete(t.SessionID)
 		sh.prompts.Delete(t.SessionID)
+		sh.stalls.Delete(t.SessionID)
 	}
 	*t = stored
 	return nil

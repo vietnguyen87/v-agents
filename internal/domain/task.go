@@ -70,6 +70,8 @@ type Task struct {
 	Category          string
 	Mode              string
 	Isolation         string
+	Model             string // model the agent runs; "" = the agent's default
+	Effort            string // reasoning effort; "" = the agent's default
 	Status            TaskStatus
 	StatusReason      string
 	Progress          *float64
@@ -83,6 +85,10 @@ type Task struct {
 	StartedAt         *time.Time
 	FinishedAt        *time.Time
 	LastActivityAt    time.Time
+
+	// AcceptanceCriteria are what "done" means, fixed at creation and sent in the prompt
+	// of every new session. Each is one line of at most 300 characters; nil = none.
+	AcceptanceCriteria []string
 }
 
 // Transition is a validated status change of a task, ready to be stored.
@@ -119,6 +125,8 @@ type Repository struct {
 type Action struct {
 	ID    string `json:"id"` // open_task | open_terminal | approve | reject | complete | start | …
 	Label string `json:"label"`
+	// Disabled: shown but not usable now (a task sheet's verify button while a run is in progress).
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // RepoName is where a task works, for people: its registered repository's name, else the

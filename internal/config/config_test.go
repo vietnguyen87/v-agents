@@ -55,10 +55,10 @@ func TestRemoteExposureRules(t *testing.T) {
 		{"base ref remote HEAD", "workspace: {default_base_ref: origin/HEAD}", "default_base_ref"},
 		{"isolation none", "workspace: {default_isolation: none}", ""},
 		{"isolation unknown", "workspace: {default_isolation: always}", "default_isolation"},
-		{"repo isolation", "workspace: {repositories: {be-tix: {isolation: auto}}}", ""},
+		{"repo isolation", "workspace: {repositories: {my-app: {isolation: auto}}}", ""},
 		{"auto-archive off", "workspace: {auto_archive_after_days: 0}", ""},
 		{"auto-archive negative", "workspace: {auto_archive_after_days: -1}", "auto_archive_after_days"},
-		{"repo isolation unknown", "workspace: {repositories: {be-tix: {isolation: sometimes}}}", "repositories.be-tix.isolation"},
+		{"repo isolation unknown", "workspace: {repositories: {my-app: {isolation: sometimes}}}", "repositories.my-app.isolation"},
 		{"approval window within the hook wait", "approvals: {timeout_seconds: 7000}", ""},
 		{"approval window longer than the hook wait", "approvals: {timeout_seconds: 7201}", "at most 7000"},
 	}
@@ -117,6 +117,31 @@ func TestWorkspaceStartPointDefaults(t *testing.T) {
 	}
 }
 
+func TestStallAlertMinutes(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil || cfg.Agents.StallAlertMinutes != 5 {
+		t.Fatalf("default %d %v, want 5", cfg.Agents.StallAlertMinutes, err)
+	}
+	dir := t.TempDir()
+	for _, c := range []struct {
+		yaml string
+		want int
+		ok   bool
+	}{
+		{"agents: {stall_alert_minutes: 0}", 0, true}, // 0 turns it off, not back to the default
+		{"agents: {stall_alert_minutes: 12}", 12, true},
+		{"agents: {stall_alert_minutes: -1}", 0, false},
+		{"agents: {stall_alert_minutes: 1441}", 0, false},
+	} {
+		p := filepath.Join(dir, "c.yaml")
+		os.WriteFile(p, []byte(c.yaml), 0o600)
+		cfg, err := Load(p)
+		if (err == nil) != c.ok || (c.ok && cfg.Agents.StallAlertMinutes != c.want) {
+			t.Fatalf("%s: %d %v", c.yaml, cfg.Agents.StallAlertMinutes, err)
+		}
+	}
+}
+
 func TestAllowedHosts(t *testing.T) {
 	c := Config{}
 	c.Server.BindAddress = "100.101.102.103"
@@ -126,5 +151,110 @@ func TestAllowedHosts(t *testing.T) {
 	want := "localhost,127.0.0.1,::1,100.101.102.103,v-agents.tail1.ts.net,dev.example"
 	if got != want {
 		t.Fatalf("AllowedHosts = %s, want %s", got, want)
+	}
+}
+
+func TestRepositoryBaseRef(t *testing.T) {
+	load := func(yaml string) (Config, error) {
+		p := filepath.Join(t.TempDir(), "c.yaml")
+		os.WriteFile(p, []byte(yaml), 0o600)
+		return Load(p)
+	}
+	cfg, err := load("workspace: {repositories: {my-app: {base_ref: ' origin/main ', isolation: worktree}, other: {isolation: none}}}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Workspace.Repositories["my-app"]; got.BaseRef != "origin/main" || got.Isolation != "worktree" {
+		t.Fatalf("my-app = %+v, want base_ref origin/main (trimmed) next to isolation", got)
+	}
+	if got := cfg.Workspace.Repositories["other"].BaseRef; got != "" {
+		t.Fatalf("no base_ref must stay empty (no override), got %q", got)
+	}
+	if cfg.Workspace.DefaultBaseRef != "origin/master" {
+		t.Fatalf("a repository's base_ref must not change the default: %q", cfg.Workspace.DefaultBaseRef)
+	}
+	// Refused with the rules of default_base_ref, and the error names the repository.
+	for _, bad := range []string{"'--upload-pack=x'", "'a b'", "origin/HEAD", "'" + strings.Repeat("a", 201) + "'"} {
+		_, err := load("workspace: {repositories: {my-app: {base_ref: " + bad + "}}}")
+		if err == nil || !strings.Contains(err.Error(), "workspace.repositories.my-app.base_ref") {
+			t.Errorf("base_ref %s: error = %v, want one naming workspace.repositories.my-app.base_ref", bad, err)
+		}
+	}
+}
+
+func TestRepositoryChecks(t *testing.T) {
+	load := func(checks string) (Config, error) {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(p, []byte("workspace:\n  repositories:\n    my-app:\n      checks: "+checks+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(p)
+	}
+	entries := func(n int) string {
+		return "[" + strings.Repeat("{command: "+strings.Repeat("é", 200)+", kind: build}, ", n) + "]"
+	}
+	cfg, err := load(entries(10))
+	if err != nil || len(cfg.Workspace.Repositories["my-app"].Checks) != 10 {
+		t.Fatalf("at limits: %v", err)
+	}
+	for _, s := range []string{entries(11), "[{command: " + strings.Repeat("x", 201) + ", kind: test}]", "[{kind: test}]", "[{command: gate, kind: other}]", "[gate]", "[{command: [], kind: lint}]", "[null]"} {
+		if _, err := load(s); err == nil || !strings.Contains(err.Error(), "my-app") {
+			t.Errorf("invalid checks: %v", err)
+		}
+	}
+}
+
+// agents.claude_statusline_command is empty by default and must be one line of at most 500
+// characters: it is written into each Claude task's settings as a shell command.
+func TestClaudeStatuslineCommand(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil || cfg.Agents.ClaudeStatuslineCommand != "" {
+		t.Fatalf("default %q %v, want empty", cfg.Agents.ClaudeStatuslineCommand, err)
+	}
+	dir := t.TempDir()
+	for _, c := range []struct {
+		yaml string
+		want string
+		ok   bool
+	}{
+		{`agents: {claude_statusline_command: "node ~/.claude/statusline.cjs"}`, "node ~/.claude/statusline.cjs", true},
+		{`agents: {claude_statusline_command: "a\nb"}`, "", false},
+		{`agents: {claude_statusline_command: "` + strings.Repeat("x", 501) + `"}`, "", false},
+	} {
+		p := filepath.Join(dir, "c.yaml")
+		os.WriteFile(p, []byte(c.yaml), 0o600)
+		cfg, err := Load(p)
+		if (err == nil) != c.ok || (c.ok && cfg.Agents.ClaudeStatuslineCommand != c.want) {
+			t.Fatalf("%s: %q %v", c.yaml, cfg.Agents.ClaudeStatuslineCommand, err)
+		}
+	}
+}
+
+// agents.plan_limit_refresh_minutes is 5 by default; 0 turns it off, and anything else must
+// be 2 to 1440 (Claude Code keeps its usage for a few minutes, so a shorter period asks for
+// nothing new).
+func TestPlanLimitRefreshMinutes(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil || cfg.Agents.PlanLimitRefreshMinutes != 5 || !cfg.Agents.UsageFromAllSessions {
+		t.Fatalf("default %d %v %v, want 5 and usage from all sessions", cfg.Agents.PlanLimitRefreshMinutes, cfg.Agents.UsageFromAllSessions, err)
+	}
+	dir := t.TempDir()
+	for _, c := range []struct {
+		yaml string
+		want int
+		ok   bool
+	}{
+		{`agents: {plan_limit_refresh_minutes: 0}`, 0, true},
+		{`agents: {plan_limit_refresh_minutes: 15}`, 15, true},
+		{`agents: {plan_limit_refresh_minutes: 1}`, 0, false},
+		{`agents: {plan_limit_refresh_minutes: -1}`, 0, false},
+		{`agents: {plan_limit_refresh_minutes: 1441}`, 0, false},
+	} {
+		p := filepath.Join(dir, "c.yaml")
+		os.WriteFile(p, []byte(c.yaml), 0o600)
+		cfg, err := Load(p)
+		if (err == nil) != c.ok || (c.ok && cfg.Agents.PlanLimitRefreshMinutes != c.want) {
+			t.Fatalf("%s: %d %v", c.yaml, cfg.Agents.PlanLimitRefreshMinutes, err)
+		}
 	}
 }

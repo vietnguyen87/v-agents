@@ -374,3 +374,10 @@ func TestSendReportsWhetherADeviceWasReached(t *testing.T) {
 		t.Fatal("device accepted but Send reported not reached")
 	}
 }
+
+// A quiet task is pushed like a task waiting for input.
+func TestHintsForStalledTask(t *testing.T) {
+	if ttl, urg := hintsFor(event.AgentStalled); ttl != 3600 || urg != "high" {
+		t.Errorf("%d %s", ttl, urg)
+	}
+}

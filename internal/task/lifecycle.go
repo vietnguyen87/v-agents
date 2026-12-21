@@ -43,9 +43,18 @@ type CreateRequest struct {
 	Mode         string `json:"mode"`
 	Isolation    string `json:"isolation"` // auto | worktree | none; "" = the repository's or the configured default
 	// BranchFrom is where the task's worktree starts: a branch, remote-tracking ref or
-	// commit ("" = workspace.default_base_ref). Needs worktree isolation.
+	// commit ("" = the repository's base_ref, else workspace.default_base_ref). Needs worktree
+	// isolation.
 	BranchFrom string `json:"branch_from"`
-	Start      bool   `json:"start"`
+	// Model and Effort are passed to the agent at every launch ("" = the agent's default).
+	// Effort must be one the provider lists in its capabilities.
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
+	Start  bool   `json:"start"`
+
+	// AcceptanceCriteria say what "done" means: at most 10 lines, each 1-300 characters
+	// after control characters become spaces and the ends are trimmed.
+	AcceptanceCriteria []string `json:"acceptance_criteria"`
 }
 
 // Create validates and stores a task in CREATED (and starts it when asked).
@@ -56,6 +65,10 @@ func (lc *Lifecycle) Create(ctx context.Context, req CreateRequest, actor string
 	}
 	if len(req.Description) > 20000 {
 		return domain.Task{}, errors.New("description is too long (max 20000 characters)")
+	}
+	criteria, err := cleanCriteria(req.AcceptanceCriteria)
+	if err != nil {
+		return domain.Task{}, err
 	}
 	if req.Category == "" {
 		req.Category = "coding"
@@ -82,6 +95,10 @@ func (lc *Lifecycle) Create(ctx context.Context, req CreateRequest, actor string
 		return domain.Task{}, errors.New("isolation must be auto, worktree or none")
 	}
 	req.BranchFrom = strings.TrimSpace(req.BranchFrom)
+	req.Model, req.Effort = strings.TrimSpace(req.Model), strings.TrimSpace(req.Effort)
+	if err := checkModelEffort(prov.Capabilities(), req.Model, req.Effort); err != nil {
+		return domain.Task{}, err
+	}
 
 	ws := lc.d.Workspace
 	var repoID, repoName, repoPath, dir string
@@ -148,22 +165,79 @@ func (lc *Lifecycle) Create(ctx context.Context, req CreateRequest, actor string
 	}
 	now := lc.d.Now()
 	t := domain.Task{
-		ID: uuid.NewString(), Title: req.Title, Description: req.Description,
+		ID: uuid.NewString(), Title: req.Title, Description: req.Description, AcceptanceCriteria: criteria,
 		RepositoryID: repoID, RepoPath: repoPath, WorkingDir: dir, Branch: ws.CurrentBranch(dir),
 		Provider: req.Provider, Category: req.Category, Mode: req.Mode, Isolation: req.Isolation, BaseRef: req.BranchFrom,
-		Status: domain.StatusCreated, CreatedAt: now, UpdatedAt: now, LastActivityAt: now,
+		Model: req.Model, Effort: req.Effort, Status: domain.StatusCreated, CreatedAt: now, UpdatedAt: now, LastActivityAt: now,
 	}
 	if err := lc.d.Tasks.Insert(ctx, t); err != nil {
 		return t, err
 	}
-	lc.d.Audit.Record(ctx, actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s isolation=%s base_ref=%s",
-		t.Provider, t.Category, t.WorkingDir, t.Isolation, t.BaseRef))
+	lc.d.Audit.Record(ctx, actor, "task.create", t.ID, fmt.Sprintf("provider=%s category=%s dir=%s isolation=%s base_ref=%s model=%s effort=%s criteria=%d",
+		t.Provider, t.Category, t.WorkingDir, t.Isolation, t.BaseRef, t.Model, t.Effort, len(t.AcceptanceCriteria)))
 	lc.d.Events.Publish(ctx, event.Draft{Type: event.TaskCreated, Source: "task-manager", TaskID: t.ID,
 		Message: "Task created: " + t.Title, Payload: map[string]any{"status": t.Status, "provider": t.Provider}})
 	if req.Start {
 		return lc.Start(ctx, t.ID, actor)
 	}
 	return t, nil
+}
+
+// Limits on a task's acceptance criteria: how many, and the longest one in characters.
+const (
+	maxCriteria     = 10
+	maxCriterionLen = 300
+)
+
+// cleanCriteria turns control characters (newlines and tabs included) into spaces, trims
+// each criterion and refuses an empty or too long one, or more than maxCriteria. Each
+// stays a single line, so the prompt's numbered list cannot be broken. None = nil.
+func cleanCriteria(in []string) ([]string, error) {
+	if len(in) > maxCriteria {
+		return nil, fmt.Errorf("at most %d acceptance criteria (got %d)", maxCriteria, len(in))
+	}
+	var out []string
+	for i, c := range in {
+		c = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, c))
+		if n := utf8.RuneCountInString(c); n == 0 || n > maxCriterionLen {
+			return nil, fmt.Errorf("acceptance criterion %d must be 1-%d characters", i+1, maxCriterionLen)
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// maxOptionLen is the longest model or effort value a task accepts, in characters.
+const maxOptionLen = 100
+
+// checkModelEffort refuses a model or effort the provider does not take, and any value the
+// agent CLI could misread: too long, with spaces or control characters, or starting with
+// "-" (read as an option). Values reach the CLI as one argv element, never through a shell.
+func checkModelEffort(caps agent.Capabilities, model, effort string) error {
+	for _, f := range []struct{ name, v string }{{"model", model}, {"effort", effort}} {
+		if f.v == "" {
+			continue
+		}
+		if utf8.RuneCountInString(f.v) > maxOptionLen || strings.HasPrefix(f.v, "-") ||
+			strings.IndexFunc(f.v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 || !utf8.ValidString(f.v) {
+			return fmt.Errorf("%s must be 1-%d characters without spaces or control characters and must not start with \"-\"", f.name, maxOptionLen)
+		}
+	}
+	if model != "" && !caps.Model {
+		return fmt.Errorf("provider %s does not take a model", caps.Provider)
+	}
+	if effort != "" && !caps.TakesEffort(effort) {
+		if len(caps.Efforts) == 0 {
+			return fmt.Errorf("provider %s does not take an effort", caps.Provider)
+		}
+		return fmt.Errorf("provider %s does not take effort %q (allowed: %s)", caps.Provider, effort, strings.Join(caps.Efforts, ", "))
+	}
+	return nil
 }
 
 // DefaultIsolation is the isolation a task in the named repository gets when it does not
@@ -178,8 +252,28 @@ func (lc *Lifecycle) DefaultIsolation(repoName string) string {
 	return "auto"
 }
 
-// DefaultBaseRef is where a new worktree starts when the task names no start point.
-func (lc *Lifecycle) DefaultBaseRef() string { return lc.opt.DefaultBaseRef }
+// DefaultBaseRef is where a new worktree of a task in the named repository starts when the
+// task names no start point: the repository's configured base_ref, else the configured
+// default ("": the main checkout's HEAD).
+func (lc *Lifecycle) DefaultBaseRef(repoName string) string {
+	if v := lc.opt.RepoBaseRef[repoName]; v != "" {
+		return v
+	}
+	return lc.opt.DefaultBaseRef
+}
+
+// repoNameOf is the registered name of the task's repository, or "" when the task did not
+// choose one or it is no longer registered (then workspace defaults apply).
+func (s *shared) repoNameOf(ctx context.Context, t domain.Task) string {
+	if t.RepositoryID == "" {
+		return ""
+	}
+	repo, err := s.d.Workspace.FindRepository(ctx, t.RepositoryID)
+	if err != nil {
+		return ""
+	}
+	return repo.Name
+}
 
 // ByIDs returns the listed tasks, archived ones included, keyed by id. Unknown ids are absent.
 func (lc *Lifecycle) ByIDs(ctx context.Context, ids []string) (map[string]domain.Task, error) {
@@ -320,10 +414,11 @@ func (lc *Lifecycle) launchLocked(ctx context.Context, t *domain.Task, resumeID 
 	hookToken := security.NewSecret("hook_")
 	launch, err := prov.Launch(agent.LaunchRequest{
 		TaskID: t.ID, Prompt: lc.promptFor(*t, resumeID), WorkingDir: dir, Mode: t.Mode, TaskDir: taskDir,
-		ResumeSessionID: resumeID, ApprovalTimeout: lc.d.Approvals.Timeout(),
+		ResumeSessionID: resumeID, ApprovalTimeout: lc.d.Approvals.Timeout(), Model: t.Model, Effort: t.Effort,
 		HookCommand: func(ev string) string {
 			return terminal.ShellQuote(lc.opt.HostdPath) + " hook --provider " + t.Provider + " --event " + ev
 		},
+		StatusLineCommand: lc.statusLineCommand(),
 	})
 	if err != nil {
 		return fail(err)
@@ -726,3 +821,13 @@ func (lc *Lifecycle) RunningTaskCount() int {
 
 // MaxConcurrent is the configured slot count.
 func (lc *Lifecycle) MaxConcurrent() int { return lc.opt.MaxConcurrent }
+
+// statusLineCommand is hostd's status line command line: it reports the agent's plan limits
+// and prints the owner's own status line, when one is configured.
+func (lc *Lifecycle) statusLineCommand() string {
+	cmd := terminal.ShellQuote(lc.opt.HostdPath) + " statusline"
+	if lc.opt.ClaudeStatuslineCommand != "" {
+		cmd += " --run " + terminal.ShellQuote(lc.opt.ClaudeStatuslineCommand)
+	}
+	return cmd
+}

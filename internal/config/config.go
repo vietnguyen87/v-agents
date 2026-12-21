@@ -7,12 +7,16 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/vietnguyen87/v-agents/internal/check"
 	"github.com/vietnguyen87/v-agents/internal/domain"
 )
 
@@ -87,13 +91,88 @@ type WorkspaceConfig struct {
 	// many days, removing its worktree only when that deletes nothing. 0 turns it off.
 	AutoArchiveAfterDays int `yaml:"auto_archive_after_days"`
 	// Repositories holds per-repository settings, keyed by registered repository name.
-	Repositories map[string]RepositorySettings `yaml:"repositories"`
+	Repositories RepositorySettingsByName `yaml:"repositories"`
+}
+
+// RepositorySettingsByName keeps decoding errors tied to the registered name.
+type RepositorySettingsByName map[string]RepositorySettings
+
+func (settings *RepositorySettingsByName) UnmarshalYAML(node *yaml.Node) error {
+	var entries map[string]yaml.Node
+	if err := node.Decode(&entries); err != nil {
+		return err
+	}
+	*settings = make(RepositorySettingsByName, len(entries))
+	for name, entry := range entries {
+		for i := 0; i+1 < len(entry.Content); i += 2 {
+			if entry.Content[i].Value == "guarded_paths" {
+				paths := entry.Content[i+1]
+				if paths.Kind != yaml.SequenceNode {
+					return fmt.Errorf("workspace.repositories.%s.guarded_paths must be a list", name)
+				}
+				for _, item := range paths.Content {
+					if item.ShortTag() != "!!str" {
+						return fmt.Errorf("workspace.repositories.%s.guarded_paths must contain strings", name)
+					}
+				}
+			}
+		}
+		var r RepositorySettings
+		if err := entry.Decode(&r); err != nil {
+			return fmt.Errorf("workspace.repositories.%s: %w", name, err)
+		}
+		(*settings)[name] = r
+	}
+	return nil
 }
 
 // RepositorySettings overrides workspace defaults for one registered repository.
 type RepositorySettings struct {
 	// Isolation replaces default_isolation for this repository (empty: no override).
 	Isolation string `yaml:"isolation"`
+	// BaseRef replaces default_base_ref for this repository's new worktrees when the task
+	// names no start point (empty: no override). Same rules and fallbacks as default_base_ref.
+	BaseRef      string           `yaml:"base_ref"`
+	GuardedPaths []string         `yaml:"guarded_paths"`
+	Checks       RepositoryChecks `yaml:"checks"`
+	// Verify is the command hostd itself runs in a task's work tree on request
+	// (POST /tasks/{id}/verify); nil: none. Only this file sets it, never a request.
+	Verify *VerifyConfig `yaml:"verify"`
+}
+
+// VerifyConfig is a repository's verify command.
+type VerifyConfig struct {
+	// Command runs with /bin/sh -c in the task's work tree: 1-200 characters, one line.
+	Command string `yaml:"command"`
+	// TimeoutSeconds stops the run, killing its whole process group (0: DefaultVerifyTimeout).
+	TimeoutSeconds int `yaml:"timeout_seconds"`
+}
+
+// Verify timeout bounds, in seconds.
+const (
+	DefaultVerifyTimeout = 600
+	MinVerifyTimeout     = 10
+	MaxVerifyTimeout     = 3600
+)
+
+// RepositoryChecks decodes each entry separately so YAML cannot silently skip nulls.
+type RepositoryChecks []check.Rule
+
+func (rules *RepositoryChecks) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.SequenceNode {
+		return errors.New("checks must be a list")
+	}
+	*rules = make(RepositoryChecks, len(node.Content))
+	for i, entry := range node.Content {
+		var fields map[string]any
+		if err := entry.Decode(&fields); err != nil {
+			return fmt.Errorf("checks[%d]: %w", i, err)
+		}
+		command, _ := fields["command"].(string)
+		kind, _ := fields["kind"].(string)
+		(*rules)[i] = check.Rule{Command: command, Kind: kind}
+	}
+	return nil
 }
 
 // ValidIsolation reports whether v is an isolation mode tasks accept.
@@ -110,6 +189,22 @@ type AgentsConfig struct {
 	CodexApprovalPolicy string `yaml:"codex_approval_policy"`
 	// EnableMockProvider registers the deterministic test agent.
 	EnableMockProvider bool `yaml:"enable_mock_provider"`
+	// StallAlertMinutes alerts once when an interactive RUNNING task has had no hook for
+	// this many minutes and its screen stopped changing; 0 turns the alert off.
+	StallAlertMinutes int `yaml:"stall_alert_minutes"`
+	// ClaudeStatuslineCommand is the owner's own Claude Code status line command (from their
+	// ~/.claude/settings.json, e.g. "node ~/.claude/statusline.cjs"). hostd's Claude tasks run
+	// hostd's status line, which reports the plan limits and then prints this command's line;
+	// empty shows no status line in those tasks. hostd never reads ~/.claude/settings.json.
+	ClaudeStatuslineCommand string `yaml:"claude_statusline_command"`
+	// PlanLimitRefreshMinutes is how often hostd asks the agents' CLIs for the account's plan
+	// limits (`claude -p /usage`, `codex app-server`), so the cards hold after a reset with no
+	// session since; 0 turns it off and leaves only the readings sessions leave on disk.
+	PlanLimitRefreshMinutes int `yaml:"plan_limit_refresh_minutes"`
+	// UsageFromAllSessions makes the agent cards sum every session the agents keep on disk
+	// (Claude's transcripts, Codex's rollouts: terminal, IDE and hostd's tasks), read every
+	// minute; false sums hostd's own tasks only.
+	UsageFromAllSessions bool `yaml:"usage_from_all_sessions"`
 }
 
 type TmuxConfig struct {
@@ -198,11 +293,14 @@ func Default() Config {
 		Workspace: WorkspaceConfig{DefaultBaseRef: "origin/master", DefaultIsolation: "worktree", AutoArchiveAfterDays: 7},
 		Auth:      AuthConfig{MaxFailedAttempts: 10, LockoutSeconds: 300},
 		Agents: AgentsConfig{
-			DefaultProvider:      "claude",
-			MaxConcurrentTasks:   4,
-			ClaudePath:           "claude",
-			CodexPath:            "codex",
-			ClaudePermissionMode: "default",
+			DefaultProvider:         "claude",
+			MaxConcurrentTasks:      4,
+			ClaudePath:              "claude",
+			CodexPath:               "codex",
+			ClaudePermissionMode:    "default",
+			StallAlertMinutes:       5,
+			PlanLimitRefreshMinutes: 5,
+			UsageFromAllSessions:    true,
 		},
 		Tmux:      TmuxConfig{Path: "tmux", SocketName: "personal-ai-workspace", SessionPrefix: "pa-", Width: 120, Height: 40, HistoryLimit: 10000},
 		Resources: ResourceConfig{SampleIntervalSeconds: 15, CPUPercentThreshold: 90, MemoryPercentThreshold: 90, DiskPercentThreshold: 90, AlertCooldownSeconds: 600, MetricRetentionHours: 72},
@@ -255,6 +353,18 @@ func (c *Config) fill() {
 	c.Server.TLS.KeyFile = expandHome(c.Server.TLS.KeyFile)
 	c.Logging.File = expandHome(c.Logging.File)
 	c.Workspace.DefaultBaseRef = strings.TrimSpace(c.Workspace.DefaultBaseRef)
+	for name, r := range c.Workspace.Repositories {
+		r.BaseRef = strings.TrimSpace(r.BaseRef)
+		if r.Verify != nil {
+			v := *r.Verify
+			v.Command = strings.TrimSpace(v.Command)
+			if v.TimeoutSeconds == 0 {
+				v.TimeoutSeconds = DefaultVerifyTimeout
+			}
+			r.Verify = &v
+		}
+		c.Workspace.Repositories[name] = r
+	}
 	c.Notifications.AppURL = strings.TrimRight(strings.TrimSpace(c.Notifications.AppURL), "/")
 	c.Notifications.WebPush.Subject = strings.TrimSpace(c.Notifications.WebPush.Subject)
 	if c.Notifications.WebPush.Subject == "" {
@@ -323,6 +433,15 @@ func (c Config) Validate() error {
 	if c.Agents.MaxConcurrentTasks < 1 {
 		return errors.New("agents.max_concurrent_tasks must be at least 1")
 	}
+	if c.Agents.StallAlertMinutes < 0 || c.Agents.StallAlertMinutes > 1440 {
+		return errors.New("agents.stall_alert_minutes must be 0 (off) to 1440")
+	}
+	if m := c.Agents.PlanLimitRefreshMinutes; m != 0 && (m < 2 || m > 1440) {
+		return errors.New("agents.plan_limit_refresh_minutes must be 0 (off) or 2 to 1440")
+	}
+	if cmd := c.Agents.ClaudeStatuslineCommand; len(cmd) > 500 || strings.ContainsAny(cmd, "\r\n") {
+		return errors.New("agents.claude_statusline_command must be one line of at most 500 characters")
+	}
 	if c.Workspace.AutoArchiveAfterDays < 0 {
 		return errors.New("workspace.auto_archive_after_days must be 0 (off) or more")
 	}
@@ -330,19 +449,52 @@ func (c Config) Validate() error {
 		return errors.New("tmux.session_prefix must be non-empty and contain no ':', '.' or spaces")
 	}
 	if ref := c.Workspace.DefaultBaseRef; ref != "" {
-		if err := domain.ValidateRef(ref); err != nil {
-			return fmt.Errorf("workspace.default_base_ref: %w", err)
-		}
-		if strings.HasSuffix(ref, "/HEAD") {
-			return fmt.Errorf("workspace.default_base_ref %q may point to a stale branch: name the branch (e.g. origin/master)", ref)
+		if err := validateBaseRef("workspace.default_base_ref", ref); err != nil {
+			return err
 		}
 	}
 	if !ValidIsolation(c.Workspace.DefaultIsolation) {
 		return fmt.Errorf("workspace.default_isolation %q must be auto, worktree or none", c.Workspace.DefaultIsolation)
 	}
 	for name, r := range c.Workspace.Repositories {
+		if len(r.GuardedPaths) > 20 {
+			return fmt.Errorf("workspace.repositories.%s.guarded_paths allows at most 20 patterns", name)
+		}
+		for i, pattern := range r.GuardedPaths {
+			for _, part := range strings.Split(pattern, "/") {
+				if _, err := path.Match(part, ""); err != nil || part == "" || part == "." || part == ".." || strings.TrimSpace(pattern) == "" {
+					return fmt.Errorf("workspace.repositories.%s.guarded_paths[%d]: invalid glob %q", name, i, pattern)
+				}
+			}
+		}
+		if len(r.Checks) > 10 {
+			return fmt.Errorf("workspace.repositories.%s.checks allows at most 10 entries", name)
+		}
+		for i, rule := range r.Checks {
+			if strings.TrimSpace(strings.TrimPrefix(rule.Command, "./")) == "" || utf8.RuneCountInString(rule.Command) > 200 {
+				return fmt.Errorf("workspace.repositories.%s.checks[%d].command must be nonempty and at most 200 characters", name, i)
+			}
+			switch rule.Kind {
+			case check.KindTest, check.KindBuild, check.KindLint:
+			default:
+				return fmt.Errorf("workspace.repositories.%s.checks[%d].kind must be test, build or lint", name, i)
+			}
+		}
+		if v := r.Verify; v != nil {
+			if v.Command == "" || utf8.RuneCountInString(v.Command) > 200 || strings.IndexFunc(v.Command, unicode.IsControl) >= 0 {
+				return fmt.Errorf("workspace.repositories.%s.verify.command must be one line of 1 to 200 characters", name)
+			}
+			if v.TimeoutSeconds < MinVerifyTimeout || v.TimeoutSeconds > MaxVerifyTimeout {
+				return fmt.Errorf("workspace.repositories.%s.verify.timeout_seconds must be %d to %d", name, MinVerifyTimeout, MaxVerifyTimeout)
+			}
+		}
 		if r.Isolation != "" && !ValidIsolation(r.Isolation) {
 			return fmt.Errorf("workspace.repositories.%s.isolation %q must be auto, worktree or none", name, r.Isolation)
+		}
+		if r.BaseRef != "" {
+			if err := validateBaseRef("workspace.repositories."+name+".base_ref", r.BaseRef); err != nil {
+				return err
+			}
 		}
 	}
 	if raw := c.Notifications.WebhookURL; raw != "" {
@@ -381,6 +533,19 @@ func (c Config) Validate() error {
 	// let it give up first, which the daemon reads as the agent having stopped waiting.
 	if c.Approvals.TimeoutSeconds > 7000 {
 		return errors.New("approvals.timeout_seconds must be at most 7000")
+	}
+	return nil
+}
+
+// validateBaseRef applies the start point rules to the setting named key: a plain revision
+// (domain.ValidateRef), and not <remote>/HEAD, which can keep pointing at a branch the
+// remote no longer uses as its default.
+func validateBaseRef(key, ref string) error {
+	if err := domain.ValidateRef(ref); err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	if strings.HasSuffix(ref, "/HEAD") {
+		return fmt.Errorf("%s %q may point to a stale branch: name the branch (e.g. origin/master)", key, ref)
 	}
 	return nil
 }
