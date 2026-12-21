@@ -445,3 +445,37 @@ func TestRecordLimitsAnnouncesNewNumbers(t *testing.T) {
 		t.Fatalf("task usage announced its limits: %v", told)
 	}
 }
+
+// limitFetcher is a provider whose CLI is asked for the account's limits.
+type limitFetcher struct {
+	agent.Provider
+	id     string
+	limits []agent.Limit
+	err    error
+}
+
+func (l limitFetcher) ID() string { return l.id }
+func (l limitFetcher) FetchLimits(context.Context) ([]agent.Limit, error) {
+	return l.limits, l.err
+}
+
+// Each fetcher's limits are kept under its provider; a reader that is no fetcher is skipped,
+// and one fetcher's error neither stops the others nor goes unreported.
+func TestRecordFetchedLimits(t *testing.T) {
+	ctx := context.Background()
+	lim := &memLimits{}
+	tr := NewTracker(&memRepo{}, lim, fixed)
+	reading := []agent.Limit{{Window: "primary", UsedPercent: 0, WindowMinutes: 300, ResetsAt: at.Add(5 * time.Hour), ObservedAt: at}}
+	err := tr.RecordFetchedLimits(ctx, []agent.Provider{
+		limitFetcher{id: "claude", err: errors.New("claude /usage: exit status 1")},
+		limitReader{id: "reader", limits: reading},
+		limitFetcher{id: "codex", limits: reading},
+	})
+	if err == nil || !strings.Contains(err.Error(), "claude: claude /usage") {
+		t.Fatalf("err = %v; want claude's error", err)
+	}
+	want := []domain.PlanLimit{domain.PlanLimit(reading[0])}
+	if !slices.Equal(lim.saved["codex"], want) || len(lim.saved) != 1 {
+		t.Fatalf("saved %+v, want codex's reading only", lim.saved)
+	}
+}

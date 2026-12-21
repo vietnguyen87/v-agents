@@ -94,13 +94,37 @@ func (t *Tracker) RecordLimits(ctx context.Context, provider string, limits []ag
 // disk outside hostd's tasks, through RecordLimits. One provider's error does not stop the
 // others; the errors are returned joined.
 func (t *Tracker) RecordLocalLimits(ctx context.Context, providers []agent.Provider) error {
+	return t.recordEach(ctx, providers, func(p agent.Provider) ([]agent.Limit, bool, error) {
+		r, ok := p.(agent.LimitReader)
+		if !ok {
+			return nil, false, nil
+		}
+		ls, err := r.LocalLimits()
+		return ls, true, err
+	})
+}
+
+// RecordFetchedLimits asks each provider that is an agent.LimitFetcher for the account's
+// current plan limits and keeps them through RecordLimits, like RecordLocalLimits.
+func (t *Tracker) RecordFetchedLimits(ctx context.Context, providers []agent.Provider) error {
+	return t.recordEach(ctx, providers, func(p agent.Provider) ([]agent.Limit, bool, error) {
+		f, ok := p.(agent.LimitFetcher)
+		if !ok {
+			return nil, false, nil
+		}
+		ls, err := f.FetchLimits(ctx)
+		return ls, true, err
+	})
+}
+
+// recordEach keeps the limits read reports for each provider it applies to (ok).
+func (t *Tracker) recordEach(ctx context.Context, providers []agent.Provider, read func(agent.Provider) ([]agent.Limit, bool, error)) error {
 	var errs []error
 	for _, p := range providers {
-		r, ok := p.(agent.LimitReader)
+		ls, ok, err := read(p)
 		if !ok {
 			continue
 		}
-		ls, err := r.LocalLimits()
 		if err == nil {
 			err = t.RecordLimits(ctx, p.ID(), ls)
 		}

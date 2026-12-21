@@ -1090,7 +1090,7 @@ function agentCardHtml(a, period, now) {
   if (a.limits.length) {
     const seen = new Date(Math.max(...a.limits.map((l) => new Date(l.observed_at).getTime())));
     html += `<div class="limits">${a.limits.map((l) => limitRowHtml(l, now, name)).join('')}
-      <div class="meta">As of ${whenText(seen, now)} (${spanText(now - seen)} ago), from the last ${esc(name)} session.</div></div>`;
+      <div class="meta">As of ${whenText(seen, now)} (${spanText(now - seen)} ago), from ${esc(name)}.</div></div>`;
   }
   if (!t.tasks) {
     const next = PERIOD_NEXT[period];

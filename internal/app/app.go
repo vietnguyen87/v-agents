@@ -114,7 +114,8 @@ func New(cfg config.Config, log *slog.Logger, opt Options) (*App, error) {
 
 	a.Providers = agent.NewRegistry()
 	a.Providers.Register(&claude.Provider{Path: cfg.Agents.ClaudePath, PermissionMode: cfg.Agents.ClaudePermissionMode,
-		StatusLineFile: filepath.Join(cfg.Storage.DataDir, hookclient.LimitsFileName)})
+		StatusLineFile: filepath.Join(cfg.Storage.DataDir, hookclient.LimitsFileName),
+		UsageProbeDir:  filepath.Join(cfg.Storage.DataDir, "usage-probe")})
 	a.Providers.Register(&codex.Provider{Path: cfg.Agents.CodexPath, ApprovalPolicy: cfg.Agents.CodexApprovalPolicy})
 	if cfg.Agents.EnableMockProvider {
 		a.Providers.Register(&mock.Provider{HostdPath: opt.HostdPath})
@@ -271,27 +272,35 @@ func (a *App) Serve(ctx context.Context) error {
 			a.Log.Info("push webhook enabled: attention events are sent to notifications.webhook_url")
 		}
 	}
-	// Plan limits the agents keep on disk show before any task runs. A failure is logged
-	// once until it changes or clears.
-	run(func(ctx context.Context) {
-		t := time.NewTicker(time.Minute)
-		defer t.Stop()
-		last := ""
-		for {
-			err := a.Usage.RecordLocalLimits(ctx, a.Providers.All())
-			if msg := fmt.Sprint(err); err != nil && msg != last {
-				a.Log.Warn("reading the agents' plan limits failed", "err", err)
-				last = msg
-			} else if err == nil {
-				last = ""
+	// Plan limits: what the agents keep on disk every minute (before any task runs), and the
+	// account's current limits asked from the agents' CLIs every plan_limit_refresh_minutes, so a window
+	// that reset with no session since still shows. A failure is logged once until it changes
+	// or clears.
+	every := func(d time.Duration, what string, f func(context.Context, []agent.Provider) error) {
+		run(func(ctx context.Context) {
+			t := time.NewTicker(d)
+			defer t.Stop()
+			last := ""
+			for {
+				err := f(ctx, a.Providers.All())
+				if msg := fmt.Sprint(err); err != nil && msg != last {
+					a.Log.Warn(what+" failed", "err", err)
+					last = msg
+				} else if err == nil {
+					last = ""
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+				}
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-			}
-		}
-	})
+		})
+	}
+	every(time.Minute, "reading the agents' plan limits", a.Usage.RecordLocalLimits)
+	if m := a.Cfg.Agents.PlanLimitRefreshMinutes; m > 0 {
+		every(time.Duration(m)*time.Minute, "asking the agents for their plan limits", a.Usage.RecordFetchedLimits)
+	}
 	run(func(ctx context.Context) {
 		t := time.NewTicker(6 * time.Hour)
 		defer t.Stop()

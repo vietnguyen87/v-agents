@@ -520,6 +520,14 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
   `$CODEX_HOME/sessions`. Each window keeps the newest reading across sources. These are internal
   formats (Claude Code 2.1.334, codex-cli 0.177.3): an unknown shape gives no reading, not an
   error. The in-process sandbox reads them too, into its own temporary database.
+- Every `agents.plan_limit_refresh_minutes` (default 5, 0 = off; off in the sandbox) hostd also
+  asks the agents' CLIs for the account's current limits, so a window that reset with no session
+  since still shows: `claude -p /usage --no-session-persistence --restricted --strict-mcp-config`
+  in `<data_dir>/usage-probe` (a local command: no model turn, no transcript, no user hooks;
+  Claude Code fetches the usage with its own sign-in and rewrites `~/.claude.json`, which the
+  reader above then takes; a result that shows a model turn turns the refresh off until restart)
+  and `codex app-server` → `account/rateLimits/read` (Codex's IDE protocol; observed now).
+  hostd never reads or refreshes either agent's tokens.
 - Task diffs: tasks without a worktree work in the repository itself, so their diff includes
   changes made outside the task. A single line longer than 256 KB is dropped when a patch is
   cut. Files inside a nested git repository are not listed. Redaction turns a multi-line private

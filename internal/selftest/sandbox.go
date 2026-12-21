@@ -92,6 +92,7 @@ agents:
   default_provider: mock
   enable_mock_provider: true
   max_concurrent_tasks: 4
+  plan_limit_refresh_minutes: 0
   claude_permission_mode: %q
   codex_approval_policy: %q
 tmux:

@@ -197,6 +197,10 @@ type AgentsConfig struct {
 	// hostd's status line, which reports the plan limits and then prints this command's line;
 	// empty shows no status line in those tasks. hostd never reads ~/.claude/settings.json.
 	ClaudeStatuslineCommand string `yaml:"claude_statusline_command"`
+	// PlanLimitRefreshMinutes is how often hostd asks the agents' CLIs for the account's plan
+	// limits (`claude -p /usage`, `codex app-server`), so the cards hold after a reset with no
+	// session since; 0 turns it off and leaves only the readings sessions leave on disk.
+	PlanLimitRefreshMinutes int `yaml:"plan_limit_refresh_minutes"`
 }
 
 type TmuxConfig struct {
@@ -285,12 +289,13 @@ func Default() Config {
 		Workspace: WorkspaceConfig{DefaultBaseRef: "origin/master", DefaultIsolation: "worktree", AutoArchiveAfterDays: 7},
 		Auth:      AuthConfig{MaxFailedAttempts: 10, LockoutSeconds: 300},
 		Agents: AgentsConfig{
-			DefaultProvider:      "claude",
-			MaxConcurrentTasks:   4,
-			ClaudePath:           "claude",
-			CodexPath:            "codex",
-			ClaudePermissionMode: "default",
-			StallAlertMinutes:    5,
+			DefaultProvider:         "claude",
+			MaxConcurrentTasks:      4,
+			ClaudePath:              "claude",
+			CodexPath:               "codex",
+			ClaudePermissionMode:    "default",
+			StallAlertMinutes:       5,
+			PlanLimitRefreshMinutes: 5,
 		},
 		Tmux:      TmuxConfig{Path: "tmux", SocketName: "personal-ai-workspace", SessionPrefix: "pa-", Width: 120, Height: 40, HistoryLimit: 10000},
 		Resources: ResourceConfig{SampleIntervalSeconds: 15, CPUPercentThreshold: 90, MemoryPercentThreshold: 90, DiskPercentThreshold: 90, AlertCooldownSeconds: 600, MetricRetentionHours: 72},
@@ -425,6 +430,9 @@ func (c Config) Validate() error {
 	}
 	if c.Agents.StallAlertMinutes < 0 || c.Agents.StallAlertMinutes > 1440 {
 		return errors.New("agents.stall_alert_minutes must be 0 (off) to 1440")
+	}
+	if m := c.Agents.PlanLimitRefreshMinutes; m != 0 && (m < 2 || m > 1440) {
+		return errors.New("agents.plan_limit_refresh_minutes must be 0 (off) or 2 to 1440")
 	}
 	if cmd := c.Agents.ClaudeStatuslineCommand; len(cmd) > 500 || strings.ContainsAny(cmd, "\r\n") {
 		return errors.New("agents.claude_statusline_command must be one line of at most 500 characters")
