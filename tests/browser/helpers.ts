@@ -20,12 +20,12 @@ export class Host {
   constructor(readonly api: APIRequestContext, readonly sb: Sandbox) {}
 
   // createTask starts a mock task whose prompt picks the scenario; the title is unique so a
-  // spec finds its own card among the others'.
-  async createTask(scenario: string, mode: 'interactive' | 'headless'): Promise<Task> {
+  // spec finds its own card among the others'. extra adds request fields (acceptance_criteria…).
+  async createTask(scenario: string, mode: 'interactive' | 'headless', extra: Record<string, unknown> = {}): Promise<Task> {
     const title = `${scenario} ${randomUUID().slice(0, 8)}`;
     const res = await this.api.post('/api/v1/tasks', {
       data: { title, description: `scenario:${scenario}`, provider: 'mock', category: 'testing', mode,
-        working_dir: this.sb.repo, isolation: 'auto', start: true },
+        working_dir: this.sb.repo, isolation: 'auto', start: true, ...extra },
     });
     expect(res.ok(), await res.text()).toBeTruthy();
     const t = (await res.json()) as Task;

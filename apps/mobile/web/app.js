@@ -720,20 +720,22 @@ async function newTaskForm() {
     S.defaultBaseRef = r.default_base_ref || '';
   } catch (e) { toast(e.message, 'error'); return; }
   const cats = ['coding', 'code_review', 'testing', 'debugging', 'research', 'design', 'documentation', 'operations'];
-  // Instructions and repository up front; the title defaults to the first line of the
-  // instructions (titleFrom). The rest sits under "Advanced options", preset from the
-  // previous task. A task is created with a registered repository; with none registered the
-  // form says so and offers "Register repository…".
+  // Instructions, title and repository up front. The title is what the task list, push
+  // notifications and the Inbox show; left empty it is the first line of the instructions
+  // (titleFrom), which its placeholder shows as the instructions are typed. The rest sits
+  // under "Advanced options", preset from the previous task. A task is created with a
+  // registered repository; with none registered the form says so and offers "Register
+  // repository…". Acceptance criteria are not asked here: they are written in the
+  // instructions (the API still takes them as a list).
   const last = store.get('taskDefaults', {});
   openSheet('New task', `
     <form id="taskForm">
       <div class="field"><label>Instructions</label><textarea name="description" required placeholder="What should the agent do?"></textarea></div>
-      <div class="field"><label>Acceptance criteria (optional, one per line)</label><textarea name="acceptance_criteria" rows="3" placeholder="What must be true when the task is done?"></textarea></div>
+      <div class="field"><label>Title (optional)</label><input name="title" maxlength="200" placeholder="${TITLE_HINT}"></div>
       ${S.repos.length
         ? `<div class="field"><label>Repository</label><select name="repository_id">${S.repos.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></div>`
         : '<div class="field"><input type="hidden" name="repository_id" value=""><div class="meta norepo">No repository is registered yet. Tap “Register repository…” below, then create the task.</div></div>'}
       <details class="adv"><summary>Advanced options</summary>
-        <div class="field"><label>Title (optional)</label><input name="title" maxlength="200" placeholder="First line of the instructions"></div>
         <div class="row">
           <div class="field"><label>Agent</label><select name="provider">${S.providers.map((x) => `<option value="${esc(x.provider)}" ${x.available ? '' : 'disabled'}>${esc(x.display_name)}${x.available ? '' : ' (not installed)'}</option>`).join('')}</select></div>
           <div class="field"><label>Category</label><select name="category">${cats.map((c) => `<option value="${c}">${c.replace('_', ' ')}</option>`).join('')}</select></div>
@@ -763,6 +765,9 @@ async function newTaskForm() {
     if (first) form.elements.provider.value = first.provider;
   }
   pick('category', last.category); pick('mode', last.mode); pick('repository_id', last.repository_id);
+  form.elements.description.addEventListener('input', (e) => {
+    form.elements.title.placeholder = titleFrom(e.target.value) || TITLE_HINT;
+  });
   syncAgentOpts();
   form.elements.provider.addEventListener('change', syncAgentOpts);
   const iso = form.elements.isolation;
@@ -810,6 +815,9 @@ function syncBranchFrom() {
 // more time than the default.
 const LAUNCH_TIMEOUT = 45;
 
+// The title field's placeholder while the instructions are empty.
+const TITLE_HINT = 'First line of the instructions';
+
 // titleFrom makes a task title from its instructions: the first non-empty line, trimmed,
 // cut to 80 characters at the last space (hard cut without one), with "…" when cut. A
 // trailing ":" ";" or "," is dropped: the line usually introduces what follows.
@@ -828,9 +836,6 @@ async function submitTask(form) {
   body.start = true;
   if (!String(body.title || '').trim()) body.title = titleFrom(body.description);
   if (!body.title) { toast('Write what the agent should do first', 'error'); form.elements.description.focus(); return; }
-  // One criterion per non-empty line; hostd checks the count and length.
-  const criteria = String(body.acceptance_criteria || '').split('\n').map((l) => l.trim()).filter(Boolean);
-  if (criteria.length) body.acceptance_criteria = criteria; else delete body.acceptance_criteria;
   // One request at a time: a second tap while the first is still fetching makes a duplicate task.
   const btn = form.querySelector('button.primary');
   const label = btn.textContent;
