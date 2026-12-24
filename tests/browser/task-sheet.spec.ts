@@ -48,3 +48,23 @@ test('a tap on a task card survives a list redraw mid-tap', async ({ app, host }
   await expect(app.locator('#sheet')).toBeVisible();
   await expect(app.locator('#sheetTitle')).toHaveText(t.title);
 });
+
+// Acceptance criteria (sent through the API) are shown in a folded block of the sheet as
+// text: a criterion holding HTML is shown, never run.
+test('task sheet shows acceptance criteria escaped in a folded block', async ({ app, host }) => {
+  const html = '<img src=x onerror="window.__criteriaXSS=1"><b>bold</b>';
+  const t = await host.createTask('idle', 'interactive', { acceptance_criteria: ['  Tests pass  ', html] });
+  expect(t.acceptance_criteria).toEqual(['Tests pass', html]);
+  await host.waitStatus(t.id, 'WAITING_FOR_INPUT');
+
+  await tab(app, 'work');
+  await app.locator(`#taskList .card[data-task="${t.id}"]`).click();
+  const block = app.locator('#sheetContent details.criteria');
+  await expect(block).toBeVisible();
+  await expect(block).not.toHaveAttribute('open', '');
+  await expect(block.locator('summary')).toHaveText('Acceptance criteria (2)');
+  await block.locator('summary').click();
+  await expect(block.locator('li')).toHaveText(['Tests pass', html]);
+  await expect(block.locator('img, b')).toHaveCount(0);
+  expect(await app.evaluate(() => (window as any).__criteriaXSS)).toBeUndefined();
+});

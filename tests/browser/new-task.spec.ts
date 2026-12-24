@@ -79,38 +79,37 @@ test('new task with a model and an effort shows them in the sheet', async ({ app
   await expect(kv.locator('dt', { hasText: 'Effort' }).locator('+ dd')).toHaveText('high');
 });
 
-// Acceptance criteria are typed one per line, stored with the task and shown in a folded
-// block of the sheet as text: a criterion holding HTML is shown, never run.
-test('new task with acceptance criteria shows them escaped in a folded block', async ({ app, host }) => {
-  const title = `Criteria ${randomUUID().slice(0, 8)}`;
-  const html = '<img src=x onerror="window.__criteriaXSS=1"><b>bold</b>';
+// The title sits under the instructions, outside Advanced options. Its placeholder follows
+// the first line of the instructions, which becomes the title when the field is left empty;
+// a typed title is used as it is. The form asks for no acceptance criteria.
+test('new task title: placeholder from the instructions, typed title kept', async ({ app, host }) => {
+  const id = randomUUID().slice(0, 8);
+  const typed = `Short name ${id}`;
 
   const repoId = await host.demoRepository(); // registered before the form lists repositories
   await app.locator('#newTaskBtn').click();
   const form = app.locator('#taskForm');
-  await form.locator('textarea[name="description"]').fill(`${title}\nscenario:idle`);
-  await form.locator('textarea[name="acceptance_criteria"]').fill(`  Tests pass  \n\n${html}\n`);
+  const titleField = form.locator('input[name="title"]');
+  await expect(titleField).toBeVisible(); // not folded under Advanced options
+  await expect(form.locator('[name="acceptance_criteria"]')).toHaveCount(0);
+  await expect(titleField).toHaveAttribute('placeholder', 'First line of the instructions');
+  await form.locator('textarea[name="description"]').fill(`Implement the first slice ${id}:\nscenario:idle`);
+  await expect(titleField).toHaveAttribute('placeholder', `Implement the first slice ${id}`);
+  await form.locator('textarea[name="description"]').fill('');
+  await expect(titleField).toHaveAttribute('placeholder', 'First line of the instructions');
+
+  await form.locator('textarea[name="description"]').fill(`Implement the first slice ${id}:\nscenario:idle`);
+  await titleField.fill(typed);
   await form.locator('select[name="repository_id"]').selectOption(repoId);
   await form.locator('details.adv > summary').click(); // Agent, Mode and Isolation sit under Advanced options
   await form.locator('select[name="provider"]').selectOption('mock');
-
   await form.locator('button.primary').click();
   await expect(app.locator('#sheet')).toBeHidden();
-  const tasks = await host.tasksTitled(title);
+  const tasks = await host.tasksTitled(typed);
   expect(tasks).toHaveLength(1);
   host.created.push(tasks[0].id);
-  expect(tasks[0].acceptance_criteria).toEqual(['Tests pass', html]);
-  await host.waitStatus(tasks[0].id, 'WAITING_FOR_INPUT');
-
-  await app.locator('#taskList .task').filter({ hasText: title }).click();
-  const block = app.locator('#sheetContent details.criteria');
-  await expect(block).toBeVisible();
-  await expect(block).not.toHaveAttribute('open', '');
-  await expect(block.locator('summary')).toHaveText('Acceptance criteria (2)');
-  await block.locator('summary').click();
-  await expect(block.locator('li')).toHaveText(['Tests pass', html]);
-  await expect(block.locator('img, b')).toHaveCount(0);
-  expect(await app.evaluate(() => (window as any).__criteriaXSS)).toBeUndefined();
+  expect(tasks[0].acceptance_criteria).toEqual([]);
+  await expect(app.locator('#taskList .task').filter({ hasText: typed })).toHaveCount(1);
 });
 
 // The description keeps its own line breaks and the leading spaces of indented lines, long
