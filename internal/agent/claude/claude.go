@@ -87,7 +87,8 @@ type hookMatcher struct {
 
 // hookEvents are the Claude Code hook events forwarded to the daemon.
 // PostToolUseFailure reports commands that exited non-zero (PostToolUse fires on success only).
-var hookEvents = []string{"SessionStart", "UserPromptSubmit", "Notification", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd"}
+// StopFailure reports a turn that ended on an API error instead of Stop.
+var hookEvents = []string{"SessionStart", "UserPromptSubmit", "Notification", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "SessionEnd"}
 
 // HookCommandRun reads a finished Bash command from a PostToolUse or PostToolUseFailure payload.
 func (p *Provider) HookCommandRun(hookEvent string, payload map[string]any) (agent.CommandRun, bool) {

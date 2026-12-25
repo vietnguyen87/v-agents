@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -89,6 +90,8 @@ func (h *HookHandler) HandleHook(ctx context.Context, provider, hookEvent, taskI
 	case "Stop":
 		h.observeCommands(wctx, t, hookEvent, p) // before onStop, so the phone redraws once with the checks
 		h.onStop(wctx, t, p)
+	case "StopFailure":
+		h.recordStopFailure(wctx, t, p)
 	case "SessionEnd":
 		if s, err := h.Session(wctx, t.SessionID); err == nil {
 			h.collectUsage(wctx, t, s)
@@ -115,6 +118,37 @@ func (h *HookHandler) onStop(ctx context.Context, t domain.Task, p map[string]an
 		&event.Draft{Type: event.AgentWaitingInput, Source: t.Provider, TaskID: t.ID, SessionID: t.SessionID,
 			Message: t.Title + ": agent finished its turn and is waiting for your input", Payload: lastMessagePayload(p)},
 		domain.StatusRunning, domain.StatusWaitingForApproval)
+}
+
+// stopFailureRawMax caps, in characters, the StopFailure payload kept with its event.
+const stopFailureRawMax = 4000
+
+// recordStopFailure stores a StopFailure hook as an event and nothing else, to learn how
+// often turns end on an API error before anything acts on it. Claude Code 2.1.334 sends
+// "error" (rate_limit, authentication_failed, …) and the error text as
+// "last_assistant_message", and no Stop follows, so the task stays RUNNING. The payload is
+// kept redacted, capped and without paths, in case other errors carry more fields.
+func (h *HookHandler) recordStopFailure(ctx context.Context, t domain.Task, p map[string]any) {
+	keys := make([]string, 0, len(p))
+	kept := make(map[string]any, len(p))
+	for k, v := range p {
+		keys = append(keys, k)
+		if k != "cwd" && !strings.HasSuffix(k, "_path") && !strings.HasSuffix(k, "_dir") { // paths stay on the host
+			kept[k] = v
+		}
+	}
+	sort.Strings(keys)
+	b, _ := json.Marshal(kept)
+	raw := security.Redact(string(b))
+	if r := []rune(raw); len(r) > stopFailureRawMax {
+		raw = string(r[:stopFailureRawMax])
+	}
+	// Info severity: a warning would show a toast in the open app, and this is only a record.
+	if _, err := h.d.Events.Publish(ctx, event.Draft{Type: event.AgentStopFailure, Source: t.Provider, Severity: event.SevInfo,
+		TaskID: t.ID, SessionID: t.SessionID, Message: t.Title + ": turn ended on an API error",
+		Payload: map[string]any{"keys": keys, "raw": raw}}); err != nil {
+		h.d.Log.Warn("recording a StopFailure hook failed", "task", t.ID, "err", err)
+	}
 }
 
 // lastMessageMax caps, in characters, the agent's final reply kept with a waiting-for-input event.
