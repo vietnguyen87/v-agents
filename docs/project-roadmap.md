@@ -1,6 +1,6 @@
 # Project roadmap
 
-Last updated: 2026-12-21. Open and parked items, in the order to do them. Acceptance status against
+Last updated: 2026-12-25. Open and parked items, in the order to do them. Acceptance status against
 the spec lives in [product-requirements.md](product-requirements.md); finished items, the earlier
 sequencing and the Orca and Pygg Sync reviews are in [project-roadmap-done.md](project-roadmap-done.md).
 
@@ -121,9 +121,20 @@ All ids stay stable when items move. Items 1, 3, 5, 7, B, D, E, H, I, K, C, N an
   Sending "continue" to the limited task at the reset time stays manual (a hint, not a fact).
   Lowest priority inside A: no limit was hit up to 2026-12-06 (see the evidence under L).
   - **Done 2026-12-20:** the quiet task alert ([done list](project-roadmap-done.md#stage-5--stalled-tasks-and-plan-limits)).
-  - **Still open in A:** matching known screens (429 / rate limit, expired login, provider
-  errors) to say why the task stopped, the reset time in the alert, holding QUEUED tasks until
-  it passes, closing item 6, and the PRD note for those screens.
+  - **Claude reports these errors by hook (spike 2026-12-25).** Claude Code 2.1.334 has a
+  `StopFailure` hook. Checked against a local stub API: a 401 sends
+  `"error": "authentication_failed"`, a 429 sends `"error": "rate_limit"` (after 11 retries in
+  about 3 minutes), both with the error text in `last_assistant_message`, **no reset time
+  field**, and **no `Stop` afterwards**, so the task stays RUNNING and only the quiet alert
+  fires. hostd now registers the hook and records it as `agent.stop_failure` (no alert, no
+  state change). A real plan limit (not the stub's server-side 429) was not reproduced.
+  - **Still open in A:** for Claude, turn `agent.stop_failure` into an alert with the reason
+  (and move the task to WAITING_FOR_INPUT) instead of reading the screen, so the PRD
+  exception is not needed for Claude. Revisit when the first `agent.stop_failure` events
+  arrive: `sqlite3 -readonly ~/.personal-ai-workspace/data/workspace.db "SELECT created_at, json_extract(payload,'$.raw') FROM events WHERE type='agent.stop_failure';"`.
+  The reset time and holding QUEUED tasks wait for a real plan limit, to see whether its text
+  carries the time. Codex has no such hook: screen matching for Codex, closing item 6 and the
+  PRD note only if a Codex task gets stuck.
 
 ### Parked from Stage 6 (stage closed 2026-12-21)
 
