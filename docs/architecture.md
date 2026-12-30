@@ -134,7 +134,7 @@ Fakes for the ports make the module testable without SQLite, tmux or git.
    scrollback there and the Terminal tab could only show the last screenful.
 3. Claude Code is started with `--session-id` and `--settings` that register hooks
    (SessionStart, UserPromptSubmit, Notification, PermissionRequest, PostToolUse,
-   PostToolUseFailure, Stop, SessionEnd). Each hook runs `hostd hook`, which posts the event to the daemon on
+   PostToolUseFailure, Stop, StopFailure, SessionEnd). Each hook runs `hostd hook`, which posts the event to the daemon on
    loopback with the task's hook token. The task's `provider_session_id` is stored only
    when a hook (or the headless log) reports it, because Claude can exit at its trust
    screen before the conversation exists; Resume without one starts the task again in a

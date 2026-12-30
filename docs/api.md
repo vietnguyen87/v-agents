@@ -338,9 +338,9 @@ decision or expiry and returns `{decision: "allow"|"deny"|"", message, approval_
 `updated_input` (the questions plus the answers) comes only with an answered agent question.
 
 Events hostd registers: Claude Code: SessionStart, UserPromptSubmit, Notification, PermissionRequest,
-PostToolUse, PostToolUseFailure, Stop, SessionEnd. Codex CLI: SessionStart, UserPromptSubmit, PostToolUse,
+PostToolUse, PostToolUseFailure, Stop, StopFailure, SessionEnd. Codex CLI: SessionStart, UserPromptSubmit, PostToolUse,
 PermissionRequest, Stop, SessionEnd. `PostToolUseFailure` (Claude only) reports a Bash command that exited
-non-zero or was interrupted.
+non-zero or was interrupted. `StopFailure` (Claude only) ends a turn on an API error instead of `Stop`.
 
 `StatusLine` (Claude only) is not a Claude hook: hostd's Claude tasks run `hostd statusline` as their
 status line, which posts only `{"five_hour": {"used_percentage", "resets_at"}, "seven_day": {…}}`
@@ -396,7 +396,7 @@ that frame carries its saved output and is the last one. `alive: false` means th
 exited. Typing and resizing stay on `POST /sessions/{id}/input` and `/resize`.
 
 Event types: `task.created`, `task.status_changed`, `agent.started`, `agent.completed`,
-`agent.failed`, `agent.waiting_for_input`, `agent.permission_requested`, `agent.stalled`,
+`agent.failed`, `agent.waiting_for_input`, `agent.permission_requested`, `agent.stalled`, `agent.stop_failure`,
 `approval.decided`, `session.disconnected`, `host.threshold_exceeded`, `tool.completed`,
 `usage.updated`, `check.recorded` (`merge_request.updated` is reserved for the optional GitLab integration).
 
@@ -409,6 +409,12 @@ sent no text.
 Payload: `quiet_minutes`. It creates an Inbox item "No activity for N min" with Open terminal and
 is alerted like `agent.waiting_for_input`; it does not change the task's state. It is published
 once per quiet spell: a new hook or a changed screen arms it again. No screen text is carried.
+
+`agent.stop_failure` (info) records Claude's `StopFailure` hook: the turn ended on an API error
+(`error`: `rate_limit`, `authentication_failed`, `billing_error`, `server_error`, …). Payload: `keys`
+(the hook's field names) and `raw` (the hook payload without paths, redacted, at most 4,000
+characters). It creates no Inbox item and no alert and does not change the task's state: no `Stop`
+follows, so the task stays RUNNING and the quiet alert still fires.
 
 `check.recorded` (info) is published once for each stored check run. Payload: `kind`, `check`, `result`,
 `session_id`, `source` (`agent` or `hostd`). It creates no Inbox item and no alert.

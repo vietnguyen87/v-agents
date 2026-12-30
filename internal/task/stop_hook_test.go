@@ -156,3 +156,44 @@ func payloadOf(t *testing.T, e domain.Event) map[string]any {
 	}
 	return p
 }
+
+func TestStopFailureIsRecordedWithoutChangingTheTask(t *testing.T) {
+	m, bus, _ := newHookManager(t)
+	addHookTask(t, m, "a", domain.StatusRunning)
+	secret := "sk-" + strings.Repeat("A", 40)
+	// Shape of a real Claude Code 2.1.334 payload for a 429.
+	body, _ := json.Marshal(map[string]any{"hook_event_name": "StopFailure", "error": "rate_limit",
+		"last_assistant_message": "API Error: limit reached " + secret, "transcript_path": "/Users/me/.claude/x.jsonl",
+		"cwd": "/Users/me/repo", "scratchpad_dir": "/Users/me/tmp", "effort": map[string]any{"level": "high"}})
+	if _, err := m.HandleHook(context.Background(), "claude", "StopFailure", "a", testHookToken, body); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := worldOf(m).task("a").Status; got != domain.StatusRunning {
+		t.Fatalf("status = %s, want RUNNING: the record must not move the task", got)
+	}
+	all, _ := bus.List(context.Background(), event.Query{})
+	var rec []domain.Event
+	for _, e := range all {
+		switch e.Type {
+		case event.AgentStopFailure:
+			rec = append(rec, e)
+		case event.AgentWaitingInput, event.AgentStalled, event.AgentFailed:
+			t.Fatalf("unexpected %s event: StopFailure is recorded only", e.Type)
+		}
+	}
+	if len(rec) != 1 {
+		t.Fatalf("got %d stop-failure events, want 1", len(rec))
+	}
+	var p struct {
+		Keys []string `json:"keys"`
+		Raw  string   `json:"raw"`
+	}
+	json.Unmarshal([]byte(rec[0].Payload), &p)
+	if strings.Join(p.Keys, ",") != "cwd,effort,error,hook_event_name,last_assistant_message,scratchpad_dir,transcript_path" {
+		t.Fatalf("keys = %v", p.Keys)
+	}
+	if !strings.Contains(p.Raw, `"error":"rate_limit"`) || strings.Contains(p.Raw, "sk-") || strings.Contains(p.Raw, "/Users/me") {
+		t.Fatalf("raw must keep the error, mask secrets and drop paths: %s", p.Raw)
+	}
+}

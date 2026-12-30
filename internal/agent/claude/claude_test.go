@@ -41,7 +41,7 @@ func TestLaunchRegistersHooksAndKeepsPermissions(t *testing.T) {
 	if err := json.Unmarshal(l.Files["claude-settings.json"], &settings); err != nil {
 		t.Fatal(err)
 	}
-	for _, ev := range []string{"SessionStart", "Notification", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd"} {
+	for _, ev := range []string{"SessionStart", "Notification", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "SessionEnd"} {
 		if len(settings.Hooks[ev]) == 0 || !strings.HasSuffix(settings.Hooks[ev][0].Hooks[0].Command, ev) {
 			t.Fatalf("hook %s not registered", ev)
 		}

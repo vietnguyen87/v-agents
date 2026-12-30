@@ -27,7 +27,12 @@ const (
 	AgentPermission   = "agent.permission_requested"
 	// AgentStalled reports an interactive RUNNING task with no hook and an unchanged screen
 	// for a while (payload quiet_minutes). An alert only: the task's state does not change.
-	AgentStalled        = "agent.stalled"
+	AgentStalled = "agent.stalled"
+	// AgentStopFailure records Claude Code's StopFailure hook: a turn that ended on an API
+	// error (rate limit, expired login, provider error). Payload "keys" lists the hook's
+	// fields and "raw" holds the redacted, capped payload. Recorded only, to learn the
+	// payload and how often it happens: no Inbox item, push or state change.
+	AgentStopFailure    = "agent.stop_failure"
 	AgentApproval       = "agent.approval_requested"
 	ApprovalDecided     = "approval.decided"
 	SessionDisconnected = "session.disconnected"
