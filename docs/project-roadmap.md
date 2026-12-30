@@ -1,6 +1,6 @@
 # Project roadmap
 
-Last updated: 2026-12-25. Open and parked items, in the order to do them. Acceptance status against
+Last updated: 2026-12-30. Open and parked items, in the order to do them. Acceptance status against
 the spec lives in [product-requirements.md](product-requirements.md); finished items, the earlier
 sequencing and the Orca and Pygg Sync reviews are in [project-roadmap-done.md](project-roadmap-done.md).
 
@@ -32,6 +32,7 @@ after a second Orca review ([follow-up](project-roadmap-done.md#follow-up-2026-1
 after reviewing Pygg Sync ([Reference: Pygg Sync review](project-roadmap-done.md#reference-pygg-sync-review-2026-12-06));
 X was added on 2026-12-06 after checking why Done tasks keep their worktrees.
 Y was added on 2026-12-07 after reviewing the daily phone workflow.
+Z was added on 2026-12-27 after reviewing multi-agent patterns.
 All ids stay stable when items move. Items 1, 3, 5, 7, B, D, E, H, I, K, C, N and Y are done; items 10 and 11 are closed. Done items are in [project-roadmap-done.md](project-roadmap-done.md).
 
 ### Stage 2 — answer an agent from the phone in one step
@@ -208,6 +209,21 @@ The stage's goal and done items are in the [done list](project-roadmap-done.md#s
  in its own worktree, to compare two independent fixes for a hard bug. Costs twice the plan
  limit and twice the diffs to review, so it is for hard bugs only. Until then, creating two
  tasks with the same prompt does the same by hand.
+- **#Z Multi-agent inside one task (added 2026-12-27).** hostd does not orchestrate tasks:
+ fan-out happens through the agent's own subagents, and hostd measures it.
+  - Done 2026-12-30: per-task usage includes Claude's subagent transcripts. Before, the one
+  task that used a subagent (1 of 38 Claude tasks) had 18% of its output tokens missed.
+  Real check 2026-12-30 (Claude Code 2.1.334): a task that ran one background subagent
+  recorded 3,029 output tokens, equal row for row to a recount of its files, and 1,556 of
+  them came from the subagent. A finished task without subagents still equals its recount.
+  Seen on the way: Claude Code writes a turn's last message just after the `Stop` hook, so
+  that message (and subagent work still running) shows on the next `Stop` or at
+  `SessionEnd`.
+  - Open: a pilot on 3–5 past cross-repo changes (case 1…n): one agent vs one subagent per
+  repo, each arm twice, scored against what history shows changed. Adopt: an affected repo
+  found only by fan-out in at least 2 cases with no more false alarms. Adopt for speed: the
+  same repos found at least 30% faster for no more than 2× the tokens. Otherwise drop.
+  Parent/child tasks and a fan-out form option wait for that result.
 
 ### Closed (won't do)
 

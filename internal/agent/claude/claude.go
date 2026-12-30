@@ -161,7 +161,8 @@ func (p *Provider) Launch(req agent.LaunchRequest) (agent.Launch, error) {
 }
 
 // Usage prefers the headless result line (tokens + cost) and otherwise sums the
-// per-message usage recorded in Claude's transcript (tokens only).
+// per-message usage recorded in Claude's transcript and in the transcripts of the subagents
+// that session started (tokens only).
 func (p *Provider) Usage(src agent.UsageSource) (*agent.Usage, error) {
 	if src.LogPath != "" {
 		if u := resultUsage(src.LogPath); u != nil {
@@ -199,29 +200,15 @@ func resultUsage(path string) *agent.Usage {
 	return out
 }
 
+// transcriptUsage sums a session's transcript and its subagents' transcripts by model. A
+// subagent file that cannot be read is left out; the session's other numbers stay.
 func transcriptUsage(path string) (*agent.Usage, error) {
-	perMessage := map[string]messageUsage{}
-	err := agent.ScanJSONLines(path, func(m map[string]any) {
-		if agent.Str(m, "type") != "assistant" {
-			return
-		}
-		msg := agent.Obj(m, "message")
-		u := agent.Obj(msg, "usage")
-		if u == nil {
-			return
-		}
-		id := agent.Str(msg, "id")
-		if id == "" {
-			id = agent.Str(m, "uuid")
-		}
-		model := agent.Str(msg, "model")
-		if model == syntheticModel {
-			return
-		}
-		perMessage[id] = messageUsage{model, u} // streamed chunks repeat a message id; keep the latest
-	})
-	if err != nil {
+	perMessage := map[string]messageUsage{} // one map across files: a message id counts once
+	if err := addTranscriptUsage(perMessage, path); err != nil {
 		return nil, err
+	}
+	for _, f := range subagentTranscripts(path) {
+		_ = addTranscriptUsage(perMessage, f)
 	}
 	if len(perMessage) == 0 {
 		return nil, nil
@@ -248,6 +235,45 @@ func transcriptUsage(path string) (*agent.Usage, error) {
 		res.CacheCreationTokens += m.CacheCreationTokens
 	}
 	return res, nil
+}
+
+// addTranscriptUsage records the usage of each assistant message in the transcript at path.
+func addTranscriptUsage(perMessage map[string]messageUsage, path string) error {
+	return agent.ScanJSONLines(path, func(m map[string]any) {
+		if agent.Str(m, "type") != "assistant" {
+			return
+		}
+		msg := agent.Obj(m, "message")
+		u := agent.Obj(msg, "usage")
+		if u == nil {
+			return
+		}
+		id := agent.Str(msg, "id")
+		if id == "" {
+			id = agent.Str(m, "uuid")
+		}
+		model := agent.Str(msg, "model")
+		if model == syntheticModel {
+			return
+		}
+		perMessage[id] = messageUsage{model, u} // streamed chunks repeat a message id; keep the latest
+	})
+}
+
+// subagentTranscripts lists the transcripts of the subagents a session started: the .jsonl
+// files below <session>/subagents/ (workflow agents sit in deeper folders), the layout of
+// Claude Code 2.1.334. Each must pass the same check as the session's transcript, since the
+// folder is named after a path from a hook payload.
+func subagentTranscripts(path string) []string {
+	files, _ := agent.WalkSessionFiles(filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents"),
+		func(name string) bool { return strings.HasSuffix(name, ".jsonl") })
+	var out []string
+	for _, f := range files {
+		if validTranscript(f.Path) == nil {
+			out = append(out, f.Path)
+		}
+	}
+	return out
 }
 
 // syntheticModel marks messages Claude Code writes itself (such as an API error notice);
