@@ -326,6 +326,8 @@ what the Resources tab's agent cards draw, already summed:
 
 `GET /api/v1/tasks/{id}` `usage` holds one row per session and model (`model`, `""` when the
 source named none); a session's rows are rewritten on each reading, so row `id`s are not stable.
+An interactive Claude session's rows include the subagents it started; a subagent on another
+model adds that model's row.
 A resumed session reads the same transcript (Claude) or rollout (Codex) as the session before
 it, whose counts are cumulative, so its rows replace that session's rows: a task counts each
 file once, under its latest session.

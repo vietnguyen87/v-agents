@@ -136,6 +136,138 @@ func TestTranscriptOutsideClaudeDirRejected(t *testing.T) {
 	}
 }
 
+// writeFile creates path's parent folders and writes body to it.
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// usageLine is one transcript line of an assistant message with input and output tokens.
+func usageLine(id, model string, in, out int64) string {
+	return assistantLine("2026-12-27T10:00:00Z", id, model, in, out, 0, 0) + "\n"
+}
+
+// transcriptUsageOf reads the usage of the transcript at path and fails on an error.
+func transcriptUsageOf(t *testing.T, path string) *agent.Usage {
+	t.Helper()
+	u, err := (&Provider{}).Usage(agent.UsageSource{TranscriptPath: path})
+	if err != nil || u == nil {
+		t.Fatalf("usage = %+v, %v", u, err)
+	}
+	return u
+}
+
+// Only <session>/subagents/ holds subagent transcripts; other .jsonl files in the session's
+// folder (tool results, anything Claude Code adds later) are not the session's tokens.
+func TestTranscriptUsageReadsOnlyTheSubagentsFolder(t *testing.T) {
+	dir := claudeHome(t)
+	path := filepath.Join(dir, "sess-1.jsonl")
+	writeFile(t, path, usageLine("m1", "claude-opus-5-5", 1, 10))
+	writeFile(t, filepath.Join(dir, "sess-1", "tool-results", "x.jsonl"), usageLine("x1", "claude-opus-5-5", 100, 100))
+	writeFile(t, filepath.Join(dir, "sess-1", "workflows", "y.jsonl"), usageLine("y1", "claude-opus-5-5", 100, 100))
+	if err := os.MkdirAll(filepath.Join(dir, "sess-1", "subagents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	u := transcriptUsageOf(t, path)
+	if u.InputTokens != 1 || u.OutputTokens != 10 || len(u.ByModel) != 1 {
+		t.Fatalf("usage = %+v, want the session transcript alone", u)
+	}
+}
+
+// A session's tokens include the transcripts of the subagents it started, workflow agents
+// in deeper folders too; the subagents' meta files are not transcripts. The rows stay keyed
+// on the session transcript, since a resume appends to it.
+func TestTranscriptUsageIncludesSubagents(t *testing.T) {
+	dir := claudeHome(t)
+	path := filepath.Join(dir, "sess-1.jsonl")
+	writeFile(t, path, usageLine("m1", "claude-opus-5-5", 2, 10)+usageLine("m2", "claude-sonnet-5-5", 3, 7))
+	sub := filepath.Join(dir, "sess-1", "subagents")
+	writeFile(t, filepath.Join(sub, "agent-a1.jsonl"), usageLine("a1", "claude-opus-5-5", 5, 50))
+	writeFile(t, filepath.Join(sub, "agent-a1.meta.json"), `{"usage":{"input_tokens":999,"output_tokens":999}}`)
+	writeFile(t, filepath.Join(sub, "workflows", "wf_1", "agent-b2.jsonl"), usageLine("b1", "claude-haiku-5-5", 4, 40))
+
+	u := transcriptUsageOf(t, path)
+	want := []agent.ModelUsage{
+		{Model: "claude-haiku-5-5", InputTokens: 4, OutputTokens: 40},
+		{Model: "claude-opus-5-5", InputTokens: 7, OutputTokens: 60},
+		{Model: "claude-sonnet-5-5", InputTokens: 3, OutputTokens: 7},
+	}
+	if !slices.Equal(u.ByModel, want) {
+		t.Errorf("by model = %+v\nwant       %+v", u.ByModel, want)
+	}
+	if u.InputTokens != 14 || u.OutputTokens != 107 || u.CostUSD != nil {
+		t.Errorf("totals = %+v, want the sums of the split and no cost", u)
+	}
+	if u.SourceFile != "sess-1.jsonl" {
+		t.Errorf("source file = %q, want the session transcript's name", u.SourceFile)
+	}
+}
+
+// A message id found in the session transcript and in a subagent's counts once.
+func TestTranscriptUsageCountsAMessageSharedWithASubagentOnce(t *testing.T) {
+	dir := claudeHome(t)
+	path := filepath.Join(dir, "sess-1.jsonl")
+	writeFile(t, path, usageLine("m1", "claude-opus-5-5", 2, 10))
+	writeFile(t, filepath.Join(dir, "sess-1", "subagents", "agent-a1.jsonl"),
+		usageLine("m1", "claude-opus-5-5", 2, 10)+usageLine("a1", "claude-opus-5-5", 1, 1))
+	u := transcriptUsageOf(t, path)
+	if u.InputTokens != 3 || u.OutputTokens != 11 {
+		t.Fatalf("usage = %+v, want m1 once plus a1", u)
+	}
+}
+
+// Subagent transcripts pass the same check as the session's: a session folder, or a file in
+// it, that resolves outside ~/.claude is left out and the session's own numbers stay.
+func TestSubagentTranscriptOutsideClaudeDirLeftOut(t *testing.T) {
+	dir := claudeHome(t)
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "subagents", "agent-x.jsonl"), usageLine("x1", "claude-opus-5-5", 100, 100))
+
+	path1 := filepath.Join(dir, "sess-1.jsonl")
+	writeFile(t, path1, usageLine("m1", "claude-opus-5-5", 1, 10))
+	if err := os.Symlink(outside, filepath.Join(dir, "sess-1")); err != nil {
+		t.Fatal(err)
+	}
+	path2 := filepath.Join(dir, "sess-2.jsonl")
+	writeFile(t, path2, usageLine("m2", "claude-opus-5-5", 1, 10))
+	if err := os.MkdirAll(filepath.Join(dir, "sess-2", "subagents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "subagents", "agent-x.jsonl"), filepath.Join(dir, "sess-2", "subagents", "agent-y.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{path1, path2} {
+		if u := transcriptUsageOf(t, path); u.InputTokens != 1 || u.OutputTokens != 10 {
+			t.Errorf("%s: usage = %+v, want the session transcript alone", filepath.Base(path), u)
+		}
+	}
+}
+
+// A subagent transcript that cannot be read is left out; the rest of the session counts.
+func TestUnreadableSubagentTranscriptLeftOut(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads files without permission")
+	}
+	dir := claudeHome(t)
+	path := filepath.Join(dir, "sess-1.jsonl")
+	writeFile(t, path, usageLine("m1", "claude-opus-5-5", 1, 10))
+	sub := filepath.Join(dir, "sess-1", "subagents")
+	writeFile(t, filepath.Join(sub, "agent-a1.jsonl"), usageLine("a1", "claude-opus-5-5", 2, 20))
+	locked := filepath.Join(sub, "agent-a2.jsonl")
+	writeFile(t, locked, usageLine("a2", "claude-opus-5-5", 100, 100))
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if u := transcriptUsageOf(t, path); u.InputTokens != 3 || u.OutputTokens != 30 {
+		t.Fatalf("usage = %+v, want the session plus the readable subagent", u)
+	}
+}
+
 func TestPermissionHookOutput(t *testing.T) {
 	if hookclient.PermissionOutput(hookclient.Decision{}) != nil {
 		t.Fatal("no decision must produce no output (Claude shows its own prompt)")

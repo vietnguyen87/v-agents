@@ -485,6 +485,16 @@ intentionally not implemented: Web Push goes straight from hostd to the browser'
 - Token usage for interactive Claude sessions comes from the transcript path reported by
   hooks and is held in memory; if the daemon restarts mid-session, usage for that session
   is not collected. Cost is reported only by headless runs.
+- An interactive Claude session's tokens also include the transcripts of the subagents it
+  started (`<session>/subagents/`, workflow agents in folders below it; Claude Code's internal
+  layout, checked with 2.1.334). An unknown layout gives the session's own numbers, and a
+  subagent file outside `~/.claude` or unreadable is left out. `source_file` stays the session
+  transcript. A background subagent that ends after the session's last hook is counted on the
+  next `Stop`, `SessionEnd` or resume. Headless runs still take the result line, not checked
+  for subagents.
+- Claude Code writes a turn's last message to the transcript just after the `Stop` hook
+  fires (seen with 2.1.334), so a task waiting for input can show slightly fewer tokens than
+  it spent; the next `Stop`, `SessionEnd` or exit reads the rest.
 - Claude's workspace-trust prompt (first run in a new folder) appears before hooks load,
   so it must be answered in the Terminal tab.
 - Startup screens that no hook can report (Claude's workspace trust; Codex's hook trust and
