@@ -33,6 +33,7 @@ after reviewing Pygg Sync ([Reference: Pygg Sync review](project-roadmap-done.md
 X was added on 2026-12-06 after checking why Done tasks keep their worktrees.
 Y was added on 2026-12-07 after reviewing the daily phone workflow.
 Z was added on 2026-12-27 after reviewing multi-agent patterns.
+12 was added on 2026-12-31, the letters being used up.
 All ids stay stable when items move. Items 1, 3, 5, 7, B, D, E, H, I, K, C, N and Y are done; items 10 and 11 are closed. Done items are in [project-roadmap-done.md](project-roadmap-done.md).
 
 ### Stage 2 — answer an agent from the phone in one step
@@ -224,7 +225,7 @@ The stage's goal and done items are in the [done list](project-roadmap-done.md#s
   found only by fan-out in at least 2 cases with no more false alarms. Adopt for speed: the
   same repos found at least 30% faster for no more than 2× the tokens. Otherwise drop.
   Parent/child tasks and a fan-out form option wait for that result.
-- **Agents run reported checks as their own command (added 2026-12-31; id to be chosen).**
+- **#12 Agents run reported checks as their own command (added 2026-12-31).**
   ([plan](../plans/261231-2102-checks-run-as-own-command/plan.md)) A finished task should come
   with a check result, but a check piped into `tail` exits with `tail`'s status, so hostd
   records `unknown`. The task prompt now asks the agent to run each check it reports unpiped
