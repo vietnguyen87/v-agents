@@ -224,6 +224,20 @@ The stage's goal and done items are in the [done list](project-roadmap-done.md#s
   found only by fan-out in at least 2 cases with no more false alarms. Adopt for speed: the
   same repos found at least 30% faster for no more than 2× the tokens. Otherwise drop.
   Parent/child tasks and a fan-out form option wait for that result.
+- **Agents run reported checks as their own command (added 2026-12-31; id to be chosen).**
+  ([plan](../plans/261231-2102-checks-run-as-own-command/plan.md)) A finished task should come
+  with a check result, but a check piped into `tail` exits with `tail`'s status, so hostd
+  records `unknown`. The task prompt now asks the agent to run each check it reports unpiped
+  and unchained, with long output sent to a temporary file outside the repository.
+  - Baseline (hostd database, 2026-12-07 to 2026-12-31): the newest check row is `pass` or
+  `fail` on 7 of 19 completed coding tasks. Of 90 `unknown` Claude rows, 61 were piped.
+  - Real check 2026-12-31 (Claude Code 2.1.334, sandbox hostd): two coding tasks, one of them
+  with `scripts/gate.sh fast`, both ended with a `pass` that is not stale, no output file in the
+  diff and the hand-off first. An early exploratory run was still chained and is `unknown`.
+  - Trial 2027-01-04 → 2027-01-17. Keep the sentence if the newest check row is `pass` or
+  `fail` on at least 2/3 of completed coding tasks; with fewer than 9 such tasks, extend 14
+  days once. If it fails and most unknown rows are still piped, plan for hostd to run the
+  repository's verify command when the agent stops. The other cases are fixed in the plan.
 
 ### Closed (won't do)
 

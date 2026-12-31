@@ -151,6 +151,10 @@ directory, in an existing reports or docs folder if there is one, and name the f
 the hand-off. If this task says not to modify files, do not paste the long material into
 the reply either: offer to write it to a file.
 
+Run each check you report as a command of its own: not piped into tail, head or grep, and
+not chained with other commands, so its exit status is the check's result. If the output is
+long, send it to a temporary file outside the repository and read that file.
+
 Keep what you observed separate from what you recommend. Confidence follows the evidence,
 not your feeling: HIGH only when the checks that prove the main behaviour passed in this
 session and nothing important is under Unclear; MED when checks are partial or rest on

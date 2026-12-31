@@ -24,6 +24,8 @@ func TestClassify(t *testing.T) {
 		{`go test -mod=readonly -count=1 ./utils`, KindTest, "go test -mod=readonly -count=1 ./utils", true},
 		{`go test ./... 2>&1`, KindTest, "go test ./...", true},
 		{`go test ./... > out.txt`, KindTest, "go test ./...", true},
+		// The form the task prompt recommends for long output.
+		{`go test ./... > /tmp/x.log 2>&1`, KindTest, "go test ./...", true},
 		{`GOFLAGS=-mod=mod go test ./utils`, KindTest, "go test ./utils", true},
 		{`time go test ./...`, KindTest, "go test ./...", true},
 		{`npm test`, KindTest, "npm test", true},

@@ -20,7 +20,11 @@ func TestBuildPromptEndsWithHandoff(t *testing.T) {
 		if !strings.HasSuffix(p, want) {
 			t.Errorf("%s: prompt does not end with the hand-off (and focus line)\n%s", c, p)
 		}
-		for _, s := range []string{"State:", "Checks: none run", "Put long material"} {
+		for _, s := range []string{
+			"State:", "Checks: none run", "Put long material",
+			"Run each check you report as a command of its own", "not piped into tail, head or grep",
+			"not chained with other commands", "a temporary file outside the repository",
+		} {
 			if !strings.Contains(p, s) {
 				t.Errorf("%s: prompt lacks %q", c, s)
 			}

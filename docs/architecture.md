@@ -297,6 +297,11 @@ by `&&` or newlines, and no loop or conditional appears anywhere. Otherwise the 
 whatever the shape. Env prefixes and redirections
 are dropped from the stored text. Unrecognised commands are omitted.
 
+The task prompt asks agents to run each check they report as a command of its own (no pipe, no chain,
+long output to a temporary file outside the repository), so that its result can be recorded. Nothing
+depends on them doing so: a recognised check that is piped or chained is still recorded, usually as
+`unknown`. A failed check whose output went to a file has its result but no stored output to show.
+
 **Storage** (`check_runs`, `migrations/0008_check_runs.sql`; `source` from `0011_check_run_source.sql`)
 - One row per provider item, so a run read again from a transcript is not stored twice. At most 50 rows per
   task; the oldest are dropped. `source` is `agent` for these rows and for every row stored before
